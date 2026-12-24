@@ -13,12 +13,20 @@ pygame>=2.5.2,<3.0
 # primeiro: o create_best() do Prism fala pelo leitor do jogador
 # (NVDA/JAWS no Windows, Orca no Linux) ou, sem leitor, pelo motor de
 # fala do sistema (SAPI / Speech Dispatcher), com fala e braille. Sem
-# ele, ou se ele falhar, valem os fallbacks abaixo (accessible-output2,
-# speech-dispatcher/spd-say, pyttsx3, espeak-ng) -- nunca os dois
+# ele, ou se ele falhar, valem os fallbacks abaixo, na ordem da
+# plataforma (no Windows, accessible-output2 antes; no Linux,
+# speech-dispatcher/spd-say antes do accessible-output2; depois
+# pyttsx3 e espeak-ng) -- nunca dois caminhos
 # falando juntos. E um prototipo: so vira dependencia de verdade depois
-# de testado com NVDA/JAWS e Orca reais. Para experimentar, instale
-# manualmente com: pip install prismatoid
+# de testado com NVDA/JAWS e Orca reais. Decisao: ele fica comentado
+# aqui, como os outros opcionais, mas os instaladores install.bat e
+# install.sh tentam instala-lo mesmo assim, igual ao
+# accessible-output2 e ao pyttsx3, sem abortar a instalacao se essa
+# etapa falhar. Para instalar manualmente: pip install prismatoid
 # (ETERNAL_CART_DISABLE_PRISM=1 desliga o Prism mesmo instalado.)
+# Falando pelo leitor (NVDA/JAWS/Orca via Prism), volume e velocidade
+# sao os do proprio leitor; os ajustes do jogo so valem quando o
+# Prism fala pelo motor do sistema (SAPI / Speech Dispatcher).
 #prismatoid
 
 # accessible-output2 (leitor de tela) e OPCIONAL e por isso fica

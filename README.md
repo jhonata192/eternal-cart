@@ -1,13 +1,13 @@
 # Eternal Cart
 
-Jogo de corrida de kart feito em Python, com gráficos completos para quem enxerga e acessibilidade total para pessoas cegas. Quem enxerga vê a corrida em perspectiva pseudo-3D, com a pista curvando, os karts dos adversários à frente, o seu kart embaixo na tela e um HUD em texto grande com posição, volta, velocidade e item. Quem não enxerga joga só pelo teclado, pelos sons posicionais e pela voz, com suporte a leitor de tela: NVDA no Windows e o caminho do Orca/speech-dispatcher no Linux. Funciona no Windows e no Linux, em dois modos:
+Jogo de corrida de kart feito em Python, com gráficos completos para quem enxerga e acessibilidade total para pessoas cegas. Quem enxerga vê a corrida em perspectiva pseudo-3D, com a pista curvando, os karts dos adversários à frente, o seu kart embaixo na tela e um HUD em texto grande com posição, volta, velocidade e item. Quem não enxerga joga só pelo teclado, pelos sons posicionais e pela voz, com suporte a leitor de tela: NVDA e JAWS no Windows e o caminho do Orca/speech-dispatcher no Linux, com o Prism opcional como primeira tentativa quando instalado. Funciona no Windows e no Linux, em dois modos:
 
 - Modo offline: você corre contra oponentes controlados pelo computador, escolhendo pista, dificuldade e número de voltas.
 - Modo online: você cria ou entra em uma sala com um código de 4 letras, espera os amigos no lobby e corre uma partida sincronizada pela rede, usando um servidor separado que qualquer pessoa pode hospedar.
 
 Durante a corrida, itens clássicos de kart deixam a disputa mais divertida: turbo para acelerar, escudo para se proteger e óleo para atrapalhar quem vem atrás. A posição, a volta atual e os avisos importantes aparecem no HUD e também são falados por voz; os sons posicionais indicam curvas, velocidade, colisões e itens, para você dirigir sem precisar enxergar a tela.
 
-Na primeira abertura, a primeira tela pergunta se você quer ativar as opções de acessibilidade, sim ou não, com o leitor de tela ativo nessa primeira vez para você ouvir a pergunta. A escolha fica salva e pode ser mudada depois nas configurações. A seção 9 explica essa primeira abertura, a integração com NVDA e Orca, os fallbacks de voz e o que ainda só pode ser confirmado testando com NVDA e Orca reais instalados.
+Na primeira abertura, a primeira tela pergunta se você quer ativar as opções de acessibilidade, sim ou não, com o leitor de tela ativo nessa primeira vez para você ouvir a pergunta. A escolha fica salva e pode ser mudada depois nas configurações. A seção 9 explica essa primeira abertura, o Prism opcional, a integração com NVDA, JAWS e Orca, os fallbacks de voz e o que ainda só pode ser confirmado testando com NVDA e Orca reais instalados.
 
 Este documento foi escrito para ser lido com leitor de tela: usa títulos, listas e comandos em texto puro, sem tabelas nem imagens.
 
@@ -34,13 +34,13 @@ Este documento foi escrito para ser lido com leitor de tela: usa títulos, lista
 - Biblioteca pygame, instalada automaticamente pelos scripts de instalação deste projeto. É ela que desenha a janela de 1024 por 720, a corrida pseudo-3D e o HUD, lê o teclado e toca os sons posicionais.
 - Caixas de som ou fones de ouvido. Fones são recomendados, porque o áudio posicional indica direção pelo lado esquerdo ou direito e pela intensidade do som.
 - Para a acessibilidade falada, uma destas opções, conforme o sistema:
-  - No Windows, com NVDA: o NVDA instalado e aberto, mais a biblioteca opcional accessible-output2, que o install.bat tenta instalar automaticamente. É ela que entrega os textos do jogo para o NVDA falar. O instalador não instala o NVDA.
+  - No Windows, com NVDA ou JAWS: o leitor instalado e aberto, mais uma das pontes opcionais que o install.bat tenta instalar automaticamente: primeiro o Prism, pacote prismatoid, que fala pelo leitor que estiver rodando, NVDA ou JAWS, ou, sem leitor, pela voz SAPI do Windows; e também a accessible-output2, que entrega os textos do jogo para o NVDA falar. O instalador não instala o NVDA nem o JAWS.
   - No Windows, sem NVDA: a biblioteca pyttsx3, que o install.bat também tenta instalar. Ela usa as vozes SAPI já instaladas no próprio Windows, como voz de reserva.
-  - No Linux, com Orca: o Orca instalado e ativado pelo sistema, mais o speech-dispatcher, que é o serviço de voz que o Orca usa. O jogo fala por esse serviço, pelo módulo speechd ou pelo comando spd-say.
+  - No Linux, com Orca: o Orca instalado e ativado pelo sistema, mais o speech-dispatcher, que é o serviço de voz que o Orca usa. Sem o Prism, o jogo fala primeiro por esse serviço, pelo módulo speechd ou pelo comando spd-say, e a accessible-output2 só entra como reserva depois dele. Com o Prism opcional instalado, ele é tentado antes de todos e fala pelo Orca ou, sem Orca, pelo speech-dispatcher.
   - No Linux, sem Orca: o speech-dispatcher ou o programa espeak-ng instalado no sistema, como voz de reserva. Sem nenhuma voz, o jogo roda normalmente pelos sons posicionais, apenas sem fala.
 - Para o modo online: conexão de rede entre os jogadores e um computador para hospedar o servidor. O servidor usa só a biblioteca padrão do Python, sem instalar nada a mais.
 
-Sobre as dependências de acessibilidade: o arquivo requirements.txt traz o pygame como única dependência obrigatória, e a accessible-output2 e o pyttsx3 comentados, como opcionais. Isso é proposital: leitor de tela e voz são recursos centrais, mas dependem do que já está instalado e aberto na máquina do jogador, como o NVDA, o Orca e o speech-dispatcher, e o jogo não deve deixar de instalar ou de abrir se uma dessas peças faltar ou falhar em algum computador. Por isso os instaladores tentam instalar os opcionais mesmo assim e, se a etapa falhar, apenas avisam e continuam: no Windows, o install.bat tenta a accessible-output2 e depois o pyttsx3; no Linux, o install.sh tenta a accessible-output2 e sugere instalar speech-dispatcher e espeak-ng pelo gerenciador de pacotes da distribuição.
+Sobre as dependências de acessibilidade: o arquivo requirements.txt traz o pygame como única dependência obrigatória, e o prismatoid, a accessible-output2 e o pyttsx3 comentados, como opcionais. Isso é proposital: leitor de tela e voz são recursos centrais, mas dependem do que já está instalado e aberto na máquina do jogador, como o NVDA, o Orca e o speech-dispatcher, e o jogo não deve deixar de instalar ou de abrir se uma dessas peças faltar ou falhar em algum computador. Por isso os instaladores tentam instalar os opcionais mesmo assim e, se a etapa falhar, apenas avisam e continuam, sem abortar: no Windows, o install.bat tenta o prismatoid, depois a accessible-output2 e depois o pyttsx3; no Linux, o install.sh tenta o prismatoid, depois a accessible-output2, e sugere instalar speech-dispatcher e espeak-ng pelo gerenciador de pacotes da distribuição. Essa é a decisão para o Prism: opcional e comentado no requirements.txt, mas tentado pelos instaladores como os outros opcionais; para instalar manualmente, o comando é `pip install prismatoid`, e a variável de ambiente ETERNAL_CART_DISABLE_PRISM=1 desliga o Prism mesmo com ele instalado.
 
 ## 2. Instalação no Windows
 
@@ -48,8 +48,8 @@ Passo a passo:
 
 1. Instale o Python 3.10 ou mais novo a partir do site python.org. Durante a instalação, marque a opção "Add python.exe to PATH", para o Windows encontrar o Python pelo nome.
 2. Baixe ou copie a pasta completa do Eternal Cart para um lugar fácil, por exemplo a sua pasta de documentos.
-3. Abra a pasta do jogo e execute o arquivo install.bat, com dois cliques ou pelo terminal. Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, tenta atualizar o pip (se essa atualização falhar, ele avisa e continua, sem abortar), instala o pygame, tenta instalar a accessible-output2 para falar pelo NVDA e tenta instalar a voz de reserva pyttsx3. Se alguma dessas duas etapas opcionais falhar, ele avisa e continua, sem abortar a instalação. Nada fora da pasta do jogo é apagado ou alterado.
-4. Se você usa o NVDA, deixe o NVDA aberto antes de iniciar o jogo, para o jogo conseguir falar por ele já na primeira tela. O install.bat não instala o NVDA; ele só instala a ponte accessible-output2 dentro da pasta do jogo.
+3. Abra a pasta do jogo e execute o arquivo install.bat, com dois cliques ou pelo terminal. Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, tenta atualizar o pip (se essa atualização falhar, ele avisa e continua, sem abortar), instala o pygame, tenta instalar o Prism opcional, pacote prismatoid, para falar pelo NVDA ou pelo JAWS, tenta instalar a accessible-output2 para falar pelo NVDA e tenta instalar a voz de reserva pyttsx3. Se alguma dessas etapas opcionais falhar, ele avisa e continua, sem abortar a instalação. Nada fora da pasta do jogo é apagado ou alterado.
+4. Se você usa o NVDA ou o JAWS, deixe o leitor aberto antes de iniciar o jogo, para o jogo conseguir falar por ele já na primeira tela. O install.bat não instala o NVDA nem o JAWS; ele só instala as pontes prismatoid e accessible-output2 dentro da pasta do jogo.
 5. Quando aparecer a mensagem "Instalacao concluida com sucesso", feche a janela pressionando qualquer tecla.
 6. Para jogar, execute o arquivo run.bat. Se faltar alguma dependência, ele explica o problema em português e aponta para o install.bat.
 
@@ -73,7 +73,7 @@ Passo a passo:
 
    `./install.sh`
 
-   Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, tenta atualizar o pip (se essa atualização falhar, ele avisa e continua, sem abortar, igual ao install.bat), instala o pygame e tenta instalar a accessible-output2 opcional. Se essa etapa opcional falhar, ele avisa e continua, sem abortar a instalação, e no final sugere speech-dispatcher e espeak-ng. Se o .venv já existir, ele é reaproveitado, sem apagar nada.
+   Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, tenta atualizar o pip (se essa atualização falhar, ele avisa e continua, sem abortar, igual ao install.bat), instala o pygame, tenta instalar o Prism opcional, pacote prismatoid, e tenta instalar a accessible-output2 opcional. Se alguma dessas etapas opcionais falhar, ele avisa e continua, sem abortar a instalação, e no final sugere speech-dispatcher e espeak-ng. Se o .venv já existir, ele é reaproveitado, sem apagar nada.
 4. Quando aparecer "Instalacao concluida com sucesso", inicie o jogo com:
 
    `./run.sh`
@@ -92,8 +92,8 @@ Se os scripts não executarem por falta de permissão, rode uma única vez: `chm
 6. A corrida começa com uma contagem regressiva falada, com bips graves e um bip agudo final de largada. Acelere com a seta para cima ou a tecla W, freie e dê ré com a seta para baixo ou S, e vire com as setas esquerda e direita ou as teclas A e D. Quem enxerga acompanha a pista pseudo-3D, os karts à frente e o HUD com posição, volta, velocidade e item.
 7. Preste atenção nos avisos de curva e no som do motor: o tom do motor indica a velocidade e o lado do motor nos fones, esquerda, centro ou direita, indica a sua posição lateral na pista. A seção 7 explica cada som.
 8. Ao passar por uma caixa de item, você recebe um item: turbo, escudo ou óleo. Pressione Espaço para usar. O turbo acelera por alguns segundos, o escudo protege do óleo por alguns segundos e o óleo fica na pista atrás de você para fazer quem passar por ele rodar. A tecla I fala qual item você está guardando.
-9. A qualquer momento, pressione Tab para ouvir sua posição, a volta atual e a sua velocidade em quilômetros por hora.
-10. Ao cruzar a linha de chegada na última volta, o jogo anuncia sua posição final e volta ao menu de resultados, onde você pode correr de novo ou voltar ao menu principal com Esc.
+9. A qualquer momento, pressione Tab para ouvir o status completo: sua posição, a volta atual, a velocidade em quilômetros por hora, avisando se é de ré, o tempo de corrida, quem está logo à frente e a quantos metros, quem está logo atrás e a quantos metros, quantos metros faltam para terminar e qual item você tem, ou se está sem item. F3 repete a última fala e F4 cala a fala atual.
+10. Ao cruzar a linha de chegada na última volta, o jogo anuncia sua posição final e a classificação completa, e volta ao menu de resultados, onde você pode correr de novo ou voltar ao menu principal com Esc. Na classificação, quem já tinha terminado aparece com o tempo real; o tempo de quem ainda estava na pista quando você terminou é um tempo estimado pelo ritmo daquele oponente, não um tempo medido, e serve só para listar todo mundo em ordem.
 
 ## 5. Como jogar online
 
@@ -147,16 +147,19 @@ Na primeira abertura e nos menus:
 - Enter: confirmar a opção ou o valor digitado. Na primeira tela, S responde sim e N responde não. Nas configurações, Enter também liga e desliga a acessibilidade no primeiro item.
 - Seta para esquerda e seta para direita, ou A e D: ajustar o valor da opção selecionada nas configurações.
 - Esc: voltar à tela anterior ou sair da sala. No menu principal, Esc fecha o jogo.
+- F2: ligar e desligar a acessibilidade em qualquer tela, exceto na primeira tela de acessibilidade. É o caminho mais rápido para religar a voz se ela for desligada por engano.
+- F3: repetir a última fala. F4: calar a fala atual e descartar o que estava pendente, sem apagar a última fala, que o F3 continua podendo repetir.
+- F11: alternar a tela cheia.
 - Digitação normal de letras e números: preencher campos como nome do jogador, endereço do servidor e código da sala. Backspace apaga o último caractere.
 
 Durante a corrida:
 
 - Seta para cima ou tecla W: acelerar.
-- Seta para baixo ou tecla S: frear; segurando com o kart parado, engata a ré, até cerca de 29 quilômetros por hora para trás, e menos fora da pista. Acelerar de ré primeiro freia a ré até parar. Virando de ré, o deslocamento lateral inverte, como em um carro de verdade: para a traseira ir para a esquerda, vire para a direita.
+- Seta para baixo ou tecla S: frear; segurando com o kart parado, engata a ré, até cerca de 29 quilômetros por hora para trás, e menos fora da pista. A ré tem timbre próprio no motor, um zumbido agudo de engrenagem de ré sobre um grave, que sobe com a velocidade de ré, para você saber que está andando para trás. Acelerar de ré primeiro freia a ré até parar. Virando de ré, o deslocamento lateral inverte, como em um carro de verdade: para a traseira ir para a esquerda, vire para a direita.
 - Seta para esquerda ou tecla A: virar para a esquerda.
 - Seta para direita ou tecla D: virar para a direita.
 - Espaço: usar o item guardado, turbo, escudo ou óleo.
-- Tab: falar o status da corrida, posição, volta atual e velocidade em quilômetros por hora. No lobby online, Tab fala o código da sala e quem já entrou.
+- Tab: falar o status completo da corrida: posição, volta atual, velocidade em quilômetros por hora, avisando se é de ré, tempo de corrida, o oponente logo à frente e a distância dele em metros, o oponente logo atrás e a distância dele, quantos metros faltam para terminar e o item guardado, ou que está sem item. No lobby online, Tab fala o código da sala e quem já entrou.
 - Tecla I: falar qual item você está guardando, ou avisar que não há item.
 - Tecla P: pausar a corrida offline e abrir o menu de pausa, onde dá para continuar, reiniciar, voltar ao menu ou sair. Corrida online não pausa.
 - Tecla R: reiniciar a corrida offline do começo.
@@ -167,24 +170,25 @@ Durante a corrida:
 
 Todos os sons foram pensados para informar, não só enfeitar. Com a acessibilidade ativada, eles usam áudio posicional, também chamado de áudio 3D: cada som é posicionado em estéreo conforme o lado de onde vem, esquerda, centro ou direita, e a intensidade ajuda a perceber a distância e a força do aviso. Na prática, isso é panorâmica estéreo com volume, feita para fones de ouvido; não é um efeito binaural completo com frente e trás, então a informação confiável é o lado e a intensidade, não uma posição exata atrás de você. Com a acessibilidade desativada, os sons do jogo continuam, mas sem a voz e sem o posicionamento pensado para dirigir só pelo ouvido.
 
-- Som do motor: contínuo durante a corrida e, com a acessibilidade ativada, posicionado nos fones conforme a sua posição lateral na pista: motor mais no ouvido esquerdo é kart do lado esquerdo da pista, no direito é kart do lado direito e bem no centro é kart no meio da pista. Para voltar ao centro, vire para o lado contrário ao do motor até ele centralizar. Quanto mais agudo e rápido, maior a sua velocidade. Se o tom cai de repente, você bateu, saiu da pista ou freou. De ré, o motor fica grave, perto da marcha lenta, porque a ré é bem mais lenta que a velocidade para a frente; segure a seta para baixo só o necessário e acelere para voltar a andar para a frente.
-- Aviso de curva: quando uma curva forte se aproxima, apitos posicionais soam no ouvido do lado para o qual a curva vira; apito à esquerda significa curva para a esquerda se aproximando, prepare-se para virar para o lado do apito e, se estiver muito rápido, freie antes. Nas curvas mais fortes, a voz também avisa, dizendo curva forte para a esquerda ou para a direita. Nem toda curva gera aviso: curvas leves podem passar sem apito e sem voz, então continue se guiando pelo lado do motor nos fones.
+- Som do motor: contínuo durante a corrida e, com a acessibilidade ativada, posicionado nos fones conforme a sua posição lateral na pista: motor mais no ouvido esquerdo é kart do lado esquerdo da pista, no direito é kart do lado direito e bem no centro é kart no meio da pista. Para voltar ao centro, vire para o lado contrário ao do motor até ele centralizar. Quanto mais agudo e rápido, maior a sua velocidade. Se o tom cai de repente, você bateu, saiu da pista ou freou. De ré, o motor muda de timbre: um zumbido senoidal agudo de engrenagem de ré sobre um grave, que sobe de tom conforme a velocidade de ré aumenta. É um som diferente do motor para a frente, feito para você reconhecer na hora que está andando para trás, e não devagar para a frente; segure a seta para baixo só o necessário e acelere para voltar a andar para a frente.
+- Aviso de curva: quando uma curva se aproxima, apitos posicionais repetidos soam no ouvido do lado para o qual a curva vira; apito à esquerda significa curva para a esquerda se aproximando, prepare-se para virar para o lado do apito e, se estiver muito rápido, freie antes. O ritmo dos apitos acelera conforme a curva chega, e eles ficam mais laterais e mais altos quanto mais fechada ela é. Até as curvas leves apitam, mais baixas e mais centradas: o apito começa em curvas com força a partir de 0,18, e só trechos quase retos, abaixo disso, ficam sem apito. Nas curvas fortes, a voz também avisa, dizendo curva forte para a esquerda ou para a direita. No fim da curva, um apito no centro e a voz avisam que vem reta à frente. Continue se guiando também pelo lado do motor nos fones.
 - Contagem regressiva: três apitos graves e um apito agudo final, acompanhados da voz. Acelere só no apito agudo, para não largar queimado.
 - Caixa de item coletada: um som brilhante de sininho, seguido da voz anunciando o item recebido.
 - Turbo ativado: um sopro crescente de aceleração enquanto o impulso dura.
 - Item usado: um som curto de ativação ao usar escudo ou óleo com o Espaço, acompanhado da voz confirmando o item. Se você passar pelo óleo de outro jogador, o kart roda e perde o controle por instantes; a voz avisa o que aconteceu, e avisa também se o seu escudo te protegeu do óleo.
 - Colisão: uma batida seca ao bater em outro kart, com a voz avisando a colisão; o kart perde um pouco de velocidade e é empurrado para o lado. Não há parede para bater nem som de raspagem: sair do asfalto é o som de fora da pista, abaixo.
-- Saída de pista: ao sair do asfalto para a grama ou a terra, toca um som curto de terra e a voz avisa que você está fora da pista. Não é um ruído contínuo: o sinal contínuo é a velocidade caindo, com o motor mais grave, e o lado do motor nos fones mostrando para que lado você saiu. Vire para o lado contrário ao do motor até ele voltar ao centro.
-- Volta completada: uma fanfarra curta, com a voz anunciando a nova volta. A posição não é anunciada nesse momento; mudanças de posição são anunciadas quando acontecem e o Tab fala posição, volta e velocidade quando você quiser.
+- Saída de pista: ao sair do asfalto para a grama ou a terra, começa um ronco grave e abafado de terra sob as rodas, contínuo, repetindo enquanto você estiver fora da pista, e a voz avisa o lado de voltar, repetindo o aviso se você continuar fora. Atenção à direção, que é o contrário do motor: esse ronco é panoramizado para o lado do asfalto, o lado para onde você deve virar, então vire para o lado do ronco, e não contra ele. Quanto mais longe do asfalto, mais lateral e mais alto o ronco. Ao voltar ao asfalto, o ronco para e a voz avisa que você está de volta à pista. Fora da pista o kart também perde velocidade, com o motor mais grave.
+- Volta completada: uma fanfarra curta, com a voz anunciando a nova volta. A posição não é anunciada nesse momento; mudanças de posição são anunciadas quando acontecem e o Tab fala o status completo, posição, volta, velocidade, tempo, distâncias e item, quando você quiser.
 - Última volta: a fanfarra é acompanhada de um aviso de voz especial, para você saber que é a volta decisiva.
 - Chegada: fanfarra completa e anúncio da posição final.
 - Ganho e perda de posição: um som curto subindo quando você ultrapassa alguém e descendo quando é ultrapassado, para acompanhar a disputa sem precisar perguntar a posição toda hora.
 - Oponente por perto: um sopro de vento posicional, do lado em que o oponente está e mais alto quanto mais perto ele estiver, com destaque no instante em que ele passa ao seu lado. Oponente à esquerda soa à esquerda; prepare-se para defender a posição ou deixar espaço. Atrás de você, o mesmo som vem mais baixo.
-- Caixa de item por perto: dois pings agudos posicionais à frente, repetidos enquanto você estiver sem item e a próxima caixa estiver se aproximando, cada vez mais altos conforme você chega nela. Ao passar pela caixa, toca o som de item coletado e a voz anuncia o item.
+- Caixa de item por perto: pings agudos posicionais repetidos enquanto você estiver sem item e a próxima caixa estiver se aproximando. O ping soa do lado onde a caixa está em relação ao seu kart, esquerda, centro ou direita, e o ritmo acelera e o volume sobe conforme você chega nela: vire para o lado do ping para pegá-la. Se a caixa estiver bem deslocada para um lado, a voz também avisa, dizendo caixa de item à esquerda ou à direita. Ao passar pela caixa, toca o som de item coletado e a voz anuncia o item.
 - Pausa: um som curto ao pausar ou retomar com a tecla P.
 - Erro: um som grave e curto quando uma ação não é possível, por exemplo tentar usar um item sem ter nenhum, ou digitar um código de sala inválido.
 - Sons de menu: um bip curto que sobe de tom ao navegar, dois bips ascendentes ao confirmar com Enter e dois bips descendentes ao voltar com Esc. Eles acompanham a fala da opção, nunca substituem a voz.
-- Ré: não há um som exclusivo de ré; o sinal é o motor grave em marcha lenta com o kart andando para trás, o HUD mostrando a velocidade de ré para quem enxerga e a tecla Tab falando posição, volta e velocidade. Se ficar preso ou virado para o lado errado, segure a seta para baixo para dar ré, vire o volante lembrando que de ré o lado inverte, solte e acelere para a frente.
+- Ré: o motor tem timbre próprio de ré, um zumbido agudo de engrenagem de ré sobre um grave, que sobe com a velocidade de ré e é bem diferente do motor para a frente; quem enxerga também vê a velocidade de ré no HUD, e o Tab fala a velocidade avisando que é de ré. Se ficar preso ou virado para o lado errado, segure a seta para baixo para dar ré, vire o volante lembrando que de ré o lado inverte, solte e acelere para a frente.
+- Classificação final: a fanfarra de chegada acompanha o anúncio da posição final e da classificação completa. O tempo de quem já tinha terminado é o tempo real; o tempo de quem ainda estava na pista quando você terminou é estimado pelo ritmo daquele oponente, não medido.
 
 ## 8. Configurações
 
@@ -192,8 +196,8 @@ No menu principal, a opção de configurações permite ajustar, sempre com nave
 
 - Acessibilidade: ativada ou desativada, no primeiro item. É a mesma escolha da primeira abertura: ligando, o jogo fala pelo leitor de tela e pela voz e usa o áudio posicional; desligando, joga-se só pelos gráficos, pelo HUD e pelos sons comuns. Pressione Enter, ou as setas para esquerda e direita, para ligar ou desligar; a mudança vale na hora e fica salva.
 - Volume dos efeitos sonoros do jogo.
-- Volume da voz sintetizada de reserva. Colocar no zero silencia essas vozes de reserva, mas não silencia o NVDA: falando pelo NVDA, quem manda é o volume configurado no próprio NVDA, como explica a seção 9.2. Para ficar sem fala de acessibilidade, desligue a acessibilidade no primeiro item.
-- Velocidade da voz de reserva, para quem prefere os anúncios mais rápidos ou mais calmos. Falando pelo NVDA, quem manda é a velocidade do próprio NVDA.
+- Volume da voz sintetizada de reserva. Colocar no zero silencia essas vozes de reserva e o motor de fala do sistema, inclusive quando o Prism fala por ele, mas não silencia o leitor de tela: falando pelo NVDA, pelo JAWS ou pelo Orca, via Prism ou via accessible-output2, quem manda é o volume configurado no próprio leitor, como explica a seção 9.2. Para ficar sem fala de acessibilidade, desligue a acessibilidade no primeiro item, ou aperte F2.
+- Velocidade da voz de reserva, para quem prefere os anúncios mais rápidos ou mais calmos. Vale para as vozes de reserva e para o motor de fala do sistema, inclusive via Prism; falando pelo leitor de tela, NVDA, JAWS ou Orca, quem manda é a velocidade do próprio leitor.
 - Dificuldade padrão dos oponentes do computador no modo offline: fácil, normal ou difícil.
 - Número de voltas das corridas. A pista e a dificuldade também podem ser escolhidas a cada corrida offline, na tela de preparação.
 - Seu nome de jogador, usado no modo online.
@@ -213,19 +217,23 @@ Nessa primeira vez, a pergunta é falada mesmo que a acessibilidade ainda não t
 
 A escolha fica salva nas configurações, no campo accessibility_enabled do arquivo config.json, na pasta .kart_acessivel dentro da sua pasta de usuário. Com a escolha salva, a pergunta não aparece de novo nas próximas aberturas. Para mudar de ideia, entre em Configurações no menu principal: o primeiro item é "Acessibilidade: ativada" ou "Acessibilidade: desativada", e Enter, ou as setas para esquerda e direita, liga ou desliga na hora, salvando a nova escolha. Ao desligar, o jogo ainda fala uma última confirmação e depois para a fala de acessibilidade e o áudio posicional pensado para dirigir pelo ouvido; os gráficos, o HUD e os sons comuns do jogo continuam. Ligar de novo volta a falar pelos caminhos descritos abaixo.
 
-Se você desligar a acessibilidade por engano e ficar sem voz, há um caminho contável, sem precisar enxergar a tela: feche e abra o jogo de novo, para ele voltar ao menu principal no primeiro item, e aperte a seta para baixo três vezes, Enter e Enter de novo. Contando: o menu principal é Jogar offline, Jogar online, Tutorial, Configurações e Sair, então três vezes para baixo chega em Configurações; o primeiro Enter abre as Configurações, cujo primeiro item é a acessibilidade; o segundo Enter religa a acessibilidade e a voz volta na hora, confirmando. Se você acabou de desligar e ainda está dentro das Configurações, basta apertar Enter de novo no mesmo item.
+Se você desligar a acessibilidade por engano e ficar sem voz, o caminho mais rápido é apertar F2 em qualquer tela, exceto na primeira tela de acessibilidade: ele religa a acessibilidade e a voz volta confirmando. Sem o F2, há também um caminho contável, sem precisar enxergar a tela: feche e abra o jogo de novo, para ele voltar ao menu principal no primeiro item, e aperte a seta para baixo três vezes, Enter e Enter de novo. Contando: o menu principal é Jogar offline, Jogar online, Tutorial, Configurações e Sair, então três vezes para baixo chega em Configurações; o primeiro Enter abre as Configurações, cujo primeiro item é a acessibilidade; o segundo Enter religa a acessibilidade e a voz volta na hora, confirmando. Se você acabou de desligar e ainda está dentro das Configurações, basta apertar Enter de novo no mesmo item.
 
-### 9.2 NVDA no Windows: como a integração funciona
+### 9.2 Prism opcional e NVDA/JAWS no Windows: como a integração funciona
 
-A janela do jogo é desenhada pelo pygame como uma tela gráfica, não como botões e textos nativos do Windows. Por isso o NVDA, sozinho, não consegue navegar pelos menus nem ler o HUD com os comandos de foco e revisão dele: para o NVDA, aquilo é uma imagem. A integração viável em Python, e a que o jogo usa, é o caminho inverso: o próprio jogo entrega cada texto para o NVDA falar, usando a biblioteca opcional accessible-output2.
+A janela do jogo é desenhada pelo pygame como uma tela gráfica, não como botões e textos nativos do Windows. Por isso o NVDA, sozinho, não consegue navegar pelos menus nem ler o HUD com os comandos de foco e revisão dele: para o NVDA, aquilo é uma imagem. A integração viável em Python, e a que o jogo usa, é o caminho inverso: o próprio jogo entrega cada texto para o leitor falar.
+
+A primeira tentativa, em qualquer sistema, é o Prism, pacote opcional prismatoid, que os instaladores tentam instalar sem abortar se falhar e que também pode ser instalado manualmente com `pip install prismatoid`. Se ele estiver instalado, o jogo tenta falar por ele primeiro: o Prism escolhe o melhor caminho da máquina, falando pelo leitor que estiver rodando, NVDA ou JAWS no Windows e Orca no Linux, com fala e braille quando o leitor oferece, ou, sem leitor, pelo motor de fala do sistema, SAPI no Windows e speech-dispatcher no Linux. Falando pelo leitor via Prism, o volume e a velocidade são os do próprio leitor, e os ajustes do jogo não valem; falando pelo motor do sistema via Prism, os ajustes de volume e velocidade do jogo valem. A variável de ambiente ETERNAL_CART_DISABLE_PRISM=1 desliga o Prism mesmo com ele instalado, e aí valem os caminhos abaixo. Nunca falam dois caminhos juntos pelo mesmo texto: um de cada vez, e se o Prism falhar, o próximo caminho assume.
+
+Sem o Prism, no Windows o jogo usa a biblioteca opcional accessible-output2.
 
 Na prática, funciona assim:
 
-- Com o NVDA aberto e a accessible-output2 instalada, o jogo envia os textos dos menus, da primeira tela, da contagem regressiva, dos itens, das voltas, das posições e dos resultados para a saída automática da accessible-output2, que fala pelo NVDA quando ele está rodando.
-- A voz, a velocidade e o volume são os que você já configurou no NVDA. O jogo não impõe outra voz por cima da sua; os ajustes de volume e velocidade da voz nas configurações do jogo valem para os fallbacks, não para a fala do NVDA.
+- Com o NVDA aberto, sem o Prism, e a accessible-output2 instalada, o jogo envia os textos dos menus, da primeira tela, da contagem regressiva, dos itens, das voltas, das posições e dos resultados para a saída automática da accessible-output2, que fala pelo NVDA quando ele está rodando.
+- A voz, a velocidade e o volume são os que você já configurou no seu leitor, NVDA ou JAWS via Prism, ou NVDA via accessible-output2. O jogo não impõe outra voz por cima da sua; os ajustes de volume e velocidade da voz nas configurações do jogo valem para os fallbacks e para o motor de fala do sistema, inclusive via Prism, não para a fala do leitor.
 - Avisos urgentes, como curva forte, colisão e mudança de posição, são enviados com interrupção, para não ficarem esperando atrás de uma fala longa. Quem manda na fila final é o NVDA, então o comportamento exato dessa interrupção só pode ser confirmado com o NVDA real aberto, como diz a seção 9.6.
 - Se o NVDA estiver fechado, a mesma accessible-output2 cai para a SAPI, a voz do próprio Windows. Se a accessible-output2 não estiver instalada ou falhar, o jogo tenta o pyttsx3 e depois a SAPI via PowerShell, nessa ordem, sem travar e sem falar em dobro pelo mesmo texto: um caminho de cada vez.
-- O instalador não instala o NVDA. Ele só tenta instalar a ponte accessible-output2 dentro da pasta do jogo, sem abortar se falhar. Para ouvir pelo NVDA, o NVDA precisa estar instalado e aberto na sua máquina.
+- O instalador não instala o NVDA nem o JAWS. Ele só tenta instalar as pontes prismatoid e accessible-output2 dentro da pasta do jogo, sem abortar se alguma falhar. Para ouvir pelo seu leitor, ele precisa estar instalado e aberto na sua máquina.
 
 ### 9.3 Orca no Linux: speech-dispatcher, spd-say e espeak-ng
 
@@ -233,20 +241,21 @@ No Linux acontece algo parecido: o Orca lê aplicativos que expõem seus control
 
 O caminho viável, e o que o jogo usa, é falar pelo speech-dispatcher, que é o serviço de voz que o Orca usa. O jogo abre a própria conexão com esse serviço, pelo módulo speechd quando ele está disponível ou pelo comando spd-say, pedindo voz em português do Brasil. O resultado prático para quem usa Orca é ouvir o jogo pelo mesmo sintetizador já configurado no sistema, com a voz e a velocidade do seu ambiente, em vez de uma voz estranha por cima. É importante ser preciso: o texto não vai "para dentro do Orca" nem aparece na revisão ou no braille do Orca; vai para o mesmo speech-dispatcher que o Orca usa, numa conexão própria do jogo.
 
-A ordem de tentativas de voz no Linux é: primeiro a accessible-output2, se instalada e com saída utilizável; depois o speech-dispatcher, pelo speechd ou pelo spd-say, que é o caminho do Orca; depois o pyttsx3; depois o espeak-ng ou espeak direto; e, se nada disso existir, o jogo fica sem fala, mas continua jogável pelos sons posicionais. Falar direto pelo espeak-ng é só o último recurso, porque ele ignora a voz e a velocidade que você configurou no speech-dispatcher e no Orca.
+A ordem de tentativas de voz no Linux é: primeiro o Prism, se o pacote opcional prismatoid estiver instalado, falando pelo Orca ou, sem Orca, pelo speech-dispatcher; sem o Prism, primeiro o speech-dispatcher, pelo speechd ou pelo spd-say, que é o caminho do Orca; depois a accessible-output2, só como reserva, para não falar por fora do speech-dispatcher e do Orca do jogador; depois o pyttsx3; depois o espeak-ng ou espeak direto; e, se nada disso existir, o jogo fica sem fala, mas continua jogável pelos sons posicionais. Falar direto pelo espeak-ng é só o último recurso, porque ele ignora a voz e a velocidade que você configurou no speech-dispatcher e no Orca.
 
-Para esse caminho funcionar, instale speech-dispatcher e espeak-ng pelo gerenciador de pacotes, como na seção 3, e deixe o Orca ativado nas configurações de acessibilidade da sua distribuição. O instalador do jogo tenta instalar a accessible-output2 opcional, sem abortar se falhar, mas não instala o Orca nem o speech-dispatcher, que são peças do sistema.
+Para esse caminho funcionar, instale speech-dispatcher e espeak-ng pelo gerenciador de pacotes, como na seção 3, e deixe o Orca ativado nas configurações de acessibilidade da sua distribuição. O instalador do jogo tenta instalar o prismatoid e a accessible-output2 opcionais, sem abortar se falharem, mas não instala o Orca nem o speech-dispatcher, que são peças do sistema.
 
 ### 9.4 Ordem completa dos fallbacks de voz
 
 Resumindo, o jogo tenta falar nesta ordem, usando o primeiro caminho que funcionar e descartando um caminho que falhar, inclusive para o mesmo texto, sem travar a corrida:
 
-1. accessible-output2: no Windows, NVDA se estiver rodando, senão SAPI; é o caminho principal de leitor de tela.
-2. speech-dispatcher no Linux, pelo módulo speechd ou pelo comando spd-say: o caminho do Orca.
-3. pyttsx3: SAPI no Windows, espeak no Linux.
-4. espeak-ng ou espeak, comandos do sistema.
-5. SAPI via PowerShell no Windows, ou o comando say no macOS.
-6. Silêncio: sem nenhum sintetizador, o jogo continua pelos gráficos, pelo HUD e pelos sons posicionais, e os textos de voz são mostrados no terminal quando ele existe.
+1. Prism, se o pacote opcional prismatoid estiver instalado, em qualquer sistema: fala pelo leitor que estiver rodando, NVDA ou JAWS no Windows e Orca no Linux, ou, sem leitor, pelo motor de fala do sistema, SAPI no Windows e speech-dispatcher no Linux. Falando pelo leitor, volume e velocidade são os do leitor; falando pelo motor do sistema, valem os ajustes do jogo. ETERNAL_CART_DISABLE_PRISM=1 desliga esse caminho mesmo com ele instalado.
+2. Sem o Prism, no Windows: accessible-output2, NVDA se estiver rodando, senão SAPI; é o caminho principal de leitor de tela no Windows.
+3. Sem o Prism, no Linux: speech-dispatcher, pelo módulo speechd ou pelo comando spd-say, o caminho do Orca, antes da accessible-output2, que no Linux é só reserva depois dele.
+4. pyttsx3: SAPI no Windows, espeak no Linux.
+5. espeak-ng ou espeak, comandos do sistema.
+6. SAPI via PowerShell no Windows, ou o comando say no macOS.
+7. Silêncio: sem nenhum sintetizador, o jogo continua pelos gráficos, pelo HUD e pelos sons posicionais, e os textos de voz são mostrados no terminal quando ele existe.
 
 ### 9.5 Áudio posicional, o áudio 3D do jogo
 
@@ -256,14 +265,14 @@ Com a acessibilidade ativada, os sons importantes são posicionados conforme o l
 
 ### 9.6 O que já está implementado e o que só o teste com NVDA e Orca reais confirma
 
-Já está implementado no código, e pode ser conferido sem leitor de tela: a pergunta de sim ou não da primeira abertura, com a fala forçada só para essa tela; a escolha salva em accessibility_enabled e o item de acessibilidade nas configurações; a ordem de fallbacks de voz descrita acima, com importação protegida da accessible-output2, do speechd e do pyttsx3, de modo que a ausência de qualquer um deles não quebra o jogo; o envio de textos com interrupção para avisos urgentes; e o áudio posicional por lado, distância e frente ou trás. Os instaladores também já tentam instalar a accessible-output2 opcional sem abortar, e o install.sh sugere speech-dispatcher e espeak-ng.
+Já está implementado no código, e pode ser conferido sem leitor de tela: a pergunta de sim ou não da primeira abertura, com a fala forçada só para essa tela; a escolha salva em accessibility_enabled e o item de acessibilidade nas configurações; a ordem de fallbacks de voz descrita acima, com o Prism opcional tentado primeiro quando o prismatoid está instalado, o speech-dispatcher antes da accessible-output2 no Linux, e importação protegida do prism, da accessible-output2, do speechd e do pyttsx3, de modo que a ausência de qualquer um deles não quebra o jogo; o envio de textos com interrupção para avisos urgentes; e o áudio posicional por lado, distância e frente ou trás. Os instaladores também já tentam instalar o prismatoid e a accessible-output2 opcionais, e o pyttsx3 no Windows, sem abortar se alguma etapa falhar, e o install.sh sugere speech-dispatcher e espeak-ng.
 
 O que só pode ser confirmado testando com NVDA e Orca reais instalados e abertos, numa máquina de verdade, é o comportamento final na sua configuração:
 
-- Se o NVDA instalado aceita a fala enviada pela accessible-output2, com a DLL, a versão e a voz configuradas nele, e se a primeira pergunta é ouvida uma única vez, sem voz dobrada com a SAPI.
+- Se o Prism enxerga o NVDA ou o JAWS rodando no Windows e o Orca no Linux, e qual caminho ele escolhe com e sem leitor aberto; e se o NVDA instalado aceita a fala enviada pela accessible-output2, com a DLL, a versão e a voz configuradas nele, e se a primeira pergunta é ouvida uma única vez, sem voz dobrada com a SAPI.
 - Se o speech-dispatcher está no ar com um sintetizador em português para o Orca, e se a fala do jogo sai pela voz e velocidade esperadas, sem dobrar com o espeak-ng.
 - Como cada leitor trata a fila e a interrupção dos avisos urgentes durante a corrida, porque quem manda nessa fila é o leitor, não o jogo.
-- Se fechar o NVDA no meio faz o jogo cair para a voz de reserva sem travar, e se reabrir o leitor volta a ser usado numa próxima abertura do jogo.
+- Se fechar o NVDA, o JAWS ou o Orca no meio faz o jogo cair para a voz de reserva sem travar, e se reabrir o leitor volta a ser usado numa próxima abertura do jogo.
 - O conforto real de jogar assim: velocidade dos anúncios, volume do motor em relação à voz e clareza do lado esquerdo e direito com os seus fones.
 
 Se algo disso não funcionar na sua máquina, a seção 12 traz as verificações mais comuns para NVDA e Orca.
@@ -271,7 +280,7 @@ Se algo disso não funcionar na sua máquina, a seção 12 traz as verificaçõe
 ### 9.7 Tutorial e informação sob demanda
 
 - Tutorial: no menu principal há uma opção de tutorial falado e mostrado em texto grande, página a página, que apresenta a primeira abertura, os controles, a ré, os sons e o áudio posicional com calma, antes da primeira corrida. Seta para a direita ou para baixo avança de página, seta para a esquerda ou para cima volta e Esc sai. Recomendamos passar por ele na primeira vez, para reconhecer o aviso de curva e os sons dos itens sem a pressão da disputa.
-- Informação sob demanda: Tab fala o status da corrida e I fala o item guardado, a qualquer momento, sem pausar o jogo. Quem enxerga vê as mesmas informações no HUD.
+- Informação sob demanda: Tab fala o status completo da corrida, posição, volta, velocidade, tempo, oponente à frente e atrás com as distâncias em metros, metros que faltam e item, e I fala o item guardado, a qualquer momento, sem pausar o jogo. F2 liga e desliga a acessibilidade, F3 repete a última fala e F4 cala a fala atual. Quem enxerga vê as mesmas informações no HUD.
 - Texto puro: mensagens de instalação e de erro são texto simples em português, pensadas para leitor de tela. Este README segue o mesmo princípio, sem tabelas nem imagens.
 
 ## 10. Como rodar os testes
@@ -296,8 +305,8 @@ A opção -v lista cada teste pelo nome, com o resultado, em texto puro, fácil 
 - PROTOCOLO.md: documentação da API de comunicação entre cliente e servidor.
 - kart_acessivel: pacote Python com o código do jogo, menus, corrida, sons, voz e rede.
 - tests: testes automatizados do projeto.
-- requirements.txt: dependências do cliente, pygame obrigatório e accessible-output2 e pyttsx3 opcionais comentados, com a justificativa de cada um.
-- install.bat e install.sh: instaladores para Windows e Linux, que criam o ambiente virtual .venv, instalam o pygame e tentam instalar os opcionais de acessibilidade sem abortar se eles falharem. O install.sh também sugere speech-dispatcher e espeak-ng.
+- requirements.txt: dependências do cliente, pygame obrigatório e prismatoid, accessible-output2 e pyttsx3 opcionais comentados, com a justificativa de cada um.
+- install.bat e install.sh: instaladores para Windows e Linux, que criam o ambiente virtual .venv, instalam o pygame e tentam instalar os opcionais de acessibilidade, prismatoid e accessible-output2 nos dois sistemas e pyttsx3 no Windows, sem abortar se eles falharem. O install.sh também sugere speech-dispatcher e espeak-ng.
 - run.bat e run.sh: atalhos para iniciar o cliente usando o ambiente virtual.
 - run_server.bat e run_server.sh: atalhos para iniciar o servidor.
 - README.md: este documento.
@@ -307,16 +316,16 @@ A opção -v lista cada teste pelo nome, com o resultado, em texto puro, fácil 
 
 ### O jogo abre, mas não fala nada
 
-- Primeiro, confira se a acessibilidade está ativada: menu principal, Configurações, primeiro item. Se estiver desativada, pressione Enter para ativar. Quem enxerga vê o estado na tela; a escolha da primeira abertura fica salva, então uma resposta "não" antiga continua valendo até ser mudada ali.
-- No Windows, com NVDA: deixe o NVDA aberto antes de iniciar o jogo e rode o install.bat de novo, observando a etapa da accessible-output2. Se ela avisar falha, instale manualmente com o comando que a própria mensagem sugere. Lembre que o NVDA não lê a tela do jogo sozinho, porque ela é gráfica; é o jogo que envia os textos para o NVDA pela accessible-output2, como explica a seção 9.2.
+- Primeiro, confira se a acessibilidade está ativada: aperte F2 para ligar, ou vá ao menu principal, Configurações, primeiro item, e pressione Enter para ativar. Quem enxerga vê o estado na tela; a escolha da primeira abertura fica salva, então uma resposta "não" antiga continua valendo até ser mudada ali.
+- No Windows, com NVDA ou JAWS: deixe o leitor aberto antes de iniciar o jogo e rode o install.bat de novo, observando as etapas do prismatoid e da accessible-output2. Se alguma avisar falha, instale manualmente com o comando que a própria mensagem sugere, por exemplo `pip install prismatoid`. Lembre que o leitor não lê a tela do jogo sozinho, porque ela é gráfica; é o jogo que envia os textos para o leitor pelo Prism ou pela accessible-output2, como explica a seção 9.2.
 - No Windows, sem NVDA: confirme que o pyttsx3 foi instalado, na última etapa do install.bat, e que há alguma voz instalada no Windows, nas configurações de hora e idioma, seção de fala.
 - No Linux, com Orca: confirme que o Orca está ativado nas configurações de acessibilidade e que o speech-dispatcher está instalado. Teste no terminal com `spd-say "ola"`: se esse comando falar pela voz do sistema, o jogo tem o caminho do Orca disponível. Lembre que o Orca não lê a tela gráfica do jogo sozinho; o jogo fala pelo speech-dispatcher, o mesmo serviço que o Orca usa, como explica a seção 9.3.
 - No Linux, sem Orca: instale speech-dispatcher e espeak-ng com `sudo apt install speech-dispatcher espeak-ng` e teste com `spd-say "ola"` e com `espeak-ng "ola"`.
-- Nos dois sistemas: veja nas configurações do jogo se o volume da voz de reserva não está no zero (isso não afeta o NVDA, cujo volume é o do próprio NVDA), e confira o volume geral do computador e a saída de áudio selecionada.
+- Nos dois sistemas: veja nas configurações do jogo se o volume da voz de reserva não está no zero (isso não afeta o leitor de tela, cujo volume é o do próprio leitor, mas silencia o motor de fala do sistema, inclusive via Prism), e confira o volume geral do computador e a saída de áudio selecionada.
 
 ### A voz fala em dobro, ou fala com outra voz que não a do meu leitor
 
-Isso costuma significar que o caminho do leitor de tela não foi o escolhido e o jogo caiu para uma voz de reserva, ou que o leitor foi aberto depois do jogo. Feche o jogo, deixe o NVDA ou o Orca aberto, confira se a accessible-output2 foi instalada rodando o instalador de novo e abra o jogo outra vez. No Linux, confira também se o speech-dispatcher está instalado, para o jogo não precisar falar direto pelo espeak-ng, que ignora a voz configurada no Orca. Se mesmo assim dobrar, anote o sistema, a versão do leitor e em que tela aconteceu: esse é um dos comportamentos que só o teste com o leitor real confirma, como diz a seção 9.6.
+Isso costuma significar que o caminho do leitor de tela não foi o escolhido e o jogo caiu para uma voz de reserva, ou que o leitor foi aberto depois do jogo. Feche o jogo, deixe o NVDA, o JAWS ou o Orca aberto, confira se o prismatoid e a accessible-output2 foram instalados rodando o instalador de novo e abra o jogo outra vez. Para comparar com e sem Prism no mesmo computador, defina ETERNAL_CART_DISABLE_PRISM=1 e abra o jogo: aí ele usa os caminhos seguintes, accessible-output2 no Windows e speech-dispatcher no Linux. No Linux, confira também se o speech-dispatcher está instalado, pois sem o Prism ele vem antes da accessible-output2, para o jogo não precisar falar direto pelo espeak-ng, que ignora a voz configurada no Orca. Se mesmo assim dobrar, anote o sistema, a versão do leitor e em que tela aconteceu: esse é um dos comportamentos que só o teste com o leitor real confirma, como diz a seção 9.6.
 
 ### Quero responder de novo à pergunta da primeira abertura
 
