@@ -141,8 +141,12 @@ def accessibility_menu() -> Menu:
                 value=False,
                 description=(
                     "Joga sem leitor de tela, sem a voz de acessibilidade "
-                    "e sem áudio posicional. A escolha fica salva e você "
-                    "pode ativar depois nas Configurações."
+                    "e sem áudio posicional. A escolha fica salva. Se "
+                    "desligar por engano e ficar sem voz, feche e abra o "
+                    "jogo de novo e, no menu principal, aperte a seta "
+                    "para baixo três vezes, Enter e Enter de novo: isso "
+                    "abre as Configurações e religa a acessibilidade, "
+                    "que é o primeiro item de lá."
                 ),
             ),
         ],
@@ -233,7 +237,7 @@ def track_menu(tracks: Iterable[Any]) -> Menu:
 def difficulty_menu() -> Menu:
     """Menu de dificuldade; ``value`` é o identificador (facil/normal/dificil)."""
     descriptions = {
-        "facil": "Adversários mais lentos e curvas mais tranquilas. Bom para começar.",
+        "facil": "Adversários mais lentos e cautelosos nas curvas. Bom para começar.",
         "normal": "Adversários no seu ritmo. O desafio padrão.",
         "dificil": "Adversários rápidos e agressivos. Para pilotos experientes.",
     }
@@ -280,12 +284,23 @@ def online_menu() -> Menu:
             MenuItem(
                 "Criar sala",
                 "create_room",
-                description="Você hospeda a corrida e outros jogadores entram.",
+                description=(
+                    "Cria uma sala no servidor já configurado nas "
+                    "Configurações e você recebe um código de 4 letras "
+                    "para passar aos amigos. Atenção: isto não liga "
+                    "nenhum servidor; o servidor precisa já estar "
+                    "rodando no endereço configurado."
+                ),
             ),
             MenuItem(
                 "Entrar em sala",
                 "join_room",
-                description="Conecta no servidor configurado para correr com outros jogadores.",
+                description=(
+                    "Digite só o código de 4 letras da sala. O jogo "
+                    "conecta no endereço e na porta já configurados nas "
+                    "Configurações; confira esses dados lá antes, se o "
+                    "servidor for o de outra pessoa."
+                ),
             ),
             MenuItem("Voltar", "back", description="Volta ao menu principal."),
         ],
@@ -329,7 +344,11 @@ def settings_menu(settings: Any) -> Menu:
                 f"Volume da voz: {_percent(getattr(settings, 'voice_volume', 1.0))}",
                 "settings_voice_volume",
                 value=getattr(settings, "voice_volume", 1.0),
-                description=adjust,
+                description=(
+                    f"{adjust} Vale para as vozes de reserva do jogo; "
+                    "falando pelo NVDA, quem manda é o volume do "
+                    "próprio NVDA, então zerar aqui não silencia o NVDA."
+                ),
             ),
             MenuItem(
                 f"Volume dos efeitos: {_percent(getattr(settings, 'fx_volume', 1.0))}",
@@ -341,7 +360,11 @@ def settings_menu(settings: Any) -> Menu:
                 f"Velocidade da fala: {getattr(settings, 'speech_rate', 180)}",
                 "settings_speech_rate",
                 value=getattr(settings, "speech_rate", 180),
-                description=adjust,
+                description=(
+                    f"{adjust} Vale para as vozes de reserva do jogo; "
+                    "falando pelo NVDA, quem manda é a velocidade do "
+                    "próprio NVDA."
+                ),
             ),
             MenuItem(
                 f"Número de voltas: {laps}",
@@ -365,13 +388,13 @@ def settings_menu(settings: Any) -> Menu:
                 f"Endereço do servidor: {getattr(settings, 'server_address', '127.0.0.1')}",
                 "settings_server_address",
                 value=getattr(settings, "server_address", "127.0.0.1"),
-                description="Endereço usado para entrar em sala online. Pressione Enter para editar.",
+                description="Endereço do servidor usado ao criar e ao entrar em sala online. Configure antes de jogar online; criar sala não liga servidor nenhum. Pressione Enter para editar.",
             ),
             MenuItem(
                 f"Porta do servidor: {getattr(settings, 'server_port', 8765)}",
                 "settings_server_port",
                 value=getattr(settings, "server_port", 8765),
-                description=f"Porta do servidor online. {adjust}",
+                description=f"Porta do servidor online, usada ao criar e ao entrar em sala. {adjust}",
             ),
             MenuItem(
                 "Voltar",
@@ -387,95 +410,125 @@ def settings_menu(settings: Any) -> Menu:
 # ----------------------------------------------------------------------
 TUTORIAL_PAGES: list[str] = [
     (
-        "Bem-vindo ao jogo de kart acessível! "
-        "Este tutorial é todo falado e você navega página a página com as "
-        "setas para cima e para baixo, e sai com a tecla Escape. "
-        "O objetivo do jogo é simples: complete todas as voltas da pista "
-        "antes dos adversários e termine na melhor posição possível. "
-        "Você não precisa enxergar a tela: o motor, os avisos de curva e "
-        "a voz do jogo contam tudo o que está acontecendo."
+        "Bem-vindo ao Eternal Cart! "
+        "Este tutorial é todo falado: seta para a direita ou para baixo "
+        "avança de página, seta para a esquerda ou para cima volta e a "
+        "tecla Escape sai. "
+        "O objetivo é completar todas as voltas da pista antes dos "
+        "adversários e terminar na melhor posição possível. "
+        "Você não precisa enxergar a tela: o som do motor, os avisos de "
+        "curva e a voz do jogo contam o que está acontecendo."
     ),
     (
         "Acessibilidade e primeira abertura. "
         "Na primeira vez que você abre o jogo, a primeira tela pergunta "
-        "se você quer ativar as opções de acessibilidade, com sim ou "
-        "não; nessa primeira vez o leitor de tela fica ativo para você "
-        "ouvir a pergunta e responder com as setas e o Enter. "
-        "A sua escolha fica salva, então a pergunta não aparece de novo "
-        "nas próximas aberturas. "
+        "se você quer ativar as opções de acessibilidade; nessa "
+        "primeira vez o leitor de tela fica ativo para você ouvir a "
+        "pergunta. Responda com as setas para cima e para baixo e "
+        "Enter, ou direto no teclado: S responde sim e N responde não. "
+        "Atenção: nessa tela o S não navega, ele já responde sim. "
+        "A sua escolha fica salva e a pergunta não aparece de novo. "
         "Com a acessibilidade ativada, o jogo fala pelo leitor de tela, "
-        "como o NVDA no Windows e o Orca no Linux, usa a voz do jogo "
-        "nos menus e avisos e posiciona os sons com áudio 3D, também "
-        "chamado de áudio posicional. "
-        "Se mudar de ideia, dá para ligar ou desligar a acessibilidade "
-        "a qualquer momento nas Configurações, no primeiro item do "
-        "menu de configurações."
+        "como o NVDA no Windows e o Orca no Linux, e posiciona os sons "
+        "em estéreo, o áudio posicional. "
+        "Se desligar a acessibilidade por engano e ficar sem voz, não "
+        "se preocupe: feche e abra o jogo de novo e, no menu principal, "
+        "aperte a seta para baixo três vezes, Enter e Enter de novo. "
+        "Contando: três vezes para baixo chega em Configurações, o "
+        "primeiro Enter abre as Configurações e o segundo Enter religa "
+        "a acessibilidade, que é o primeiro item de lá, e a voz volta "
+        "na hora confirmando."
     ),
     (
         "Controles da corrida. "
-        "Seta para cima acelera e seta para baixo freia, e também serve "
-        "para dar ré quando o kart está parado. "
-        "Setas para a esquerda e para a direita viram o volante. "
+        "Seta para cima, ou W, acelera. Seta para baixo, ou S, freia e, "
+        "com o kart parado, engata a ré. "
+        "Setas para a esquerda e para a direita, ou A e D, viram o "
+        "volante. "
         "Barra de espaço usa o item que você estiver carregando. "
-        "A tecla P pausa o jogo, a tecla R reinicia a corrida e a tecla "
-        "Escape volta ao menu. "
-        "Nos menus, use as setas para cima e para baixo para navegar, "
-        "Enter para confirmar e Escape para voltar."
+        "Na corrida offline, P pausa, R reinicia e Escape abre a "
+        "pausa; na corrida online não há pausa e o Escape avisa uma "
+        "vez e sai da corrida se apertado de novo. "
+        "Nos menus, setas para cima e para baixo, ou W e S, navegam, "
+        "Enter confirma e Escape volta. A única exceção é a primeira "
+        "tela de acessibilidade, onde S responde sim."
     ),
     (
         "Informações durante a corrida. "
-        "A qualquer momento, aperte a tecla Tab para ouvir sua posição, "
-        "a volta atual e a sua velocidade. "
-        "Aperte a tecla I para ouvir qual item você está carregando, ou "
-        "se está sem item. "
-        "A voz também avisa sozinha quando você completa uma volta, "
-        "quando entra na última volta e quando cruza a linha de chegada."
+        "A qualquer momento, aperte Tab para ouvir sua posição, a volta "
+        "atual e a sua velocidade em quilômetros por hora. "
+        "Aperte I para ouvir qual item você está carregando, ou se está "
+        "sem item. "
+        "Ao completar uma volta, a voz anuncia a nova volta, e na "
+        "última volta avisa que é a última; ela não anuncia a posição "
+        "nesse momento, então use o Tab quando quiser saber a posição. "
+        "Mudanças de posição são anunciadas quando acontecem, e ao "
+        "cruzar a linha de chegada a voz diz a sua posição final."
     ),
     (
-        "Sons do motor e das curvas. "
-        "O som do motor fica mais agudo conforme o kart ganha velocidade "
-        "e mais grave quando você freia, então dá para sentir a "
-        "velocidade só pelo ouvido. "
-        "Antes de cada curva, você ouve avisos sonoros e a voz diz para "
-        "que lado a pista vira: curva para a esquerda ou curva para a "
-        "direita, e se ela é leve ou fechada. "
-        "Quanto mais perto da curva, mais rápidos ficam os avisos. "
-        "Em curva fechada, solte o acelerador e freie um pouco antes de "
-        "virar, para não bater na parede."
+        "O motor conta a velocidade e a sua posição lateral. "
+        "O som do motor fica mais agudo conforme o kart ganha "
+        "velocidade e mais grave quando você freia. "
+        "Com a acessibilidade ativada, o motor também muda de lado nos "
+        "fones conforme a sua posição lateral na pista: motor mais no "
+        "ouvido esquerdo quer dizer kart do lado esquerdo da pista, "
+        "motor no direito quer dizer kart do lado direito e motor bem "
+        "no centro quer dizer kart no meio da pista. "
+        "Use isso para se guiar: se o motor está à esquerda, vire para "
+        "a direita até ele centralizar; se está à direita, vire para a "
+        "esquerda. Fones de ouvido ajudam muito a perceber esse lado."
     ),
     (
-        "Sons de posição na pista. "
-        "Use fones de ouvido se puder: com a acessibilidade ativada, os "
-        "sons usam áudio 3D, o áudio posicional, posicionados em "
-        "estéreo conforme o lado de onde vêm. "
-        "Se o barulho da parede ou dos adversários está mais forte no "
-        "ouvido esquerdo, eles estão à sua esquerda; se está no direito, "
-        "estão à sua direita. "
-        "Quando o kart sai da pista e anda na grama ou na terra, o som "
-        "das rodas muda e o kart perde velocidade: vire de volta para o "
-        "asfalto guiando-se pelo som."
+        "Avisos de curva. "
+        "Quando uma curva forte se aproxima, você ouve bipes do lado "
+        "para o qual a pista vira: bip à esquerda, curva para a "
+        "esquerda; bip à direita, curva para a direita. Nas curvas "
+        "mais fortes, a voz também avisa, dizendo curva forte para a "
+        "esquerda ou para a direita. "
+        "Nem toda curva gera aviso: as curvas leves podem passar sem "
+        "bip e sem voz, então continue se guiando pelo lado do motor "
+        "para saber onde você está na pista. "
+        "Ao ouvir o aviso, vire para o lado do bip e, se estiver "
+        "rápido, solte o acelerador e freie um pouco antes de virar."
+    ),
+    (
+        "Fora da pista e adversários por perto. "
+        "Se o kart sair do asfalto para a grama ou a terra, você ouve "
+        "um som curto de terra e a voz avisa que você está fora da "
+        "pista. Esse som não fica tocando sem parar: o sinal contínuo "
+        "é o kart perdendo velocidade, com o motor mais grave, e o "
+        "lado do motor mostrando para que lado você saiu. Vire para o "
+        "lado contrário ao do motor até ele voltar para o centro e o "
+        "kart voltar ao asfalto. "
+        "Os adversários próximos também soam do lado onde estão: "
+        "barulho à esquerda, adversário à esquerda; à direita, "
+        "adversário à direita, e mais alto quanto mais perto."
     ),
     (
         "Itens. "
-        "Ao passar pelas caixas de item espalhadas pela pista, você ouve "
-        "um som de prêmio e a voz anuncia o item que pegou. "
-        "Os itens podem dar um turbo de velocidade, um escudo de "
-        "proteção ou algo para atrapalhar os adversários. "
-        "Aperte a barra de espaço para usar o item, e a tecla I para "
+        "Ao passar por uma caixa de item, você ouve um som de prêmio e "
+        "a voz anuncia o item que pegou: turbo para acelerar, escudo "
+        "para se proteger ou óleo para deixar atrás de você e fazer "
+        "quem passar por ele rodar. "
+        "Quando você está sem item e uma caixa se aproxima, pings "
+        "avisam que ela está chegando. "
+        "Aperte a barra de espaço para usar o item e a tecla I para "
         "lembrar qual item você tem. "
-        "Guarde o turbo para as retas e use a proteção quando ouvir um "
+        "Guarde o turbo para as retas e use o escudo quando ouvir um "
         "adversário colado atrás de você."
     ),
     (
         "Colisões. "
-        "Se bater na parede ou em outro kart, você ouve um baque e o "
-        "kart perde velocidade. "
-        "Não se preocupe: solte o acelerador, vire para o lado contrário "
-        "ao da batida e acelere de novo. "
-        "Se ficar preso, segure a seta para baixo para dar ré, vire o "
-        "volante e depois acelere. "
-        "Bater de leve faz parte; o importante é voltar para a pista "
-        "rápido e continuar a corrida."
+        "Se bater em outro kart, você ouve um baque, a voz avisa a "
+        "colisão e o seu kart perde um pouco de velocidade e é "
+        "empurrado para o lado. Não há parede para bater: o que "
+        "acontece ao sair do asfalto é andar na grama ou na terra, "
+        "como explicado antes. "
+        "Se ficar preso ou virado para o lado errado, segure a seta "
+        "para baixo para dar ré, vire o volante lembrando que de ré o "
+        "lado inverte, e depois acelere de novo. "
+        "Bater de leve faz parte; o importante é voltar para o centro "
+        "da pista e continuar a corrida."
     ),
     (
         "Modo offline. "
@@ -483,33 +536,42 @@ TUTORIAL_PAGES: list[str] = [
         "adversários controlados pelo computador, sem precisar de "
         "internet. "
         "Você escolhe a pista e a dificuldade: fácil, normal ou "
-        "difícil. "
-        "É o melhor modo para treinar as curvas e conhecer cada pista "
-        "antes de enfrentar outros jogadores."
+        "difícil, e o número de voltas vem das Configurações. "
+        "É o melhor modo para treinar o lado do motor e os avisos de "
+        "curva antes de enfrentar outros jogadores."
     ),
     (
         "Modo online. "
         "No menu principal, escolha Jogar online para correr contra "
-        "outras pessoas pela rede. "
-        "Em Criar sala, você hospeda a corrida no seu computador e os "
-        "amigos se conectam a você. "
-        "Em Entrar em sala, o jogo conecta no endereço e na porta do "
-        "servidor definidos nas Configurações. "
-        "Confira seu nome de jogador, o endereço e a porta antes de "
-        "entrar, e espere a voz anunciar que a corrida vai começar."
+        "outras pessoas pela rede. O jogo sempre conecta no endereço e "
+        "na porta do servidor que estão nas Configurações, então "
+        "confira esses dados lá antes de jogar. "
+        "Em Criar sala, o jogo cria uma sala nesse servidor e anuncia "
+        "um código de 4 letras para você passar aos amigos; atenção, "
+        "criar sala não liga servidor nenhum, o servidor precisa já "
+        "estar rodando, como explica o arquivo README. "
+        "Em Entrar em sala, você digita só o código de 4 letras que "
+        "recebeu, sem digitar endereço nem porta. "
+        "No lobby, a sala de espera, Tab fala quem já entrou, quem "
+        "entrou aperta Enter para dizer que está pronto e quem criou "
+        "a sala aperta Enter para começar a corrida."
     ),
     (
         "Configurações e dicas finais. "
         "Nas Configurações, o primeiro item liga ou desliga a "
         "acessibilidade, com leitor de tela NVDA ou Orca, voz e áudio "
         "posicional, e a escolha fica salva. "
-        "Lá você também ajusta o volume da voz, o volume dos "
-        "efeitos sonoros, a velocidade da fala, o número de voltas, a "
-        "dificuldade, seu nome de jogador e os dados do servidor, tudo "
-        "com as setas do teclado. "
-        "Dica: comece na dificuldade fácil, ouça os avisos de curva com "
-        "calma e freie antes das curvas fechadas. "
-        "Com um pouco de prática, você vai decorar as pistas pelo som. "
+        "Lá você também ajusta o volume dos efeitos, o volume e a "
+        "velocidade da voz de reserva, o número de voltas, a "
+        "dificuldade, seu nome de jogador e o endereço e a porta do "
+        "servidor. Falando pelo NVDA, o volume e a velocidade são os "
+        "do próprio NVDA: zerar o volume da voz aqui não silencia o "
+        "NVDA. "
+        "E lembre do caminho contável se desligar a acessibilidade por "
+        "engano: abra o jogo, seta para baixo três vezes, Enter, "
+        "Enter. "
+        "Dica: comece na dificuldade fácil, mantenha o motor no centro "
+        "dos fones e freie ao ouvir o aviso de curva forte. "
         "Boa corrida, e que vença o melhor piloto!"
     ),
 ]

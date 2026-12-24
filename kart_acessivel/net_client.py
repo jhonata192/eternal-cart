@@ -4,12 +4,27 @@ Este módulo fala com o servidor do jogo usando apenas a biblioteca padrão
 do Python (sem pygame), para poder ser usado tanto no menu quanto durante
 a corrida, no Windows e no Linux.
 
-Protocolo (TCP, um JSON por linha, porta padrão 8765):
+Protocolo (TCP sobre IPv4, um JSON por linha, porta padrão 8765):
 
-- Cliente -> servidor: ``create_room``, ``join_room``, ``ready``,
-  ``start``, ``input``, ``leave`` e ``ping`` (todos com o campo ``type``).
-- Servidor -> cliente: ``room_created``, ``joined``, ``room_update``,
-  ``race_started``, ``state``, ``race_finished``, ``error`` e ``pong``.
+- Ao conectar, o cliente faz o handshake de versão enviando
+  ``{"type": "hello", "version": 1}`` e o servidor responde
+  ``hello_ack``; ``create_room``/``join_room`` também levam ``version``.
+  Se as versões forem incompatíveis, o servidor responde ``error`` com a
+  explicação e encerra a conexão. Servidor antigo, que não conhece
+  ``hello``, continua utilizável (o erro de tipo desconhecido dessa
+  mensagem é ignorado aqui dentro).
+- Cliente -> servidor: ``hello``, ``create_room``, ``join_room``,
+  ``ready`` (com ``ready`` true/false), ``start``, ``input``, ``leave``
+  e ``ping`` (todos com o campo ``type``).
+- Servidor -> cliente: ``hello_ack``, ``room_created``, ``joined``,
+  ``room_update``, ``race_started``, ``state``, ``race_finished``,
+  ``error`` e ``pong``. O snapshot de ``race_started``/``state`` traz
+  ``track_index``, ``laps`` e ``difficulty`` da sala, para o convidado
+  correr na pista e nas voltas escolhidas pelo anfitrião. A dificuldade
+  não tem efeito na corrida online (não há pilotos do computador); ela é
+  só informativa. Depois que o primeiro jogador termina, os demais têm
+  um prazo (60 s por padrão) para terminar; quem não terminar entra no
+  resultado como DNF (``"dnf": true``, ``"time": null``).
 
 Uso típico no loop do jogo (sem bloquear a leitura de tela/teclado)::
 
@@ -22,6 +37,12 @@ Uso típico no loop do jogo (sem bloquear a leitura de tela/teclado)::
         tratar(mensagem)
     cliente.send_input(steer=0.0, accelerate=True, brake=False,
                        use_item=False)
+
+Durante a corrida, envie ``input`` periodicamente (o jogo envia a 20 Hz):
+se o servidor ficar 2 segundos sem receber comando novo, ele volta o
+comando ao neutro em vez de repetir o último para sempre. Um ``ping``
+automático de manutenção é enviado a cada ~25 segundos para a conexão
+não cair por ociosidade na sala de espera.
 
 Se o servidor cair ou fechar a conexão, ``connected`` vira ``False`` e uma
 única mensagem ``{"type": "disconnected"}`` é enfileirada para o jogo
@@ -37,10 +58,21 @@ import threading
 import time
 from collections import deque
 
-__all__ = ["NetError", "NetClient", "DEFAULT_PORT"]
+__all__ = ["NetError", "NetClient", "DEFAULT_PORT", "PROTOCOL_VERSION"]
 
 #: Porta padrão do servidor do jogo.
 DEFAULT_PORT = 8765
+
+#: Versão do protocolo de rede falada por este cliente (campo ``version``).
+PROTOCOL_VERSION = 1
+
+# Tempo máximo de leitura/envio no socket: a leitura acorda nesse ritmo
+# (para o ping de manutenção) e um envio travado não congela o jogo.
+_SOCKET_TIMEOUT = 5.0
+# Intervalo do ping automático que mantém a conexão viva na espera.
+_KEEPALIVE_SECONDS = 25.0
+# Teto do buffer de leitura sem quebra de linha (proteção básica).
+_MAX_BUFFER_BYTES = 1024 * 1024
 
 
 class NetError(Exception):
@@ -65,9 +97,21 @@ class NetClient:
     - ``player_id``: id do jogador na sala (ou ``None`` fora de sala).
     - ``room_code``: código da sala atual (ou ``None``).
     - ``is_host``: ``True`` se este jogador é o anfitrião da sala.
+      Atualizado em ``room_created``/``joined`` e em todo
+      ``room_update`` — inclusive quando o anfitrião sai e este jogador
+      herda a sala (migração de anfitrião).
+    - ``is_ready``/``ready``: se este jogador está marcado como pronto.
     - ``room``: último estado da sala recebido (``room_update``/``joined``).
-    - ``snapshot``: último retrato da corrida (``state``/``race_started``).
-    - ``results``: resultado final da corrida (``race_finished``).
+    - ``room_track_index``/``room_laps``/``room_difficulty``: pista,
+      voltas e dificuldade da sala, vindos do estado da sala e do
+      snapshot da corrida (``None`` enquanto não se sabe).
+    - ``snapshot``: último retrato da corrida (``state``/``race_started``),
+      já com ``track_index``/``laps``/``difficulty``.
+    - ``results``: resultado final da corrida (``race_finished``); quem
+      não terminou dentro do prazo vem com ``"dnf": true`` e
+      ``"time": None``.
+    - ``server_version``: versão do protocolo informada pelo servidor
+      (``None`` se ele ainda não informou — servidor antigo).
     - ``last_error``: última mensagem de erro enviada pelo servidor.
     """
 
@@ -77,9 +121,15 @@ class NetClient:
         self.player_id = None
         self.room_code: str | None = None
         self.is_host: bool = False
+        self.is_ready: bool = False
+        self.ready: bool = False
         self.room: dict | None = None
+        self.room_track_index: int | None = None
+        self.room_laps: int | None = None
+        self.room_difficulty: str | None = None
         self.snapshot: dict | None = None
         self.results = None
+        self.server_version: int | None = None
         self.last_error: str | None = None
 
         self._socket: socket.socket | None = None
@@ -89,17 +139,23 @@ class NetClient:
         self._queue: deque[dict] = deque()
         self._closing = False
         self._disconnect_notified = False
+        self._last_ping_at = 0.0
 
     # ------------------------------------------------------------------
     # Conexão
     # ------------------------------------------------------------------
     def connect(self, host: str, port: int = DEFAULT_PORT,
                 timeout: float = 5.0) -> None:
-        """Conecta ao servidor em ``host``:``port``.
+        """Conecta ao servidor em ``host``:``port`` e faz o handshake.
 
+        ``host`` é um endereço **IPv4** (ex.: ``"192.168.0.10"``) ou um
+        nome que resolva para IPv4; endereços IPv6 não são suportados.
         Levanta :class:`NetError` com explicação falável se não conseguir
         (endereço não encontrado, servidor fora do ar, tempo esgotado...).
-        Se já houver uma conexão aberta, ela é fechada antes.
+        Se já houver uma conexão aberta, ela é fechada antes. A resposta
+        do handshake (``hello_ack``) chega pela fila, como as demais
+        mensagens; versão incompatível chega como ``error`` seguida de
+        ``disconnected``.
         """
         host = (host or "").strip()
         if not host:
@@ -112,6 +168,7 @@ class NetClient:
             self._queue.clear()
         self._closing = False
         self._disconnect_notified = False
+        self.server_version = None
         self._reset_room_state()
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -140,9 +197,10 @@ class NetClient:
                 f"Não consegui conectar ao servidor em {host}. "
                 "Confira sua conexão de rede e tente de novo.") from None
 
-        # A partir daqui a leitura é bloqueante na thread receptora;
-        # o timeout só valia para estabelecer a conexão.
-        sock.settimeout(None)
+        # A partir daqui, leitura e envio têm tempo máximo: a thread
+        # receptora acorda periodicamente (ping de manutenção) e um
+        # envio travado vira erro em vez de congelar o jogo.
+        sock.settimeout(_SOCKET_TIMEOUT)
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         except OSError:
@@ -150,6 +208,7 @@ class NetClient:
 
         self._socket = sock
         self.connected = True
+        self._last_ping_at = time.monotonic()
         self._thread = threading.Thread(
             target=self._receive_loop,
             args=(sock,),
@@ -157,6 +216,12 @@ class NetClient:
             daemon=True,
         )
         self._thread.start()
+        try:
+            # Handshake de versão do protocolo.
+            self._send({"type": "hello", "version": PROTOCOL_VERSION})
+        except NetError:
+            self.close()
+            raise
 
     def close(self) -> None:
         """Fecha a conexão de propósito. Pode ser chamado várias vezes.
@@ -199,7 +264,8 @@ class NetClient:
         """Pede ao servidor para criar uma sala e entrar nela como anfitrião.
 
         A resposta chega como mensagem ``room_created`` (ou ``error``),
-        retirada com :meth:`poll` ou :meth:`wait_for`.
+        retirada com :meth:`poll` ou :meth:`wait_for`. A dificuldade é
+        guardada na sala, mas não tem efeito na corrida online.
         """
         self._send({
             "type": "create_room",
@@ -207,12 +273,15 @@ class NetClient:
             "track_index": int(track_index),
             "difficulty": str(difficulty),
             "laps": int(laps),
+            "version": PROTOCOL_VERSION,
         })
 
     def join_room(self, code: str, name: str) -> None:
         """Pede para entrar na sala de código ``code`` com o nome ``name``.
 
-        A resposta chega como mensagem ``joined`` (ou ``error``).
+        A resposta chega como mensagem ``joined`` (ou ``error``). Ao
+        entrar, ``room_track_index``/``room_laps``/``room_difficulty``
+        já refletem a pista e as voltas escolhidas pelo anfitrião.
         """
         code = (code or "").strip()
         if not code:
@@ -221,11 +290,19 @@ class NetClient:
             "type": "join_room",
             "code": code,
             "name": self._clean_name(name),
+            "version": PROTOCOL_VERSION,
         })
 
-    def send_ready(self) -> None:
-        """Avisa que este jogador está pronto para a corrida começar."""
-        self._send({"type": "ready"})
+    def send_ready(self, ready: bool = True) -> None:
+        """Marca (ou desmarca) este jogador como pronto para a corrida.
+
+        ``send_ready()`` marca pronto; ``send_ready(False)`` desmarca —
+        útil na revanche, quando o servidor zera o pronto de todos ao
+        fim da corrida. Todos na sala recebem ``room_update``.
+        """
+        self.is_ready = bool(ready)
+        self.ready = bool(ready)
+        self._send({"type": "ready", "ready": bool(ready)})
 
     def send_start(self) -> None:
         """Pede o início da corrida (normalmente só o anfitrião pode)."""
@@ -239,6 +316,8 @@ class NetClient:
         direita); valores fora disso são limitados. Como é chamado a
         cada quadro do jogo, não levanta erro se a conexão tiver caído:
         apenas devolve ``False`` (``True`` se o comando foi enviado).
+        Envie periodicamente durante a corrida: sem comando novo por
+        2 segundos, o servidor volta o comando ao neutro.
         """
         try:
             steer_value = float(steer)
@@ -259,6 +338,7 @@ class NetClient:
 
     def send_ping(self) -> None:
         """Envia um ``ping``; o servidor responde com ``pong``."""
+        self._last_ping_at = time.monotonic()
         self._send({"type": "ping"})
 
     def leave(self) -> None:
@@ -282,7 +362,8 @@ class NetClient:
 
         Pensado para o loop do jogo: chame a cada quadro e trate as
         mensagens retornadas (lista vazia se não chegou nada). Os
-        atributos ``room``, ``snapshot`` etc. já vêm atualizados.
+        atributos ``room``, ``snapshot``, ``is_host`` etc. já vêm
+        atualizados.
         """
         with self._condition:
             messages = list(self._queue)
@@ -337,7 +418,12 @@ class NetClient:
         self.player_id = None
         self.room_code = None
         self.is_host = False
+        self.is_ready = False
+        self.ready = False
         self.room = None
+        self.room_track_index = None
+        self.room_laps = None
+        self.room_difficulty = None
         self.snapshot = None
         self.results = None
         self.last_error = None
@@ -364,13 +450,28 @@ class NetClient:
         buffer = b""
         try:
             while True:
-                chunk = sock.recv(65536)
+                try:
+                    chunk = sock.recv(65536)
+                except socket.timeout:
+                    if self._closing:
+                        break
+                    # Ping de manutenção: a sala de espera pode durar
+                    # minutos sem o jogador enviar nada.
+                    if (time.monotonic() - self._last_ping_at
+                            >= _KEEPALIVE_SECONDS):
+                        try:
+                            self.send_ping()
+                        except NetError:
+                            break
+                    continue
                 if not chunk:
                     break  # servidor fechou a conexão
                 buffer += chunk
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
                     self._handle_line(line)
+                if len(buffer) > _MAX_BUFFER_BYTES:
+                    break  # servidor mandando lixo sem fim: desconecta.
         except OSError:
             pass  # queda de rede ou close() durante a leitura
         finally:
@@ -388,34 +489,116 @@ class NetClient:
             return  # linha quebrada não pode derrubar o jogo
         if not isinstance(message, dict) or "type" not in message:
             return
+        if self._is_legacy_hello_error(message):
+            # Servidor antigo, sem handshake: ele recusou o "hello" como
+            # tipo desconhecido, mas o resto do protocolo é o mesmo.
+            # Ignora esse erro para não assustar o jogador à toa.
+            return
         self._update_state(message)
         with self._condition:
             self._queue.append(message)
             self._condition.notify_all()
 
+    def _is_legacy_hello_error(self, message: dict) -> bool:
+        if message.get("type") != "error" or self.server_version is not None:
+            return False
+        text = str(message.get("message") or "").lower()
+        return "hello" in text and ("desconhecido" in text
+                                    or "unknown" in text)
+
+    def _apply_room(self, room: dict) -> None:
+        """Atualiza sala/pista/voltas/anfitrião a partir do estado da sala."""
+        self.room = room
+        if isinstance(room.get("code"), str):
+            self.room_code = room["code"]
+        self._apply_track_fields(room)
+        players = room.get("players")
+        if isinstance(players, list) and self.player_id is not None:
+            mine = next((p for p in players
+                         if isinstance(p, dict)
+                         and p.get("id") == self.player_id), None)
+            if mine is not None:
+                # É aqui que a migração de anfitrião aparece: se o
+                # anfitrião saiu, o room_update marca este jogador.
+                self.is_host = bool(mine.get("is_host"))
+                self.is_ready = bool(mine.get("ready"))
+                self.ready = self.is_ready
+            elif players:
+                # Não estou mais na lista da sala: não sou anfitrião.
+                self.is_host = False
+                self.is_ready = False
+                self.ready = False
+        host_id = room.get("host_id")
+        if host_id is not None and self.player_id is not None:
+            self.is_host = host_id == self.player_id
+
+    def _apply_track_fields(self, data: dict) -> None:
+        """Guarda track_index/laps/difficulty vindos da sala ou snapshot."""
+        track_index = data.get("track_index")
+        if isinstance(track_index, int) and not isinstance(track_index, bool):
+            self.room_track_index = track_index
+        laps = data.get("laps")
+        if isinstance(laps, int) and not isinstance(laps, bool):
+            self.room_laps = laps
+        difficulty = data.get("difficulty")
+        if isinstance(difficulty, str) and difficulty:
+            self.room_difficulty = difficulty
+
+    def _apply_snapshot(self, snapshot: dict) -> None:
+        self.snapshot = snapshot
+        self._apply_track_fields(snapshot)
+
     def _update_state(self, message: dict) -> None:
         """Atualiza os atributos públicos a partir de uma mensagem."""
         kind = message.get("type")
-        if kind in ("room_created", "joined"):
+        if kind == "hello_ack":
+            version = message.get("version")
+            if isinstance(version, int) and not isinstance(version, bool):
+                self.server_version = version
+            if self.server_version != PROTOCOL_VERSION:
+                text = (f"Versão do protocolo incompatível: o servidor "
+                        f"usa a versão {message.get('version')!r} e o "
+                        f"jogo usa a versão {PROTOCOL_VERSION}. Atualize "
+                        "o jogo (ou o servidor) para a mesma versão.")
+                self.last_error = text
+                message.clear()
+                message.update({"type": "error", "message": text})
+                sock = self._socket
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+        elif kind in ("room_created", "joined"):
             if "player_id" in message:
                 self.player_id = message["player_id"]
             if "code" in message:
                 self.room_code = message["code"]
             if "is_host" in message:
                 self.is_host = bool(message["is_host"])
+            version = message.get("version")
+            if isinstance(version, int) and not isinstance(version, bool):
+                self.server_version = version
             if isinstance(message.get("room"), dict):
-                self.room = message["room"]
+                self._apply_room(message["room"])
         elif kind == "room_update":
-            if isinstance(message.get("room"), dict):
-                self.room = message["room"]
+            # Sem player_id (fora de sala), é resto de uma sala antiga
+            # já deixada: não ressuscita código/anfitrião dela.
+            if self.player_id is not None:
+                if isinstance(message.get("room"), dict):
+                    self._apply_room(message["room"])
+                if "is_host" in message:
+                    self.is_host = bool(message["is_host"])
         elif kind in ("race_started", "state"):
-            if isinstance(message.get("snapshot"), dict):
-                self.snapshot = message["snapshot"]
+            if self.player_id is not None and isinstance(
+                    message.get("snapshot"), dict):
+                self._apply_snapshot(message["snapshot"])
         elif kind == "race_finished":
-            if "results" in message:
-                self.results = message["results"]
-            if isinstance(message.get("snapshot"), dict):
-                self.snapshot = message["snapshot"]
+            if self.player_id is not None:
+                if "results" in message:
+                    self.results = message["results"]
+                if isinstance(message.get("snapshot"), dict):
+                    self._apply_snapshot(message["snapshot"])
         elif kind == "error":
             self.last_error = str(message.get("message") or "")
 

@@ -20,6 +20,13 @@ Programado contra as interfaces de ``track``, ``race``, ``audio``,
 ``config``, ``menus`` e ``net_client``. Se algum desses módulos ainda
 não existir (ou falhar ao importar), usa-se uma implementação interna
 mínima equivalente, para o jogo nunca quebrar na abertura.
+
+A identidade visual vem de ``art`` (logo, karts, itens, painéis, fundo
+das pistas e bandeira quadriculada; ver IDENTIDADE_VISUAL.md), sempre
+com cache de superfícies para não redesenhar arte cara a cada quadro.
+O desenho nunca é o único canal: tudo que aparece na tela também é
+falado ou indicado por som posicional. Se ``art`` faltar, o cliente
+volta ao desenho interno equivalente.
 """
 
 from __future__ import annotations
@@ -64,6 +71,9 @@ _audio_mod = _import_sibling("audio")
 _config_mod = _import_sibling("config")
 _menus_mod = _import_sibling("menus")
 _net_mod = _import_sibling("net_client")
+_art_mod = _import_sibling("art")
+#: Módulo de arte do designer (ou ``None``: desenho interno de reserva).
+art = _art_mod
 
 MAX_SPEED = getattr(_race_mod, "MAX_SPEED", 42.0) if _race_mod else 42.0
 
@@ -224,6 +234,9 @@ class _FbRace:
 
 class _FbSpeech:
     available = False
+    backend_name = "none"
+    settings_controlled_by_reader = False
+    rate_volume_applies = True
 
     def __init__(self, rate=180, volume=1.0):
         self.rate, self.volume = rate, volume
@@ -249,6 +262,9 @@ class _FbSpeech:
 
     def stop(self):
         pass
+
+    def attach_ducking(self, sound_bank):
+        return sound_bank
 
 
 class _FbSoundBank:
@@ -278,6 +294,12 @@ class _FbSoundBank:
 
     def set_volume(self, volume):
         self.volume = volume
+
+    def duck(self, factor=None):
+        pass
+
+    def unduck(self):
+        pass
 
 
 class _FbSettings:
@@ -314,7 +336,7 @@ _FB_DEFAULT_KEYS = {
     "steer_right": "right", "use_item": "space", "pause": "p",
     "restart": "r", "confirm": "return", "back": "escape",
     "menu_up": "up", "menu_down": "down", "speak_status": "tab",
-    "speak_item": "i",
+    "speak_item": "i", "repeat_speech": "f3", "silence_speech": "f4",
 }
 _FB_DIFFICULTIES = ["easy", "normal", "hard"]
 _FB_DIFFICULTY_LABELS = {"easy": "Fácil", "normal": "Normal", "hard": "Difícil"}
@@ -429,7 +451,8 @@ _FB_TUTORIAL_PAGES = [
     "Você ouve o motor o tempo todo: quanto mais agudo, mais rápido. Um bip à "
     "esquerda ou à direita avisa uma curva para aquele lado; vire para o lado do bip.",
     "Espaço usa o item que você pegou nas caixas de item. Tab fala sua posição, "
-    "volta e velocidade. A tecla I fala qual item você tem.",
+    "volta e velocidade. A tecla I fala qual item você tem. F3 repete a "
+    "última fala e F4 cala a fala.",
     "P pausa a corrida, R reinicia e Escape pausa ou volta. Boa corrida!",
 ]
 
@@ -683,6 +706,32 @@ TRACK_THEMES = [
 ]
 
 
+if _art_mod is not None:
+    # Paleta/temas oficiais do designer (mesma ordem de cores e pistas;
+    # os temas trazem também asphalt/rumble/accent/fog/name).
+    try:
+        KART_COLORS = [tuple(color) for color in _art_mod.KART_COLORS]
+        TRACK_THEMES = list(_art_mod.TRACK_THEMES)
+    except Exception:
+        pass
+
+
+def _reset_art_font_cache():
+    """Limpa o cache de fontes do art.py (contorno, sem editar art.py).
+
+    O ``_FONT_CACHE`` do art.py guarda objetos ``pygame.font.Font``
+    entre sessões: depois de um ``pygame.quit()`` e um novo
+    ``pygame.init()`` no mesmo processo (testes, reabrir o jogo),
+    reutilizar a fonte velha derruba o processo (segfault confirmado
+    headless). Limpar o cache na abertura e no fechamento do cliente
+    força fontes novas da sessão atual.
+    """
+    if _art_mod is not None:
+        cache = getattr(_art_mod, "_FONT_CACHE", None)
+        if isinstance(cache, dict):
+            cache.clear()
+
+
 def _shade(color, factor):
     """Clareia (factor>1) ou escurece (factor<1) uma cor RGB."""
     return tuple(max(0, min(255, int(channel * factor))) for channel in color)
@@ -705,11 +754,20 @@ class Game:
         self.tracks = list(get_tracks()) or _fb_get_tracks()
 
         pygame.init()
+        _reset_art_font_cache()
         try:
             pygame.mixer.init()
         except Exception:
             pass
-        self.screen = pygame.display.set_mode(WINDOW_SIZE)
+        # Janela redimensionável + tela cheia (F11): tudo é desenhado num
+        # quadro lógico fixo de 1024x720 e escalado com letterbox para a
+        # janela real, então nenhum layout quebra ao redimensionar.
+        self.fullscreen = bool(os.environ.get("ETERNAL_CART_FULLSCREEN"))
+        flags = pygame.FULLSCREEN if self.fullscreen else pygame.RESIZABLE
+        self.display = pygame.display.set_mode(WINDOW_SIZE, flags)
+        self.screen = pygame.Surface(WINDOW_SIZE)
+        self._window_size = WINDOW_SIZE
+        self._click_rects = []  # (rect lógico, ação) registrados ao desenhar
         pygame.display.set_caption(GAME_NAME)
         self.clock = pygame.time.Clock()
         self.font_huge = pygame.font.SysFont(None, 190, bold=True)
@@ -722,7 +780,14 @@ class Game:
 
         self.speech = self._make_speech()
         self.sounds = self._make_sounds()
+        # Ducking: motor/efeitos baixam sozinhos enquanto a voz fala.
+        self._attach_ducking()
         self.keymap = self._build_keymap()
+        # Cache de superfícies da arte (logo, karts, painéis, fundo):
+        # redesenhar o logo grande a cada quadro custaria dezenas de ms.
+        self._art_cache = {}
+        self._bg_cache = {}
+        self._last_speech_text = ""
 
         # Acessibilidade: True/False = escolha salva; None = primeira
         # abertura (a primeira tela pergunta, com a fala forçada).
@@ -742,6 +807,26 @@ class Game:
         self._positional_last = {}
         self._positional_prev = {}
         self._item_near_last = 0.0
+        self._item_near_box = None       # caixa já anunciada por voz
+        self._whoosh_last = 0.0          # teto global do opponent_pass
+        self._engine_keys_on = set()     # motores posicionais ligados
+        # Orientação contínua (curva/fora da pista/óleo).
+        self._curve_beep_last = 0.0
+        self._curve_beep_side = 0
+        self._was_in_curve = False
+        self._offroad_beep_last = 0.0
+        self._was_offroad = False
+        self._oil_warn_last = 0.0
+        self._oil_warn_key = None
+        # Escalonador de fala do cliente: urgentes interrompem, o resto
+        # coalesce num único pendente (o mais novo) e fala velha é
+        # descartada em vez de atrasar avisos importantes.
+        self._speech_busy_until = 0.0
+        self._speech_pending = None      # dict(text, priority, key, at, force)
+        self._speech_last_by_key = {}
+        self._items_announced = set()    # item já explicado uma vez
+        self._track_announced_at = 0.0   # p/ não cortar o anúncio da pista
+        self._countdown_spoken = set()
 
         self.state = ST_MAIN
         self.menu = None
@@ -766,7 +851,14 @@ class Game:
         # Online
         self.net = None
         self.join_code = ""
-        self._lobby_players = []
+        self._lobby_players = []         # nomes exibidos (desambiguados)
+        self._lobby_state = {}           # id -> {name, ready, is_host}
+        self._lobby_confirmed = False    # servidor confirmou a entrada?
+        self._lobby_track_index = None   # pista da sala (não a offline)
+        self._lobby_laps = None          # voltas da sala
+        self._my_ready = False
+        self._host_start_armed = False
+        self._was_host = False
         self._lobby_announced_code = None
         self._online_snapshot = None
         self._online_last_position = None
@@ -795,6 +887,41 @@ class Game:
                 continue
         return _FbSoundBank(volume)
 
+    def _attach_ducking(self):
+        """Liga ``speech.attach_ducking(sounds)`` se a API existir."""
+        attach = getattr(self.speech, "attach_ducking", None)
+        if callable(attach):
+            try:
+                attach(self.sounds)
+            except Exception:
+                pass
+
+    def _reader_controls_speech(self):
+        """True se volume/velocidade da fala são do leitor de tela.
+
+        Nesse caso (NVDA via accessible_output2) os ajustes do jogo não
+        mudam a fala, e as Configurações precisam avisar isso em vez de
+        fingir que valem.
+        """
+        try:
+            controlled = getattr(self.speech,
+                                 "settings_controlled_by_reader", None)
+            if controlled is not None:
+                return bool(controlled)
+            applies = getattr(self.speech, "rate_volume_applies", None)
+            if applies is not None:
+                return not bool(applies)
+        except Exception:
+            pass
+        return False
+
+    def _speech_available(self):
+        """True se algum backend de fala (leitor/TTS) foi encontrado."""
+        try:
+            return bool(getattr(self.speech, "available", True))
+        except Exception:
+            return True
+
     def _build_keymap(self):
         """Ação -> conjunto de teclas pygame (configuração + padrões)."""
         configured = getattr(self.settings, "keys", None) or {}
@@ -805,6 +932,7 @@ class Game:
             "confirm": ["return"], "back": ["escape"],
             "menu_up": ["up", "w"], "menu_down": ["down", "s"],
             "speak_status": ["tab"], "speak_item": ["i"],
+            "repeat_speech": ["f3"], "silence_speech": ["f4"],
         }
         keymap = {}
         for action, names in defaults.items():
@@ -859,6 +987,7 @@ class Game:
             _save_settings(self.settings)
         self._apply_speech_enabled()
         if not enabled:
+            self._speech_pending = None
             self._stop_positional_engines()
 
     def _make_settings_menu(self):
@@ -879,23 +1008,52 @@ class Game:
                 menu.items = [item] + items
             except Exception:
                 pass
+            items = self._menu_items(menu)
+        if self._reader_controls_speech():
+            # A fala sai pelo leitor do jogador: volume/velocidade daqui
+            # não valem. Avisa na descrição (falada e escrita) dos dois
+            # ajustes, sem duplicar se o menu for reconstruído.
+            warning = (" Atenção: agora quem controla o volume e a "
+                       "velocidade da fala é o seu leitor de tela; este "
+                       "ajuste do jogo não muda a fala.")
+            for item in items:
+                if getattr(item, "action", "") in (
+                        "settings_voice_volume", "settings_speech_rate"):
+                    description = str(getattr(item, "description", "") or "")
+                    if "quem controla o volume" not in description:
+                        try:
+                            item.description = description + warning
+                        except Exception:
+                            pass
         return menu
 
     # -- fala e sons ---------------------------------------------------------
-    def speak(self, text, interrupt=True, force=False):
-        """Fala ``text`` respeitando a escolha de acessibilidade.
+    def _speech_estimate(self, text):
+        """Segundos estimados da fala (p/ não enfileirar aviso velho)."""
+        rate = getattr(self.settings, "speech_rate", 180)
+        chars_per_second = 15.0
+        if isinstance(rate, (int, float)) and rate > 20:
+            chars_per_second = max(7.0, min(34.0, rate / 60.0 * 5.2))
+        return 0.25 + len(str(text)) / chars_per_second
 
-        Desligada: nenhum anúncio de voz, exceto com ``force=True``
-        (a primeira tela da pergunta e o religar nas configurações).
-        Na tela da pergunta tudo é forçado, para a pessoa cega ouvir
-        mesmo antes de existir uma escolha salva.
-        """
-        if not text:
-            return
-        if getattr(self, "state", None) == ST_ACCESSIBILITY:
-            force = True
-        if not force and not self.accessibility_on:
-            return
+    def _speech_is_busy(self, now):
+        checker = getattr(self.speech, "is_speaking", None)
+        if callable(checker):
+            try:
+                if checker():
+                    return True
+                # Backend diz que calou: a estimativa não manda mais.
+                if now >= self._speech_busy_until - 1.5:
+                    return False
+            except Exception:
+                pass
+        return now < self._speech_busy_until
+
+    def _speak_now(self, text, interrupt, force, priority=None,
+                   key=None, max_age=None):
+        # Última fala de verdade (para a tecla F3 repetir): pendentes
+        # descartados pelo escalonador não entram aqui.
+        self._last_speech_text = str(text)
         available = getattr(self.speech, "available", True)
         if not available:
             print(f"[voz] {text}", flush=True)
@@ -909,6 +1067,12 @@ class Game:
             kwargs["interrupt"] = interrupt
         if "force" in params:
             kwargs["force"] = force
+        if priority is not None and "priority" in params:
+            kwargs["priority"] = priority
+        if key is not None and "key" in params:
+            kwargs["key"] = key
+        if max_age is not None and "ttl" in params:
+            kwargs["ttl"] = max_age
         try:
             speak_fn(text, **kwargs)
         except TypeError:
@@ -918,6 +1082,119 @@ class Game:
                 print(f"[voz] {text}", flush=True)
         except Exception:
             print(f"[voz] {text}", flush=True)
+        self._speech_busy_until = time.monotonic() \
+            + self._speech_estimate(text)
+
+    def speak(self, text, interrupt=True, force=False, priority=None,
+              key=None, max_age=4.0):
+        """Fala ``text`` respeitando a escolha de acessibilidade.
+
+        Prioridades (o cliente coalesce/descarta fala velha mesmo se o
+        backend só tiver fila simples):
+        - ``urgent`` (ou ``interrupt=True``, padrão dos menus): fala já,
+          interrompendo e descartando qualquer pendente;
+        - ``normal``: se a voz está ocupada, guarda só o pendente mais
+          novo (avisos do mesmo ``key`` substituem o anterior) e fala
+          quando liberar, se ainda estiver fresco (``max_age``);
+        - ``low``: só fala se a voz estiver livre; senão vira pendente
+          descartável, que qualquer aviso normal/urgente substitui.
+        Desligada: nenhum anúncio, exceto com ``force=True``.
+        """
+        if not text:
+            return
+        text = str(text)
+        if getattr(self, "state", None) == ST_ACCESSIBILITY:
+            force = True
+        if not force and not self.accessibility_on:
+            return
+        if priority is None:
+            priority = "urgent" if interrupt else "normal"
+        now = time.monotonic()
+        if priority == "urgent" or force:
+            self._speech_pending = None
+            self._speak_now(text, interrupt=True, force=force,
+                            priority=priority, key=key)
+            return
+        if not self._speech_is_busy(now) and self._speech_pending is None:
+            self._speak_now(text, interrupt=False, force=force,
+                            priority=priority, key=key, max_age=max_age)
+            return
+        pending = self._speech_pending
+        if pending is not None and pending["priority"] == "normal" \
+                and priority == "low":
+            return  # não deixa aviso fraco atropelar um normal
+        self._speech_pending = {"text": text, "priority": priority,
+                                "key": key, "at": now, "force": force,
+                                "max_age": max_age}
+
+    def speak_throttled(self, key, text, interval, priority="normal",
+                        max_age=4.0):
+        """Fala no máximo uma vez por ``interval`` segundos por chave."""
+        now = time.monotonic()
+        if now - self._speech_last_by_key.get(key, -1e9) < interval:
+            # Mesmo throttlado, um aviso normal atualiza o pendente da
+            # mesma chave (vale o valor mais novo, ex.: posição).
+            pending = self._speech_pending
+            if pending is not None and pending.get("key") == key:
+                pending["text"] = str(text)
+                pending["at"] = now
+            return False
+        self._speech_last_by_key[key] = now
+        self.speak(text, interrupt=(priority == "urgent"),
+                   priority=priority, key=key, max_age=max_age)
+        return True
+
+    def _flush_pending_speech(self):
+        """Fala o pendente quando a voz libera; descarta se envelheceu."""
+        pending = self._speech_pending
+        if pending is None:
+            return
+        now = time.monotonic()
+        if now - pending["at"] > pending.get("max_age", 4.0):
+            self._speech_pending = None
+            return
+        if self._speech_is_busy(now):
+            return
+        self._speech_pending = None
+        if not pending["force"] and not self.accessibility_on:
+            return
+        self._speak_now(pending["text"], interrupt=False,
+                        force=pending["force"],
+                        priority=pending["priority"],
+                        key=pending.get("key"),
+                        max_age=pending.get("max_age"))
+
+    def _repeat_last_speech(self):
+        """F3: repete a última fala (consulta barata, padrão audiogame).
+
+        Na primeira tela a fala é forçada (dá para reouvir a pergunta);
+        com a acessibilidade desligada, respeita o silêncio escolhido
+        (F2 religa). Tab continua sendo a consulta de posição/volta.
+        """
+        text = getattr(self, "_last_speech_text", "")
+        if text:
+            self.speak(text, priority="urgent", key="repeat")
+        else:
+            self.speak("Nada para repetir ainda. F3 repete a última "
+                       "fala e F4 cala a fala.", priority="urgent")
+
+    def _silence_speech(self):
+        """F4: cala a fala atual e descarta o pendente do cliente.
+
+        Não apaga a última fala: F3 continua podendo repeti-la. O aviso
+        visual confirma para quem enxerga; quem não enxerga ouve a fala
+        parar, que é a própria confirmação.
+        """
+        self._speech_pending = None
+        self._speech_busy_until = 0.0
+        stop = getattr(self.speech, "stop", None)
+        if callable(stop):
+            try:
+                stop()
+            except Exception:
+                pass
+        self._notice_text = "Fala calada. F3 repete a última fala."
+        self._notice_until = time.monotonic() + 2.5
 
     def play(self, name, pan=0.0, volume=1.0):
         try:
@@ -1011,13 +1288,125 @@ class Game:
                         opponent["lateral"] - view["lateral"])
         return None
 
-    def _update_positional_audio(self):
-        """Bips posicionais de oponentes próximos e da caixa de item.
+    def _next_curve(self, view):
+        """Próxima curva relevante: (distância até começar, força com sinal).
 
-        Só com acessibilidade ligada: quem está perto soa do lado e no
-        volume certos (``opponent_pass``), com destaque no instante da
-        passagem ao lado; a próxima caixa de item pinga à frente
-        (``item_near``) quando o jogador está sem item.
+        Varre a pista à frente (inclusive curvas leves, a partir de 0,18)
+        usando só ``curve_at``; se já está numa curva que continua por
+        mais de 25 m, orienta por ela; perto do fim dela, já aponta a
+        próxima (curva em S). Distância 0 = já está na curva.
+        """
+        track = view["track"]
+        distance = view["distance"]
+
+        def curve_at(offset):
+            try:
+                return float(track.curve_at(distance + offset))
+            except Exception:
+                return 0.0
+
+        current = curve_at(0.0)
+        if abs(current) >= 0.18:
+            # Quanto falta para esta curva acabar (mesmo sinal)?
+            remaining = 0.0
+            while remaining < 160.0:
+                value = curve_at(remaining + 10.0)
+                if abs(value) < 0.15 or (value < 0) != (current < 0):
+                    break
+                remaining += 10.0
+            if remaining >= 25.0:
+                strength = max((abs(curve_at(o)) for o in (0, 20, 40)),
+                               default=abs(current))
+                return 0.0, (strength if current > 0 else -strength)
+        offset = 10.0
+        while offset <= 150.0:
+            value = curve_at(offset)
+            if abs(value) >= 0.18:
+                strength = max(abs(value), abs(curve_at(offset + 30.0)),
+                               abs(curve_at(offset + 60.0)))
+                return offset, (strength if value > 0 else -strength)
+            offset += 10.0
+        return None, 0.0
+
+    def _update_guidance_audio(self, view, now):
+        """Orientação contínua: curva por proximidade e fora da pista.
+
+        Bip de curva repetido, com pan proporcional à força e ritmo que
+        acelera ao aproximar (curvas leves também bipam, mais baixas e
+        mais centradas); fim de curva anunciado; fora da pista com som
+        contínuo panoramizado para o lado de voltar e voz dizendo o
+        lado. Só com acessibilidade ligada.
+        """
+        if view.get("race_state") != "racing":
+            return
+        lateral = view["lateral"]
+        offroad = abs(lateral) > 1.0
+        if offroad:
+            return_side = -1.0 if lateral > 0 else 1.0  # lado do asfalto
+            if now - self._offroad_beep_last >= 0.45:
+                self._offroad_beep_last = now
+                excess = min(1.0, (abs(lateral) - 1.0) / 0.6)
+                self.play("offroad", pan=return_side * (0.45 + 0.45 * excess),
+                          volume=0.65 + 0.35 * excess)
+            side_word = "esquerda" if return_side < 0 else "direita"
+            if not self._was_offroad:
+                self._last_offroad_speech = now
+                self.speak(f"Fora da pista! Vire para a {side_word} "
+                           "para voltar!", priority="urgent")
+            elif now - self._last_offroad_speech >= 4.0:
+                self._last_offroad_speech = now
+                self.speak(f"Vire para a {side_word}!", priority="urgent")
+        elif self._was_offroad:
+            self.play("lap", volume=0.5)
+            self.speak_throttled("back_on_track", "De volta à pista.",
+                                 6.0, priority="low")
+        self._was_offroad = offroad
+
+        ahead, strength = self._next_curve(view)
+        in_curve = ahead == 0.0
+        if self._was_in_curve and not in_curve and (ahead is None
+                                                    or ahead > 70.0):
+            self.play("curve", pan=0.0, volume=0.35)
+            self.speak_throttled("curve_end", "Fim da curva, reta à frente.",
+                                 8.0, priority="low")
+        self._was_in_curve = in_curve
+        if ahead is None or offroad:
+            return
+        if view["speed"] < 2.0:
+            interval = 1.6
+        elif ahead <= 0:
+            interval = 0.34
+        elif ahead <= 20:
+            interval = 0.40
+        elif ahead <= 40:
+            interval = 0.55
+        elif ahead <= 70:
+            interval = 0.80
+        elif ahead <= 110:
+            interval = 1.10
+        else:
+            interval = 1.50
+        side = 1 if strength > 0 else -1
+        if now - self._curve_beep_last < interval \
+                and side == self._curve_beep_side:
+            return
+        self._curve_beep_last = now
+        self._curve_beep_side = side
+        magnitude = min(1.0, abs(strength))
+        pan = side * (0.25 + 0.70 * magnitude)
+        proximity = 1.0 if ahead <= 20 else 0.8 if ahead <= 60 else 0.6
+        self.play("curve", pan=pan,
+                  volume=(0.45 + 0.55 * magnitude) * proximity)
+
+    def _update_positional_audio(self):
+        """Áudio posicional com teto global (sem parede de ruído).
+
+        ``opponent_pass``: no máximo um whoosh por intervalo global, só
+        do oponente mais próximo (passagem ao lado tem prioridade, mas
+        também respeita um intervalo mínimo). Motores posicionais: só
+        os 3 oponentes mais próximos. Caixa de item: ping com o lado da
+        caixa mais perto da sua lateral, ritmo pela proximidade. Óleo
+        no caminho à frente é avisado por voz uma vez por poça.
         """
         if not self.accessibility_on:
             return
@@ -1027,41 +1416,59 @@ class Game:
         if not view or view.get("race_state") == "countdown":
             return
         now = time.monotonic()
+        self._update_guidance_audio(view, now)
+
+        # --- whoosh: um só, o mais relevante, com teto global ---
+        candidates = []
         for opponent in view["opponents"]:
             rel_distance = opponent["distance"] - view["distance"]
             rel_lateral = opponent["lateral"] - view["lateral"]
             key = opponent.get("id") or opponent["name"]
             previous = self._positional_prev.get(key)
             self._positional_prev[key] = rel_distance
-            if abs(rel_distance) > 55.0:
-                continue
             passing = (previous is not None and previous != 0
                        and (previous < 0) != (rel_distance < 0)
                        and abs(rel_distance) < 12.0)
-            interval = 0.35 if abs(rel_distance) < 15.0 else \
-                0.7 if abs(rel_distance) < 30.0 else 1.4
-            if passing or now - self._positional_last.get(key, 0.0) >= interval:
-                self._positional_last[key] = now
+            if passing or abs(rel_distance) <= 38.0:
+                candidates.append((0 if passing else 1,
+                                   abs(rel_distance), opponent,
+                                   rel_distance, rel_lateral, passing))
+        if candidates:
+            candidates.sort(key=lambda entry: (entry[0], entry[1]))
+            _rank, nearest, opponent, rel_distance, rel_lateral, passing = \
+                candidates[0]
+            interval = 0.45 if passing else \
+                0.9 if nearest < 15.0 else \
+                1.4 if nearest < 28.0 else 2.0
+            if now - self._whoosh_last >= interval:
+                self._whoosh_last = now
                 result = self.play_positional(
                     "opponent_pass", rel_distance, rel_lateral,
-                    volume=1.0 if passing else 0.75)
+                    volume=1.0 if passing else 0.7)
                 if result is False and getattr(self.sounds, "available",
                                                True):
-                    # Banco antigo sem esse som (headless também retorna
-                    # False, mas aí não adianta tentar outro).
                     self.play_positional("turbo", rel_distance, rel_lateral,
-                                         volume=0.35)
-        # Motores posicionais contínuos dos oponentes próximos, se o
-        # banco tiver (um canal por oponente, chave estável).
+                                         volume=0.3)
+
+        # --- motores posicionais: só os 3 mais próximos (até 60 m) ---
         method = getattr(self.sounds, "update_positional_engine", None)
         if callable(method):
-            for opponent in view["opponents"]:
+            nearby = sorted(
+                view["opponents"],
+                key=lambda o: abs(o["distance"] - view["distance"]))[:3]
+            active = set()
+            for opponent in nearby:
                 rel_distance = opponent["distance"] - view["distance"]
+                if abs(rel_distance) > 60.0:
+                    continue
                 rel_lateral = max(-1.0, min(
                     1.0, opponent["lateral"] - view["lateral"]))
-                ratio = max(0.0, min(1.0, (opponent.get("speed") or 0.0)
-                                     / MAX_SPEED)) if MAX_SPEED else 0.0
+                # Negativo = ré (timbre próprio no audio.py); acima de
+                # 1 = turbo. Não cortar o sinal: a ré precisa soar ré.
+                ratio = max(-0.6, min(1.3, (opponent.get("speed") or 0.0)
+                                      / MAX_SPEED)) if MAX_SPEED else 0.0
                 key = opponent.get("id") or opponent["name"]
+                active.add(key)
                 values = {
                     "key": key, "opponent_id": key, "name": key,
                     "speed_ratio": ratio, "ratio": ratio, "speed": ratio,
@@ -1083,17 +1490,63 @@ class Game:
                         method(key, ratio, rel_distance, rel_lateral)
                 except Exception:
                     pass
-        # Ping posicional da próxima caixa de item (a cada 400 m).
+            stop_one = getattr(self.sounds, "stop_positional_engine", None)
+            if callable(stop_one):
+                for key in self._engine_keys_on - active:
+                    try:
+                        stop_one(key)
+                    except Exception:
+                        pass
+            self._engine_keys_on = active
+
+        # --- ping da caixa de item, com lado e ritmo por proximidade ---
         if not view.get("item") and view.get("race_state") == "racing":
             next_box = (int(view["distance"] // 400.0) + 1) * 400.0
             ahead = next_box - view["distance"]
-            if 0 < ahead <= 90.0 and now - self._item_near_last >= 1.2:
-                self._item_near_last = now
-                result = self.play_positional("item_near", ahead, 0.0,
-                                              volume=0.8)
-                if result is False and getattr(self.sounds, "available",
-                                               True):
-                    self.play_positional("item_box", ahead, 0.0, volume=0.4)
+            if 0 < ahead <= 90.0:
+                box_lateral = min((-0.55, 0.0, 0.55),
+                                  key=lambda lat: abs(lat - view["lateral"]))
+                rel_lateral = box_lateral - view["lateral"]
+                interval = 0.55 if ahead <= 25 else \
+                    0.9 if ahead <= 55 else 1.4
+                if now - self._item_near_last >= interval:
+                    self._item_near_last = now
+                    result = self.play_positional(
+                        "item_near", ahead, rel_lateral,
+                        volume=0.95 if ahead <= 25 else 0.75)
+                    if result is False and getattr(self.sounds, "available",
+                                                   True):
+                        self.play_positional("item_box", ahead, rel_lateral,
+                                             volume=0.4)
+                if ahead <= 30.0 and abs(rel_lateral) > 0.35 \
+                        and self._item_near_box != next_box:
+                    self._item_near_box = next_box
+                    side_word = "esquerda" if rel_lateral < 0 else "direita"
+                    self.speak_throttled(
+                        "item_side",
+                        f"Caixa de item à {side_word}!", 5.0,
+                        priority="low")
+
+        # --- óleo no caminho à frente: aviso único por poça ---
+        if view.get("race_state") == "racing":
+            for pool in view.get("pools") or []:
+                ahead = pool["distance"] - view["distance"]
+                rel_lateral = pool["lateral"] - view["lateral"]
+                if 8.0 < ahead <= 55.0 and abs(rel_lateral) < 0.45:
+                    key = round(pool["distance"])
+                    if key != self._oil_warn_key \
+                            and now - self._oil_warn_last >= 5.0:
+                        self._oil_warn_key = key
+                        self._oil_warn_last = now
+                        if rel_lateral < -0.15:
+                            where = "à esquerda"
+                        elif rel_lateral > 0.15:
+                            where = "à direita"
+                        else:
+                            where = "bem à frente"
+                        self.speak(f"Óleo {where}, cuidado!",
+                                   priority="normal", key="oil_ahead")
+                    break
 
     def _engine_start(self):
         if not self._engine_on:
@@ -1121,7 +1574,9 @@ class Game:
             self._engine_on = False
 
     def _engine_update(self, speed, lateral=0.0):
-        ratio = max(0.0, min(1.3, (speed or 0.0) / MAX_SPEED)) if MAX_SPEED else 0.0
+        # Razão com sinal: negativa na ré (o audio.py tem timbre de
+        # engrenagem de ré até -0,6), acima de 1 no turbo.
+        ratio = max(-0.6, min(1.3, (speed or 0.0) / MAX_SPEED)) if MAX_SPEED else 0.0
         # O motor é som básico do jogo (fica sempre); a panorâmica pela
         # lateral é ajuda de acessibilidade e some com ela desligada.
         pan = max(-0.8, min(0.8, (lateral or 0.0) * 0.6)) \
@@ -1206,8 +1661,8 @@ class Game:
             # silêncio de voz até religar nas Configurações.
             self.speak(
                 "Acessibilidade desativada. Sem voz e sem áudio "
-                "posicional; você pode ativar depois nas Configurações.",
-                force=True)
+                "posicional. " + self._RECOVERY_PATH,
+                force=True, priority="urgent")
             self._set_menu(ST_MAIN, main_menu(), announce=False)
 
     # -- laço principal --------------------------------------------------------
@@ -1229,7 +1684,7 @@ class Game:
             self._handle_events()
             self._update(dt)
             self._draw()
-            pygame.display.flip()
+            self._present()
             self.frame += 1
         self._shutdown()
         if self.smoke:
@@ -1261,6 +1716,7 @@ class Game:
             pass
         self._close_net()
         pygame.quit()
+        _reset_art_font_cache()
 
     # -- entrada ---------------------------------------------------------------
     def _action_pressed(self, pressed, action):
@@ -1273,17 +1729,111 @@ class Game:
         if not candidates:
             return None
         if self.state in (ST_RACE, ST_ONLINE_RACE):
-            priority = ["use_item", "pause", "back", "restart",
+            priority = ["repeat_speech", "silence_speech", "use_item",
+                        "pause", "back", "restart",
                         "speak_status", "speak_item"]
         elif self.state in (ST_LOBBY, ST_JOIN_CODE, ST_SETTINGS_TEXT):
-            priority = ["confirm", "back", "speak_status"]
+            priority = ["repeat_speech", "silence_speech",
+                        "confirm", "back", "speak_status"]
         else:  # menus, tutorial, configurações
-            priority = ["menu_up", "menu_down", "confirm", "back",
+            priority = ["repeat_speech", "silence_speech",
+                        "menu_up", "menu_down", "confirm", "back",
                         "steer_left", "steer_right", "speak_status", "speak_item"]
         for action in priority:
             if action in candidates:
                 return action
         return candidates[0]
+
+    # -- janela escalável, tela cheia e mouse --------------------------------
+    def _toggle_fullscreen(self):
+        self.fullscreen = not self.fullscreen
+        try:
+            if self.fullscreen:
+                self.display = pygame.display.set_mode(
+                    (0, 0), pygame.FULLSCREEN)
+            else:
+                self.display = pygame.display.set_mode(
+                    self._window_size, pygame.RESIZABLE)
+        except Exception:
+            self.fullscreen = False
+            self.display = pygame.display.set_mode(
+                WINDOW_SIZE, pygame.RESIZABLE)
+        pygame.display.set_caption(GAME_NAME)
+
+    def _present(self):
+        """Escala o quadro lógico 1024x720 para a janela (letterbox)."""
+        width, height = self.display.get_size()
+        scale = min(width / WINDOW_SIZE[0], height / WINDOW_SIZE[1])
+        scaled = (max(1, int(WINDOW_SIZE[0] * scale)),
+                  max(1, int(WINDOW_SIZE[1] * scale)))
+        self._present_scale = scale
+        self._present_offset = ((width - scaled[0]) // 2,
+                                (height - scaled[1]) // 2)
+        self.display.fill((5, 8, 20))
+        if scaled == WINDOW_SIZE:
+            self.display.blit(self.screen, self._present_offset)
+        else:
+            self.display.blit(
+                pygame.transform.smoothscale(self.screen, scaled),
+                self._present_offset)
+        pygame.display.flip()
+
+    def _to_logical(self, pos):
+        scale = getattr(self, "_present_scale", 1.0) or 1.0
+        offset = getattr(self, "_present_offset", (0, 0))
+        return ((pos[0] - offset[0]) / scale,
+                (pos[1] - offset[1]) / scale)
+
+    def _click_target(self, pos):
+        x, y = self._to_logical(pos)
+        for rect, action in reversed(self._click_rects):
+            if rect[0] <= x <= rect[0] + rect[2] \
+                    and rect[1] <= y <= rect[1] + rect[3]:
+                return action
+        return None
+
+    def _on_mouse_motion(self, event):
+        target = self._click_target(event.pos)
+        if not target or target[0] != "menu_item" or self.menu is None:
+            return
+        index = target[1]
+        if index != self._menu_index():
+            items = self._menu_items(self.menu)
+            if 0 <= index < len(items):
+                try:
+                    self.menu.index = index
+                except Exception:
+                    return
+                self.play("menu_move")
+                item = items[index]
+                label = getattr(item, "label", "")
+                description = getattr(item, "description", "")
+                self.speak(f"{label}. {description}" if description
+                           else label)
+
+    def _on_mouse_click(self, event):
+        if event.button != 1:
+            return
+        target = self._click_target(event.pos)
+        if not target:
+            return
+        kind = target[0]
+        if kind == "menu_item" and self.menu is not None:
+            items = self._menu_items(self.menu)
+            if 0 <= target[1] < len(items):
+                try:
+                    self.menu.index = target[1]
+                except Exception:
+                    pass
+                # Reusa exatamente o caminho do Enter no teclado.
+                self._on_key_down(pygame.event.Event(
+                    pygame.KEYDOWN, key=pygame.K_RETURN, unicode="\r"))
+        elif kind == "accessibility":
+            self._choose_accessibility(bool(target[1]))
+        elif kind == "tutorial":
+            self._tutorial_move(int(target[1]))
+        elif kind == "lobby_confirm":
+            self._lobby_confirm()
 
     def _handle_events(self):
         for event in pygame.event.get():
@@ -1291,9 +1841,65 @@ class Game:
                 self.running = False
             elif event.type == pygame.KEYDOWN:
                 self._on_key_down(event)
+            elif event.type == pygame.VIDEORESIZE:
+                self._window_size = (max(640, event.w), max(450, event.h))
+                if not self.fullscreen:
+                    self.display = pygame.display.set_mode(
+                        self._window_size, pygame.RESIZABLE)
+            elif event.type == pygame.MOUSEMOTION:
+                self._on_mouse_motion(event)
+            elif event.type == pygame.MOUSEBUTTONDOWN:
+                self._on_mouse_click(event)
+
+    # Caminho contável para religar a acessibilidade sem enxergar.
+    _RECOVERY_PATH = (
+        "Para religar sem enxergar: aperte F2 a qualquer momento, ou, "
+        "no menu principal, desça três vezes até Configurações, aperte "
+        "Enter e aperte Enter de novo no primeiro item, Acessibilidade.")
+
+    def _toggle_accessibility_shortcut(self):
+        enabled = self.accessibility_enabled is not True
+        self._set_accessibility(enabled, save=True)
+        self.play("menu_select")
+        if enabled:
+            self.speak("Acessibilidade ativada. Leitor de tela, voz e "
+                       "áudio posicional ligados.", force=True,
+                       priority="urgent")
+        else:
+            self.speak("Acessibilidade desativada. "
+                       + self._RECOVERY_PATH,
+                       force=True, priority="urgent")
+        if self.state == ST_SETTINGS:
+            index = self._menu_index()
+            self.menu = self._make_settings_menu()
+            items = self._menu_items(self.menu)
+            if items:
+                try:
+                    self.menu.index = min(index, len(items) - 1)
+                except Exception:
+                    pass
 
     def _on_key_down(self, event):
         key = event.key
+        # Atalhos globais: F2 acessibilidade, F11 tela cheia.
+        if key == pygame.K_F2 and self.state != ST_ACCESSIBILITY:
+            self._toggle_accessibility_shortcut()
+            return
+        if key == pygame.K_F11:
+            self._toggle_fullscreen()
+            return
+        # F3 repete a última fala, F4 cala a fala: valem em qualquer
+        # tela (inclusive a primeira, para reouvir a pergunta). Fora
+        # das teclas de função, não roubam letras das telas de digitar.
+        typing = self.state in (ST_SETTINGS_TEXT, ST_JOIN_CODE)
+        if key in self.keymap.get("repeat_speech", ()) \
+                and not (typing and key not in (pygame.K_F3, pygame.K_F4)):
+            self._repeat_last_speech()
+            return
+        if key in self.keymap.get("silence_speech", ()) \
+                and not (typing and key not in (pygame.K_F3, pygame.K_F4)):
+            self._silence_speech()
+            return
         action = self._key_action(key)
         state = self.state
 
@@ -1371,8 +1977,8 @@ class Game:
                 label = DIFFICULTY_LABELS.get(
                     self.selected_difficulty, str(self.selected_difficulty)) \
                     if isinstance(DIFFICULTY_LABELS, dict) else str(self.selected_difficulty)
-                self.speak(f"Dificuldade {label}. Preparando a corrida!")
-                self._start_offline_race()
+                self._start_offline_race(
+                    announce_prefix=f"Dificuldade {label}. ")
             elif action == "back":
                 self.play("menu_back")
                 self._set_menu(ST_TRACK, track_menu(self.tracks))
@@ -1442,8 +2048,7 @@ class Game:
                     else:
                         self._online_escape_armed = True
             elif action == "restart" and state == ST_RACE:
-                self.speak("Reiniciando a corrida.")
-                self._start_offline_race()
+                self._start_offline_race(announce_prefix="Reiniciando. ")
             elif action == "speak_status":
                 self._speak_status()
             elif action == "speak_item":
@@ -1485,8 +2090,13 @@ class Game:
                 self._speak_tutorial_page()
             elif action == "settings":
                 self._set_menu(ST_SETTINGS, self._make_settings_menu())
-                self.speak("Use esquerda e direita para ajustar cada opção. "
-                           "Escape salva e volta.", interrupt=False)
+                hint = ("Use esquerda e direita para ajustar cada opção. "
+                        "Escape salva e volta.")
+                if self._reader_controls_speech():
+                    hint += (" Atenção: o volume e a velocidade da fala "
+                             "são controlados pelo seu leitor de tela; "
+                             "os ajustes daqui não mudam a fala.")
+                self.speak(hint, interrupt=False)
             elif action == "quit":
                 self.speak("Até logo! Obrigado por jogar Eternal Cart.")
                 self.running = False
@@ -1504,8 +2114,7 @@ class Game:
             if action == "resume":
                 self._resume_race()
             elif action == "restart":
-                self.speak("Reiniciando a corrida.")
-                self._start_offline_race()
+                self._start_offline_race(announce_prefix="Reiniciando. ")
             elif action in ("main_menu", "back_to_menu"):
                 self._engine_stop()
                 self.race = None
@@ -1515,15 +2124,17 @@ class Game:
                 self.running = False
         elif self.state == ST_FINISHED:
             if action == "restart":
-                self.speak("Correndo de novo na mesma pista!")
-                self._start_offline_race()
+                self._start_offline_race(
+                    announce_prefix="Correndo de novo. ")
             elif action in ("main_menu", "back_to_menu"):
                 self._set_menu(ST_MAIN, main_menu())
             elif action == "quit":
                 self.speak("Até logo!")
                 self.running = False
         elif self.state == ST_ONLINE_FINISHED:
-            if action == "play_online":
+            if action == "rematch":
+                self._rematch()
+            elif action == "play_online":
                 self._close_net()
                 self._set_menu(ST_ONLINE, online_menu())
             elif action in ("main_menu", "back_to_menu"):
@@ -1534,11 +2145,28 @@ class Game:
                 self.running = False
 
     # -- tutorial ---------------------------------------------------------------
+    def _tutorial_page_text(self, page):
+        pages = list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES
+        page = max(0, min(len(pages) - 1, page))
+        text = str(pages[page])
+        if page == 1:
+            text += (" Se desligar a acessibilidade por engano, não se "
+                     "preocupe: aperte F2 em qualquer tela para religar, "
+                     "ou, no menu principal, desça três vezes até "
+                     "Configurações, aperte Enter e Enter de novo no "
+                     "primeiro item.")
+        if page == len(pages) - 1:
+            text += (" A tecla F11 alterna a tela cheia, F2 liga e "
+                     "desliga a acessibilidade, F3 repete a última fala, "
+                     "F4 cala a fala, e o mouse também navega "
+                     "nos menus.")
+        return text
+
     def _speak_tutorial_page(self):
         pages = list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES
         self.tutorial_page = max(0, min(len(pages) - 1, self.tutorial_page))
         self.speak(f"Tutorial, página {self.tutorial_page + 1} de {len(pages)}. "
-                   f"{pages[self.tutorial_page]} "
+                   f"{self._tutorial_page_text(self.tutorial_page)} "
                    "Seta para direita avança, esquerda volta, Escape sai.")
 
     def _tutorial_move(self, delta):
@@ -1648,9 +2276,9 @@ class Game:
                 # Fala o novo estado com force (desligar apaga a fila da
                 # voz, então falar antes poderia ser cortado).
                 self.speak("Acessibilidade desativada. Sem leitor de tela, "
-                           "sem voz e sem áudio posicional. Para religar, "
-                           "volte aqui nas Configurações e aperte Enter "
-                           "neste item.", force=True)
+                           "sem voz e sem áudio posicional. "
+                           + self._RECOVERY_PATH,
+                           force=True, priority="urgent")
                 self.menu = self._make_settings_menu()
                 items = self._menu_items(self.menu)
                 if items:
@@ -1667,6 +2295,10 @@ class Game:
             except Exception:
                 pass
             changed = f"Volume da voz: {int(round(s.voice_volume * 100))} por cento."
+            if self._reader_controls_speech():
+                changed += (" Mas atenção: quem controla o volume da fala "
+                            "é o seu leitor de tela; este ajuste não muda "
+                            "a fala.")
         elif any(k in hint for k in ("fx_volume", "efeitos", "volume dos sons", "volume_fx")):
             s.fx_volume = round(max(0.0, min(1.0, float(s.fx_volume) + 0.1 * delta)), 2)
             try:
@@ -1687,6 +2319,10 @@ class Game:
             except Exception:
                 pass
             changed = f"Velocidade da fala: {rate}."
+            if self._reader_controls_speech():
+                changed += (" Mas atenção: quem controla a velocidade da "
+                            "fala é o seu leitor de tela; este ajuste não "
+                            "muda a fala.")
         elif any(k in hint for k in ("laps", "voltas", "volta")):
             s.laps = int(max(1, min(10, int(s.laps) + delta)))
             changed = f"Voltas por corrida: {s.laps}."
@@ -1738,7 +2374,29 @@ class Game:
         self.speak(changed)
 
     # -- corrida offline ------------------------------------------------------------
-    def _start_offline_race(self):
+    def _reset_race_audio_state(self):
+        self._positional_last = {}
+        self._positional_prev = {}
+        self._whoosh_last = 0.0
+        self._engine_keys_on = set()
+        self._curve_beep_last = 0.0
+        self._curve_beep_side = 0
+        self._was_in_curve = False
+        self._was_offroad = False
+        self._item_near_last = 0.0
+        self._item_near_box = None
+        self._oil_warn_key = None
+        self._speech_pending = None
+        self._speech_last_by_key = {}
+
+    def _announce_race_start(self, track_name, laps, prefix=""):
+        """Anuncia pista/voltas sem a contagem cortar (voz entra no 2)."""
+        self._track_announced_at = time.monotonic()
+        self.speak(f"{prefix}{track_name}, {laps} "
+                   f"{'volta' if laps == 1 else 'voltas'}. Prepare-se!",
+                   priority="urgent")
+
+    def _start_offline_race(self, announce_prefix=""):
         track = self.tracks[self.selected_track_index]
         laps = int(getattr(self.settings, "laps", 3) or 3)
         try:
@@ -1749,13 +2407,11 @@ class Game:
         self.state = ST_RACE
         self._last_position = getattr(self.race, "position", None)
         self._use_item_pressed = False
-        self._positional_last = {}
-        self._positional_prev = {}
+        self._reset_race_audio_state()
         self._countdown_value = 3
         self._result_lines = []
         self._engine_start()
-        self.speak(f"{track.name}, {laps} {'volta' if laps == 1 else 'voltas'}. "
-                   "Prepare-se! Acelere quando ouvir o vai.", interrupt=False)
+        self._announce_race_start(track.name, laps, announce_prefix)
 
     def _pause_race(self):
         self._engine_stop()
@@ -1785,6 +2441,7 @@ class Game:
         return steer, accelerate, brake, use_item
 
     def _update(self, dt):
+        self._flush_pending_speech()
         if self.state == ST_RACE and self.race is not None:
             steer, accelerate, brake, use_item = self._read_driving_input()
             try:
@@ -1803,9 +2460,27 @@ class Game:
             self._check_lobby()
         elif self.state == ST_ONLINE_RACE:
             self._update_online_race(dt)
+        elif self.state == ST_ONLINE_FINISHED and self.net is not None:
+            # Mantém o lobby da revanche vivo (entradas/saídas/anfitrião)
+            # mesmo na tela de resultado.
+            self._poll_net()
+
+    def _race_total_laps(self):
+        view = self._race_view() if self.state in (
+            ST_RACE, ST_ONLINE_RACE, ST_ONLINE_FINISHED) else None
+        if view and view.get("total_laps"):
+            return int(view["total_laps"])
+        if self._lobby_laps:
+            return int(self._lobby_laps)
+        return int(getattr(self.settings, "laps", 3) or 3)
 
     def _handle_race_event(self, event):
-        """Trata um evento (código, dados) da corrida, offline ou online."""
+        """Trata um evento (código, dados) da corrida, offline ou online.
+
+        Urgentes (contagem, vai, curva forte, colisão, posição, volta,
+        giro) interrompem a fala; o resto coalesce/descarta no
+        escalonador, para nenhum aviso velho atrasar o importante.
+        """
         try:
             code, data = event[0], (event[1] if len(event) > 1 else {})
         except (TypeError, IndexError):
@@ -1813,70 +2488,84 @@ class Game:
         if not isinstance(data, dict):
             data = {}
         now = time.monotonic()
-        total_laps = int(getattr(self.settings, "laps", 3) or 3)
+        total_laps = self._race_total_laps()
         total_karts = self._total_karts()
 
         if code == "countdown":
             value = data.get("value")
             self._countdown_value = value
             self.play("countdown")
-            if value is not None:
-                self.speak(str(value))
+            # O primeiro número não corta o anúncio da pista/voltas que
+            # acabou de ser falado: o bip marca o 3, a voz entra no 2.
+            just_announced = now - self._track_announced_at < 1.2
+            if value is not None and not (just_announced
+                                          and int(value) >= 3):
+                self.speak(str(value), priority="urgent", key="countdown")
         elif code == "go":
             self._countdown_value = None
             self._go_flash_until = now + 1.2
             self.play("go")
-            self.speak("Vai!")
+            self.speak("Vai!", priority="urgent", key="countdown")
         elif code == "curve_warning":
-            # Bip de curva é ajuda de acessibilidade: some desligada.
+            # Bipes contínuos por proximidade ficam na orientação
+            # (_update_guidance_audio); aqui, a voz nomeia a curva.
             if not self.accessibility_on:
                 return
             direction = str(data.get("direction", "")).lower()
             left = "left" in direction or "esq" in direction
-            pan = -0.8 if left else 0.8
+            side_word = "esquerda" if left else "direita"
             strength = data.get("strength", 0.5)
-            strong = strength in ("strong", "forte", "high") or \
-                (isinstance(strength, (int, float)) and strength >= 0.65)
-            self.play("curve", pan=pan, volume=1.0 if strong else 0.7)
-            if strong and now - self._last_curve_speech > 5.0:
-                self._last_curve_speech = now
-                self.speak(f"Curva forte para a {'esquerda' if left else 'direita'}!",
-                           interrupt=False)
+            magnitude = strength if isinstance(strength, (int, float)) \
+                else 0.8 if strength in ("strong", "forte", "high") else 0.5
+            if magnitude >= 0.65:
+                self.speak_throttled(
+                    "curve_speech",
+                    f"Curva forte para a {side_word} à frente!",
+                    6.0, priority="urgent")
+            elif magnitude >= 0.45:
+                self.speak_throttled(
+                    "curve_speech",
+                    f"Curva para a {side_word} à frente.",
+                    10.0, priority="normal")
         elif code == "item_box":
-            # A caixa estava onde o jogador passou: posição relativa 0,0.
             self.play_positional("item_box", 0.0, 0.0)
             name = item_name(data.get("item"))
-            self.speak(f"Você pegou: {name}! Aperte espaço para usar."
-                       if name else "Você pegou um item! Aperte espaço para usar.",
-                       interrupt=False)
+            if name and name not in self._items_announced:
+                self._items_announced.add(name)
+                text = f"Você pegou: {name}! Aperte espaço para usar."
+            elif name:
+                text = f"{name.capitalize()}!"
+            else:
+                text = "Item!"
+            self.speak(text, priority="normal", key="item")
         elif code == "item_used":
             name = item_name(data.get("item"))
             self.play_positional(
                 "turbo" if name in ("turbo", "cogumelo", "estrela")
                 else "item_used", 0.0, 0.0)
             if name:
-                self.speak(f"{name.capitalize()} usado!", interrupt=False)
+                self.speak_throttled("item_used", f"{name.capitalize()}!",
+                                     1.5, priority="low")
         elif code == "collision":
             relative = self._opponent_relative(data.get("name"))
             if relative is not None:
                 self.play_positional("collision", relative[0], relative[1])
             else:
                 self.play_positional("collision", 0.0, 0.0)
-            if now - self._last_collision_speech > 2.5:
-                self._last_collision_speech = now
-                name = data.get("name")
-                self.speak(f"Colisão com {name}!" if name else "Colisão!",
-                           interrupt=False)
+            name = data.get("name")
+            self.speak_throttled(
+                "collision",
+                f"Colisão com {name}!" if name else "Colisão!",
+                2.5, priority="urgent")
         elif code == "offroad":
-            self.play("offroad")
-            if now - self._last_offroad_speech > 3.0:
-                self._last_offroad_speech = now
-                self.speak("Fora da pista! Volte para o asfalto.", interrupt=False)
+            # Com acessibilidade, a orientação contínua fala o lado de
+            # voltar e repete enquanto estiver fora; sem, só o som.
+            if not self.accessibility_on:
+                self.play("offroad")
         elif code == "position":
             position = data.get("position")
             if position is not None:
                 previous = self._last_position
-                # Bips de ganho/perda de posição são de acessibilidade.
                 if self.accessibility_on and previous is not None \
                         and position < previous:
                     self.play("position_up")
@@ -1884,44 +2573,60 @@ class Game:
                         and position > previous:
                     self.play("position_down")
                 self._last_position = position
-                if now - self._last_position_speech > 1.2:
-                    self._last_position_speech = now
-                    self.speak(f"Posição {position} de {total_karts}.", interrupt=False)
+                # Urgente, mas com teto: na largada as posições mudam a
+                # cada instante e só a mais nova importa.
+                self.speak_throttled(
+                    "position", f"Posição {position} de {total_karts}.",
+                    2.0, priority="urgent")
         elif code == "lap":
             lap = data.get("lap")
             self.play("lap")
             if lap is not None:
                 if lap >= total_laps:
-                    self.speak("Última volta! Acelera!", interrupt=False)
+                    self.speak("Última volta! Acelera!", priority="urgent")
                 else:
-                    self.speak(f"Volta {lap} de {total_laps}.", interrupt=False)
+                    self.speak(f"Volta {lap} de {total_laps}.",
+                               priority="urgent")
         elif code == "spin":
             self.play_positional("collision", 0.0, 0.0)
-            self.speak("Você escorregou no óleo e rodou!", interrupt=False)
+            self.speak("Você escorregou no óleo e rodou!",
+                       priority="urgent")
         elif code == "shield_block":
             self.play_positional("item_used", 0.0, 0.0)
-            self.speak("Seu escudo te protegeu do óleo!", interrupt=False)
+            self.speak("Escudo te protegeu!", priority="normal",
+                       key="shield")
         elif code == "opponent_spin":
             name = data.get("name")
             relative = self._opponent_relative(name)
-            if relative is not None and abs(relative[0]) <= 80.0:
+            if relative is not None and abs(relative[0]) <= 60.0:
                 self.play_positional("collision", relative[0], relative[1],
                                      volume=0.8)
-            if name:
-                self.speak(f"{name} escorregou no óleo!", interrupt=False)
+                if name:
+                    where = "à frente" if relative[0] > 5 else \
+                        "atrás" if relative[0] < -5 else "ao seu lado"
+                    self.speak_throttled(
+                        "opponent_spin", f"{name} rodou {where}!",
+                        6.0, priority="low")
         elif code == "opponent_oil":
             name = data.get("name")
             relative = self._opponent_relative(name)
-            if relative is not None and abs(relative[0]) <= 80.0:
+            if relative is not None and 0 < relative[0] <= 70.0:
                 self.play_positional("item_used", relative[0], relative[1],
                                      volume=0.7)
-            if name:
-                self.speak(f"{name} deixou óleo na pista. Cuidado!", interrupt=False)
+                side_word = "esquerda" if relative[1] < -0.15 else \
+                    "direita" if relative[1] > 0.15 else "frente"
+                self.speak_throttled(
+                    "opponent_oil",
+                    f"{name} deixou óleo à {side_word}. Cuidado!"
+                    if name else "Óleo à frente. Cuidado!",
+                    6.0, priority="normal")
         elif code == "player_finished":
             name, position = data.get("name"), data.get("position")
             my_id = getattr(self.net, "player_id", None) if self.net else None
             if name and str(data.get("id")) != str(my_id):
-                self.speak(f"{name} terminou em {position}º.", interrupt=False)
+                self.speak_throttled(
+                    "player_finished", f"{name} terminou em {position}º.",
+                    4.0, priority="low")
         elif code == "finished":
             if self.state == ST_ONLINE_RACE:
                 position = data.get("position")
@@ -1929,7 +2634,8 @@ class Game:
                     self._online_i_finished = True
                     self.play("finish")
                     self.speak(f"Você terminou em {position}º! "
-                               "Aguardando os outros jogadores...", interrupt=False)
+                               "Aguardando os outros jogadores...",
+                               priority="urgent")
                 # o resultado final vem na mensagem race_finished
             else:
                 self._finish_offline(data)
@@ -1945,6 +2651,11 @@ class Game:
             return 1 + len(getattr(self.race, "opponents", []) or [])
         return 8
 
+    @staticmethod
+    def _format_time(seconds):
+        minutes, secs = divmod(int(seconds), 60)
+        return f"{minutes}:{secs:02d}"
+
     def _finish_offline(self, data):
         self._engine_stop()
         self.play("finish")
@@ -1959,9 +2670,10 @@ class Game:
                 text += " Pódio! Muito bem!"
         if isinstance(race_time, (int, float)) and race_time > 0:
             minutes, seconds = divmod(int(race_time), 60)
-            text += f" Tempo: {minutes} minutos e {seconds} segundos."
+            text += f" Seu tempo: {minutes} minutos e {seconds} segundos."
         self._result_position = position
         self._result_lines = []
+        spoken = []
         view = self._race_view()
         if view:
             everyone = [dict(view, name="Você", is_player=True)] + \
@@ -1973,20 +2685,35 @@ class Game:
                 -k["distance"]))
             for index, kart in enumerate(everyone, start=1):
                 suffix = " (você)" if kart.get("is_player") else ""
-                self._result_lines.append(
-                    f"{index}º  {kart['name']}{suffix}")
+                finish_time = kart.get("finish_time")
+                if kart.get("is_player") and isinstance(
+                        race_time, (int, float)) and race_time > 0:
+                    finish_time = race_time
+                line = f"{index}º  {kart['name']}{suffix}"
+                if isinstance(finish_time, (int, float)) and finish_time > 0:
+                    line += f"  —  {self._format_time(finish_time)}"
+                elif not kart.get("finished"):
+                    line += "  —  ainda na pista"
+                self._result_lines.append(line)
+                spoken.append(f"{index}º, {kart['name']}"
+                              + (" (você)" if kart.get("is_player") else "")
+                              + (f", {self._format_time(finish_time)}"
+                                 if isinstance(finish_time, (int, float))
+                                 and finish_time > 0 else ""))
         if isinstance(race_time, (int, float)) and race_time > 0:
-            minutes, seconds = divmod(int(race_time), 60)
             self._result_lines.append(
-                f"Seu tempo: {minutes}:{seconds:02d}")
+                f"Seu tempo: {self._format_time(race_time)}")
         menu = Menu("O que você quer fazer?", [
             MenuItem("Correr de novo", "restart"),
             MenuItem("Menu principal", "main_menu"),
             MenuItem("Sair do jogo", "quit"),
         ])
         self._set_menu(ST_FINISHED, menu, announce=False)
-        self.speak(text)
-        self.speak(self._menu_announcement(menu), interrupt=False)
+        if spoken:
+            text += " Classificação final: " + "; ".join(spoken) + "."
+        self.speak(text, priority="urgent")
+        self.speak(self._menu_announcement(menu), priority="normal",
+                   key="menu", max_age=30.0)
 
     def _current_player_state(self):
         """(posição, volta, velocidade, item) do jogador, offline ou online."""
@@ -2004,22 +2731,47 @@ class Game:
                 getattr(player, "speed", 0.0), getattr(player, "item", None))
 
     def _speak_status(self):
-        position, lap, speed, _item = self._current_player_state()
-        total_laps = int(getattr(self.settings, "laps", 3) or 3)
-        kmh = int(round((speed or 0.0) * 3.6))
+        position, lap, speed, item = self._current_player_state()
+        total_laps = self._race_total_laps()
+        kmh = int(round(abs(speed or 0.0) * 3.6))
         parts = []
         if position is not None:
             parts.append(f"Posição {position} de {self._total_karts()}")
         if lap is not None:
             parts.append(f"volta {min(lap, total_laps)} de {total_laps}")
-        parts.append(f"velocidade {kmh} quilômetros por hora")
-        self.speak(", ".join(parts) + ".")
+        parts.append(f"velocidade {kmh} quilômetros por hora"
+                     + (" de ré" if (speed or 0.0) < -0.5 else ""))
+        view = self._race_view()
+        if view:
+            if view.get("time") is not None:
+                minutes, seconds = divmod(int(view["time"]), 60)
+                parts.append(f"tempo {minutes} minutos e {seconds} segundos")
+            ahead = [o for o in view["opponents"]
+                     if o["distance"] > view["distance"] + 1]
+            behind = [o for o in view["opponents"]
+                      if o["distance"] < view["distance"] - 1]
+            if ahead:
+                nearest = min(ahead, key=lambda o: o["distance"])
+                gap = int(round(nearest["distance"] - view["distance"]))
+                parts.append(f"{nearest['name']} {gap} metros à frente")
+            if behind:
+                nearest = max(behind, key=lambda o: o["distance"])
+                gap = int(round(view["distance"] - nearest["distance"]))
+                parts.append(f"{nearest['name']} {gap} metros atrás")
+            remaining = view.get("total_distance", 0) - view["distance"]
+            if remaining > 0:
+                parts.append(f"faltam {int(round(remaining))} metros")
+        name = item_name(item)
+        parts.append(f"item: {name}" if name else "sem item")
+        self.speak(", ".join(parts) + ".", priority="urgent",
+                   key="status")
 
     def _speak_item(self):
         _pos, _lap, _speed, item = self._current_player_state()
         name = item_name(item)
         self.speak(f"Você tem: {name}. Aperte espaço para usar."
-                   if name else "Sem item no momento.")
+                   if name else "Sem item no momento.",
+                   priority="urgent", key="item_query")
 
     # -- online -------------------------------------------------------------------
     def _close_net(self):
@@ -2032,6 +2784,13 @@ class Game:
             self.net = None
         self._online_snapshot = None
         self._lobby_players = []
+        self._lobby_state = {}
+        self._lobby_confirmed = False
+        self._lobby_track_index = None
+        self._lobby_laps = None
+        self._my_ready = False
+        self._host_start_armed = False
+        self._was_host = False
         self._lobby_announced_code = None
 
     def _connect_net(self):
@@ -2039,7 +2798,8 @@ class Game:
         port = getattr(self.settings, "server_port", 8765)
         self._close_net()
         self.net = NetClient()
-        self.speak(f"Conectando ao servidor {host}, porta {port}...")
+        self.speak(f"Conectando ao servidor {host}, porta {port}...",
+                   priority="urgent")
         self.net.connect(host, port)  # pode levantar NetError/OSError
 
     def _online_error(self, exc, context):
@@ -2049,10 +2809,21 @@ class Game:
         self._notice_text = f"{context}: {message}"
         self._notice_until = time.monotonic() + 8.0
         self.speak(f"{context}: {message}. "
-                   "Confira o endereço do servidor nas configurações e tente de novo.")
+                   "Confira o endereço do servidor nas configurações e tente de novo.",
+                   priority="urgent")
         self._close_net()
         self._set_menu(ST_ONLINE, online_menu(), announce=False)
-        self.speak(self._menu_announcement(self.menu), interrupt=False)
+        self.speak(self._menu_announcement(self.menu), priority="normal",
+                   key="menu", max_age=30.0)
+
+    def _enter_lobby_waiting(self):
+        self.state = ST_LOBBY
+        self._lobby_players = []
+        self._lobby_state = {}
+        self._lobby_confirmed = False
+        self._my_ready = False
+        self._host_start_armed = False
+        self._was_host = False
 
     def _create_room(self):
         try:
@@ -2065,22 +2836,41 @@ class Game:
         except Exception as exc:  # NetError, OSError, etc.
             self._online_error(exc, "Não foi possível criar a sala")
             return
+        self._lobby_track_index = self.selected_track_index
+        self._lobby_laps = int(getattr(self.settings, "laps", 3) or 3)
+        self._enter_lobby_waiting()
         code = result if isinstance(result, str) else _get(result, "code") or \
             getattr(self.net, "room_code", None)
-        self.state = ST_LOBBY
-        self._lobby_players = []
         if code:
+            self._lobby_confirmed = True
+            self._was_host = True
             self._announce_room_code(str(code))
+            self.speak(self._lobby_instructions(), priority="normal",
+                       key="lobby", max_age=30.0)
         else:
-            self.speak("Sala sendo criada, aguardando o código...")
-        self.speak("Você é o anfitrião. Passe o código aos amigos e aperte "
-                   "Enter para começar a corrida quando todos entrarem. "
-                   "Escape cancela.", interrupt=False)
+            # Honesto: ainda não confirmou; o código chega por mensagem.
+            self.speak("Criando a sala, aguardando o servidor confirmar...",
+                       priority="urgent")
 
     def _announce_room_code(self, code):
         self._lobby_announced_code = code
         spelled = ", ".join(code.upper())
-        self.speak(f"Sala criada! O código é: {spelled}. Repito: {spelled}.")
+        track = self.tracks[self._clamp_track(
+            self._lobby_track_index if self._lobby_track_index is not None
+            else self.selected_track_index)]
+        laps = self._lobby_laps or int(getattr(self.settings, "laps", 3) or 3)
+        self.speak(f"Sala criada! O código é: {spelled}. Repito: {spelled}. "
+                   f"Pista {track.name}, {laps} "
+                   f"{'volta' if laps == 1 else 'voltas'}.",
+                   priority="urgent")
+
+    def _lobby_instructions(self):
+        if self._is_host():
+            return ("Você é o anfitrião. Passe o código aos amigos; "
+                    "quando todos estiverem prontos, aperte Enter para "
+                    "começar. Tab ouve a sala, Escape sai.")
+        return ("Aperte Enter para dizer que está pronto, Enter de novo "
+                "para desmarcar. Tab ouve a sala, Escape sai.")
 
     def _join_code_key(self, event, action):
         if action == "back":
@@ -2122,29 +2912,105 @@ class Game:
         except Exception as exc:
             self._online_error(exc, f"Não foi possível entrar na sala {code}")
             return
-        self.state = ST_LOBBY
-        self._lobby_players = []
+        self._enter_lobby_waiting()
         self._lobby_announced_code = code
-        self.speak(f"Você entrou na sala {', '.join(code)}. Aguardando o "
-                   "anfitrião começar. Aperte Enter para dizer que está "
-                   "pronto, Tab para ouvir quem já entrou, Escape para sair.")
+        # Honesto: só anuncia "você entrou" quando o servidor confirmar
+        # (mensagem joined/room_update com você na lista).
+        self.speak(f"Entrando na sala {', '.join(code)}, "
+                   "aguardando o servidor confirmar...",
+                   priority="urgent")
+
+    def _is_host(self):
+        """Anfitrião segundo o cliente de rede e/ou a lista da sala."""
+        if self.net is None:
+            return False
+        if getattr(self.net, "is_host", False):
+            return True
+        my_id = getattr(self.net, "player_id", None)
+        if my_id is not None:
+            entry = self._lobby_state.get(str(my_id))
+            if entry and entry.get("is_host"):
+                return True
+        return False
+
+    def _send_ready(self, value):
+        """Marca/desmarca pronto usando a API que o cliente tiver."""
+        method = getattr(self.net, "send_ready", None)
+        if callable(method):
+            try:
+                params = inspect.signature(method).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if params:
+                method(bool(value))
+                return True
+            if value:
+                method()
+                return True
+        for name in ("send_unready", "send_not_ready"):
+            method = getattr(self.net, name, None)
+            if callable(method) and not value:
+                method()
+                return True
+        sender = getattr(self.net, "send_message", None) or \
+            getattr(self.net, "send", None)
+        if callable(sender):
+            sender({"type": "ready", "ready": bool(value)})
+            return True
+        return False
 
     def _lobby_confirm(self):
         if self.net is None:
             return
+        room = getattr(self.net, "room", None)
+        if isinstance(room, dict) and room:
+            self._sync_lobby(room)
+        if not self._lobby_confirmed:
+            self.speak("Ainda aguardando o servidor confirmar a sala.",
+                       priority="normal", key="lobby")
+            return
         try:
-            if getattr(self.net, "is_host", False):
+            if self._is_host():
+                players = list(self._lobby_state.values())
+                my_id = str(getattr(self.net, "player_id", ""))
+                not_ready = [p for p in players
+                             if not p.get("ready") and not p.get("is_host")
+                             and p["id"] != my_id]
+                if not_ready and not self._host_start_armed:
+                    self._host_start_armed = True
+                    self.play("error")
+                    names = ", ".join(p["display"] for p in not_ready)
+                    self.speak(f"Ainda não estão prontos: {names}. "
+                               "Aperte Enter de novo para começar mesmo "
+                               "assim, ou aguarde.", priority="urgent")
+                    return
+                self._host_start_armed = False
                 self.play("menu_select")
-                self.speak("Começando a corrida para todos!")
+                self.speak("Começando a corrida para todos!",
+                           priority="urgent")
                 self.net.send_start()
             else:
+                target = not self._my_ready
+                if not self._send_ready(target):
+                    self.play("error")
+                    self.speak("Não foi possível "
+                               + ("marcar" if target else "desmarcar")
+                               + " pronto nesta versão do cliente.",
+                               priority="urgent")
+                    return
                 self.play("menu_select")
-                self.speak("Pronto! Aguardando o anfitrião começar.")
-                self.net.send_ready()
+                # A confirmação falada vem do room_update do servidor.
+                self.speak("Marcando pronto..." if target
+                           else "Desmarcando pronto...",
+                           priority="normal", key="lobby")
         except Exception as exc:
             self._online_error(exc, "Erro na sala")
 
     def _room_players(self):
+        """Nomes exibidos da sala (duplicados ganham número)."""
+        if self._lobby_state:
+            return [entry["display"]
+                    for entry in self._lobby_state.values()]
         room = getattr(self.net, "room", None) if self.net else None
         players = _get(room, "players") or _get(room, "members") or []
         names = []
@@ -2154,35 +3020,194 @@ class Game:
                 names.append(str(name))
         return names
 
+    def _lobby_track_laps_text(self):
+        if self._lobby_track_index is None and self._lobby_laps is None:
+            return ""
+        track = self.tracks[self._clamp_track(
+            self._lobby_track_index if self._lobby_track_index is not None
+            else self.selected_track_index)]
+        laps = self._lobby_laps or int(getattr(self.settings, "laps", 3) or 3)
+        return (f"Pista {track.name}, {laps} "
+                f"{'volta' if laps == 1 else 'voltas'}. ")
+
     def _speak_lobby_status(self):
-        names = self._room_players() or self._lobby_players
         code = getattr(self.net, "room_code", None) or self._lobby_announced_code
         text = f"Sala {', '.join(str(code).upper())}. " if code else ""
-        if names:
-            text += f"{len(names)} jogador{'es' if len(names) != 1 else ''} na sala: " \
-                    + ", ".join(names) + "."
+        text += self._lobby_track_laps_text()
+        entries = list(self._lobby_state.values())
+        if entries:
+            my_id = str(getattr(self.net, "player_id", "")) if self.net else ""
+            described = []
+            for entry in entries:
+                label = entry["display"]
+                marks = []
+                if entry.get("is_host"):
+                    marks.append("anfitrião")
+                if entry["id"] == my_id:
+                    marks.append("você")
+                marks.append("pronto" if entry.get("ready")
+                             or entry.get("is_host") else "não pronto")
+                described.append(f"{label} ({', '.join(marks)})")
+            ready_count = sum(1 for e in entries
+                              if e.get("ready") or e.get("is_host"))
+            text += (f"{len(entries)} jogador"
+                     f"{'es' if len(entries) != 1 else ''}, "
+                     f"{ready_count} pronto"
+                     f"{'s' if ready_count != 1 else ''}: "
+                     + "; ".join(described) + ". ")
+        elif self._lobby_players:
+            text += "Na sala: " + ", ".join(self._lobby_players) + ". "
         else:
-            text += "Ainda não sei quem entrou na sala."
-        self.speak(text)
+            text += "Ainda não sei quem entrou na sala. "
+        text += self._lobby_instructions()
+        self.speak(text, priority="urgent")
+
+    def _sync_lobby(self, room, announce=True):
+        """Atualiza o estado da sala e anuncia o que mudou.
+
+        Entradas/saídas, prontos, migração de anfitrião e pista/voltas
+        da sala — tudo por id (nomes duplicados são desambiguados).
+        """
+        if not isinstance(room, dict):
+            room = {}
+        # Pista/voltas da sala mandam no convidado (visão, HUD e fala).
+        track_index = _get(room, "track_index")
+        laps = _get(room, "laps")
+        track_changed = False
+        if isinstance(track_index, int) and not isinstance(track_index, bool):
+            if self._lobby_track_index != track_index:
+                track_changed = self._lobby_confirmed
+            self._lobby_track_index = self._clamp_track(track_index)
+        if isinstance(laps, int) and not isinstance(laps, bool) and laps > 0:
+            if self._lobby_laps != laps:
+                track_changed = track_changed or self._lobby_confirmed
+            self._lobby_laps = laps
+
+        players = _get(room, "players") or _get(room, "members") or []
+        new_state = {}
+        seen_names = {}
+        for player in players:
+            if isinstance(player, str):
+                pid, name, ready, is_host = player, player, False, False
+            else:
+                pid = _get(player, "id")
+                if pid is None:
+                    pid = _get(player, "player_id")
+                name = str(_get(player, "name") or "Piloto")
+                ready = bool(_get(player, "ready", False))
+                is_host = bool(_get(player, "is_host", False)
+                               or _get(player, "host", False))
+            pid = str(pid if pid is not None else name)
+            seen_names[name] = seen_names.get(name, 0) + 1
+            display = name if seen_names[name] == 1 \
+                else f"{name} ({seen_names[name]})"
+            new_state[pid] = {"id": pid, "name": name, "display": display,
+                              "ready": ready, "is_host": is_host}
+        if not new_state:
+            return
+        old_state = self._lobby_state
+        first_sync = not old_state
+        my_id = str(getattr(self.net, "player_id", "")) if self.net else ""
+        self._lobby_state = new_state
+        self._lobby_players = [e["display"] for e in new_state.values()]
+        if my_id in new_state:
+            self._my_ready = bool(new_state[my_id]["ready"])
+        am_host = self._is_host()
+
+        if not self._lobby_confirmed and (my_id in new_state or first_sync):
+            self._lobby_confirmed = True
+            self._was_host = am_host
+            code = getattr(self.net, "room_code", None) \
+                or self._lobby_announced_code
+            host_entry = next((e for e in new_state.values()
+                               if e["is_host"]), None)
+            text = "Você entrou na sala"
+            if code:
+                text += f" {', '.join(str(code).upper())}"
+            text += ". " + self._lobby_track_laps_text()
+            if am_host:
+                text += "Você é o anfitrião. "
+            elif host_entry:
+                text += f"Anfitrião: {host_entry['display']}. "
+            text += (f"{len(new_state)} jogador"
+                     f"{'es' if len(new_state) != 1 else ''} na sala. ")
+            text += self._lobby_instructions()
+            if announce:
+                self.play("item_box")
+                self.speak(text, priority="urgent")
+            return
+        if not announce or first_sync:
+            self._was_host = am_host
+            return
+
+        # Migração de anfitrião.
+        if am_host and not self._was_host:
+            self.play("lap")
+            self.speak("Você virou anfitrião! Quando todos estiverem "
+                       "prontos, aperte Enter para começar a corrida.",
+                       priority="urgent")
+        else:
+            old_host = next((e for e in old_state.values()
+                             if e["is_host"]), None)
+            new_host = next((e for e in new_state.values()
+                             if e["is_host"]), None)
+            if new_host and (old_host is None
+                             or old_host["id"] != new_host["id"]) \
+                    and new_host["id"] != my_id:
+                self.speak(f"{new_host['display']} virou anfitrião.",
+                           priority="normal", key="lobby")
+        self._was_host = am_host
+
+        for pid, entry in new_state.items():
+            if pid not in old_state:
+                if pid != my_id:
+                    self.play("item_box")
+                    self.speak(f"{entry['display']} entrou na sala. "
+                               f"Agora são {len(new_state)} jogadores.",
+                               priority="normal", key="lobby")
+            elif entry["ready"] != old_state[pid]["ready"] \
+                    and not entry["is_host"]:
+                if pid == my_id:
+                    self.speak("Você está pronto. Aguardando o anfitrião "
+                               "começar." if entry["ready"] else
+                               "Pronto desmarcado.",
+                               priority="normal", key="lobby")
+                else:
+                    self.speak(f"{entry['display']} "
+                               + ("está pronto." if entry["ready"]
+                                  else "não está mais pronto."),
+                               priority="normal", key="lobby")
+        for pid, entry in old_state.items():
+            if pid not in new_state and pid != my_id:
+                self.speak(f"{entry['display']} saiu da sala. "
+                           f"Agora são {len(new_state)} jogadores.",
+                           priority="normal", key="lobby")
+        if track_changed:
+            self.speak("A sala mudou: " + self._lobby_track_laps_text(),
+                       priority="normal", key="lobby")
+        ready_entries = [e for e in new_state.values()
+                         if e["ready"] or e["is_host"]]
+        if am_host and len(new_state) > 1 \
+                and len(ready_entries) == len(new_state):
+            self.speak_throttled(
+                "all_ready",
+                "Todos prontos! Aperte Enter para começar.",
+                15.0, priority="normal")
 
     def _check_lobby(self):
         if self.net is None:
             return
         code = getattr(self.net, "room_code", None)
-        if code and str(code) != str(self._lobby_announced_code):
+        if code and str(code) != str(self._lobby_announced_code) \
+                and self._is_host():
+            self._lobby_confirmed = True
+            self._was_host = True
             self._announce_room_code(str(code))
-        names = self._room_players()
-        if names:
-            for name in names:
-                if name not in self._lobby_players:
-                    if self._lobby_players:  # não anuncia a lista inicial inteira
-                        self.play("item_box")
-                        self.speak(f"{name} entrou na sala. "
-                                   f"Agora são {len(names)} jogadores.", interrupt=False)
-            for name in list(self._lobby_players):
-                if name not in names:
-                    self.speak(f"{name} saiu da sala.", interrupt=False)
-            self._lobby_players = names
+            self.speak(self._lobby_instructions(), priority="normal",
+                       key="lobby", max_age=30.0)
+        room = getattr(self.net, "room", None)
+        if isinstance(room, dict) and room:
+            self._sync_lobby(room)
         # A corrida pode começar por snapshot sem mensagem explícita.
         snapshot = getattr(self.net, "snapshot", None)
         if snapshot is not None and _get(snapshot, "state") in (
@@ -2207,41 +3232,71 @@ class Game:
         if mtype in ("error", "erro"):
             self.play("error")
             self.speak("Erro do servidor: " +
-                       str(message.get("message") or message.get("error") or "desconhecido"))
-            if self.state == ST_LOBBY:
+                       str(message.get("message") or message.get("error") or "desconhecido"),
+                       priority="urgent")
+            if self.state == ST_LOBBY and not self._lobby_confirmed:
                 self._close_net()
                 self._set_menu(ST_ONLINE, online_menu())
         elif mtype in ("room_created", "created"):
-            code = message.get("code") or message.get("room_code")
+            room = message.get("room")
+            if isinstance(room, dict):
+                self._sync_lobby(room, announce=False)
+            code = message.get("code") or message.get("room_code") \
+                or getattr(self.net, "room_code", None)
             if code and str(code) != str(self._lobby_announced_code):
+                self._lobby_confirmed = True
+                self._was_host = True
                 self._announce_room_code(str(code))
-        elif mtype in ("player_joined", "joined", "player_entered"):
-            name = message.get("name") or _get(message.get("player"), "name")
-            if name and name not in self._lobby_players:
-                self._lobby_players.append(str(name))
-                self.play("item_box")
-                self.speak(f"{name} entrou na sala.", interrupt=False)
+                self.speak(self._lobby_instructions(), priority="normal",
+                           key="lobby", max_age=30.0)
+            elif code:
+                self._lobby_confirmed = True
+                self._was_host = True
+        elif mtype in ("joined", "room_update", "room_state"):
+            room = message.get("room")
+            if not isinstance(room, dict):
+                room = getattr(self.net, "room", None)
+            if isinstance(room, dict) and room:
+                self._sync_lobby(room)
+            elif mtype == "joined" and not self._lobby_confirmed:
+                self._lobby_confirmed = True
+                self.speak("Você entrou na sala. "
+                           + self._lobby_track_laps_text()
+                           + self._lobby_instructions(),
+                           priority="urgent")
+        elif mtype in ("player_joined", "player_entered"):
+            room = getattr(self.net, "room", None)
+            if isinstance(room, dict) and room:
+                self._sync_lobby(room)
+            else:
+                name = message.get("name") or _get(message.get("player"), "name")
+                if name:
+                    self.play("item_box")
+                    self.speak(f"{name} entrou na sala.",
+                               priority="normal", key="lobby")
         elif mtype in ("player_left", "left"):
-            name = message.get("name") or _get(message.get("player"), "name")
-            if name:
-                self.speak(f"{name} saiu da sala.", interrupt=False)
+            room = getattr(self.net, "room", None)
+            if isinstance(room, dict) and room:
+                self._sync_lobby(room)
+            else:
+                name = message.get("name") or _get(message.get("player"), "name")
+                if name:
+                    self.speak(f"{name} saiu da sala.",
+                               priority="normal", key="lobby")
         elif mtype in ("countdown",):
             value = message.get("value")
             if value is not None and value != self._online_last_countdown:
                 self._online_last_countdown = value
-                self.play("countdown")
-                self.speak(str(value))
+                self._handle_race_event(("countdown", {"value": value}))
         elif mtype in ("go", "started", "start"):
             if self.state == ST_LOBBY:
                 self._start_online_race()
-            self.play("go")
-            self.speak("Vai!")
+            self._handle_race_event(("go", {}))
         elif mtype in ("snapshot", "state", "race_state", "race_started"):
             snapshot = message.get("snapshot") or message
+            if mtype == "race_started" and self.state == ST_LOBBY:
+                self._start_online_race()
             self._apply_snapshot(snapshot, message.get("events") or [])
-        elif mtype in ("joined", "room_update", "room_created"):
-            if self.state == ST_LOBBY:
-                self._check_lobby()
         elif mtype in ("finished", "results", "race_finished", "result"):
             results = message.get("results") or message.get("ranking") or \
                 getattr(self.net, "results", None)
@@ -2259,19 +3314,35 @@ class Game:
         self._online_escape_armed = False
         self._online_i_finished = False
         self._input_timer = 0.0
-        self._positional_last = {}
-        self._positional_prev = {}
+        self._reset_race_audio_state()
         self._countdown_value = 3
         self._result_lines = []
         self._engine_start()
-        self.speak("A corrida vai começar! Prepare-se.")
+        # Pista/voltas da sala (o convidado corre o que o anfitrião
+        # escolheu), anunciadas sem a contagem cortar.
+        track_index = self._lobby_track_index
+        snapshot = self._online_snapshot
+        snap_track = _get(snapshot, "track_index")
+        if isinstance(snap_track, int):
+            track_index = snap_track
+        laps = self._lobby_laps
+        snap_laps = _get(snapshot, "laps")
+        if isinstance(snap_laps, int) and snap_laps > 0:
+            laps = snap_laps
+        track = self.tracks[self._clamp_track(
+            track_index if track_index is not None
+            else self.selected_track_index)]
+        self._announce_race_start(
+            track.name,
+            laps or int(getattr(self.settings, "laps", 3) or 3))
 
     def _leave_online_to_menu(self, text):
         self._engine_stop()
-        self.speak(text)
+        self.speak(text, priority="urgent")
         self._close_net()
         self._set_menu(ST_MAIN, main_menu(), announce=False)
-        self.speak(self._menu_announcement(self.menu), interrupt=False)
+        self.speak(self._menu_announcement(self.menu), priority="normal",
+                   key="menu", max_age=30.0)
 
     def _online_me(self):
         snap = self._online_snapshot
@@ -2291,6 +3362,13 @@ class Game:
         if snapshot is None:
             return
         self._online_snapshot = snapshot
+        # Snapshot também pode trazer pista/voltas da sala.
+        snap_track = _get(snapshot, "track_index")
+        if isinstance(snap_track, int) and not isinstance(snap_track, bool):
+            self._lobby_track_index = self._clamp_track(snap_track)
+        snap_laps = _get(snapshot, "laps")
+        if isinstance(snap_laps, int) and snap_laps > 0:
+            self._lobby_laps = snap_laps
         state = _get(snapshot, "state")
         if self.state == ST_LOBBY and state in ("countdown", "racing", "running"):
             self._start_online_race()
@@ -2302,8 +3380,7 @@ class Game:
             self._countdown_value = value
             if value != self._online_last_countdown and isinstance(value, int) and value > 0:
                 self._online_last_countdown = value
-                self.play("countdown")
-                self.speak(str(value))
+                self._handle_race_event(("countdown", {"value": value}))
         events = list(external_events or []) + list(_get(snapshot, "events") or [])
         for event in events:
             if isinstance(event, dict):
@@ -2359,39 +3436,84 @@ class Game:
             return
         self._engine_stop()
         self.play("finish")
-        lines = ["Fim da corrida online!"]
         ranking = results if isinstance(results, (list, tuple)) else \
             _get(results, "ranking") or _get(results, "players") or []
         my_id = getattr(self.net, "player_id", None) if self.net else None
+        entries = []
         for i, entry in enumerate(ranking, start=1):
             name = entry if isinstance(entry, str) else _get(entry, "name")
+            if not name:
+                continue
             position = _get(entry, "position") or i
-            if name:
-                lines.append(f"{position}º: {name}.")
+            race_time = _get(entry, "time")
             pid = _get(entry, "id") or _get(entry, "player_id")
-            if my_id is not None and pid is not None and str(pid) == str(my_id):
-                lines.append(f"Você terminou em {position}º!")
-        if len(lines) == 1:
+            is_me = my_id is not None and pid is not None \
+                and str(pid) == str(my_id)
+            entries.append((int(position), str(name), race_time, is_me))
+        entries.sort(key=lambda entry: entry[0])
+        self._result_lines = []
+        spoken = []
+        my_position = None
+        for position, name, race_time, is_me in entries:
+            line = f"{position}º  {name}" + (" (você)" if is_me else "")
+            if isinstance(race_time, (int, float)) and race_time > 0:
+                line += f"  —  {self._format_time(race_time)}"
+            self._result_lines.append(line)
+            spoken.append(f"{position}º, {name}"
+                          + (" (você)" if is_me else "")
+                          + (f", {self._format_time(race_time)}"
+                             if isinstance(race_time, (int, float))
+                             and race_time > 0 else ""))
+            if is_me:
+                my_position = position
+        if my_position is None:
             position, _lap, _speed, _item = self._current_player_state()
-            if position is not None:
-                lines.append(f"Você terminou em {position}º de {self._total_karts()}.")
-        self._result_lines = lines[1:]
-        self._result_position = None
-        for line in self._result_lines:
-            if line.startswith("Você terminou em "):
-                try:
-                    self._result_position = int(
-                        line.split("em ")[1].split("º")[0])
-                except (IndexError, ValueError):
-                    pass
-        menu = Menu("O que você quer fazer?", [
-            MenuItem("Jogar online de novo", "play_online"),
-            MenuItem("Menu principal", "main_menu"),
-            MenuItem("Sair do jogo", "quit"),
-        ])
+            my_position = position
+        self._result_position = my_position
+        text = "Fim da corrida online!"
+        if my_position is not None:
+            text += f" Você terminou em {my_position}º de {self._total_karts()}."
+            if my_position == 1:
+                text += " Vitória! Parabéns, campeão!"
+            elif my_position <= 3:
+                text += " Pódio! Muito bem!"
+        if spoken:
+            text += " Classificação final: " + "; ".join(spoken) + "."
+        items = []
+        if self.net is not None:
+            items.append(MenuItem(
+                "Revanche na mesma sala", "rematch",
+                description="Volta ao lobby da mesma sala para correr de novo"))
+        items.append(MenuItem("Jogar online de novo", "play_online"))
+        items.append(MenuItem("Menu principal", "main_menu"))
+        items.append(MenuItem("Sair do jogo", "quit"))
+        menu = Menu("O que você quer fazer?", items)
         self._set_menu(ST_ONLINE_FINISHED, menu, announce=False)
-        self.speak(" ".join(lines))
-        self.speak(self._menu_announcement(menu), interrupt=False)
+        self.speak(text, priority="urgent")
+        self.speak(self._menu_announcement(menu), priority="normal",
+                   key="menu", max_age=30.0)
+
+    def _rematch(self):
+        """Revanche: volta ao lobby da mesma sala (servidor permite:
+        após race_finished a sala aceita ready/start de novo)."""
+        if self.net is None:
+            self._set_menu(ST_ONLINE, online_menu())
+            return
+        self._online_snapshot = None
+        self._my_ready = False
+        self._host_start_armed = False
+        for entry in self._lobby_state.values():
+            entry["ready"] = False
+        self.state = ST_LOBBY
+        self._lobby_confirmed = True
+        self._was_host = self._is_host()
+        self.speak("Revanche! De volta à sala. "
+                   + self._lobby_track_laps_text()
+                   + self._lobby_instructions(), priority="urgent")
+        # Pede o estado atual ao servidor via poll do próximo frame;
+        # room_update pós-corrida também sincroniza prontos/anfitrião.
+        self._poll_net()
+        self._check_lobby()
 
     # -- visão unificada da corrida (offline e online) -------------------------
     def _race_view(self):
@@ -2406,10 +3528,18 @@ class Game:
             snapshot = self._online_snapshot
             me = self._online_me() or {}
             players = _get(snapshot, "players") or _get(snapshot, "karts") or []
+            snap_track = _get(snapshot, "track_index")
+            if not isinstance(snap_track, int) \
+                    or isinstance(snap_track, bool):
+                snap_track = self._lobby_track_index
             track_index = self._clamp_track(
-                _get(snapshot, "track_index", self.selected_track_index))
+                snap_track if snap_track is not None
+                else self.selected_track_index)
             track = self.tracks[track_index]
-            laps = int(_get(snapshot, "laps", total_laps) or total_laps)
+            snap_laps = _get(snapshot, "laps")
+            if not isinstance(snap_laps, int) or snap_laps <= 0:
+                snap_laps = self._lobby_laps
+            laps = int(snap_laps or total_laps)
             opponents = []
             for index, player in enumerate(players):
                 if player is me:
@@ -2530,6 +3660,11 @@ class Game:
 
     # -- desenho: utilidades -----------------------------------------------------
     def _font(self, size, bold=True):
+        if _art_mod is not None:
+            try:
+                return _art_mod.get_font(size, bold=bold)
+            except Exception:
+                pass
         cache = getattr(self, "_font_cache", None)
         if cache is None:
             cache = self._font_cache = {}
@@ -2578,8 +3713,78 @@ class Game:
             y += font.get_linesize()
         return y
 
+    def _art_surface(self, key, size, draw, cache_attr="_art_cache",
+                     cap=192):
+        """Superfície da arte desenhada uma vez e reutilizada (cache).
+
+        Logo, karts, ícones, painéis e fundo são caros de redesenhar a
+        cada quadro (o logo grande passa de 30 ms); aqui cada variante
+        é desenhada uma vez e depois só sofre ``blit``. O cache tem
+        teto e é limpo inteiro ao estourar, para não crescer sem fim
+        com escalas/inclinações dos oponentes.
+        """
+        cache = getattr(self, cache_attr, None)
+        if cache is None:
+            cache = {}
+            setattr(self, cache_attr, cache)
+        surface = cache.get(key)
+        if surface is None:
+            if len(cache) >= cap:
+                cache.clear()
+            surface = pygame.Surface(
+                (max(1, int(size[0])), max(1, int(size[1]))),
+                pygame.SRCALPHA)
+            draw(surface)
+            cache[key] = surface
+        return surface
+
+    def _draw_logo(self, rect, subtitle=True):
+        """Logo oficial (art.draw_logo) com cache; False sem art.py."""
+        if _art_mod is None:
+            return False
+        x, y, width, height = (int(value) for value in rect)
+        surface = self._art_surface(
+            ("logo", width, height, bool(subtitle)), (width, height),
+            lambda surf: _art_mod.draw_logo(
+                surf, (0, 0, width, height), subtitle=subtitle))
+        self.screen.blit(surface, (x, y))
+        return True
+
+    def _checkered_strip(self, rect, rows=2):
+        """Faixa quadriculada (art.draw_checkered_strip) com cache."""
+        x, y, width, height = (int(value) for value in rect)
+        if _art_mod is not None:
+            surface = self._art_surface(
+                ("strip", width, height, int(rows)), (width, height),
+                lambda surf: _art_mod.draw_checkered_strip(
+                    surf, (0, 0, width, height), rows=rows))
+            self.screen.blit(surface, (x, y))
+            return
+        square = max(4, height // max(1, rows))
+        for row in range(rows):
+            for col in range(width // square + 1):
+                color = (245, 245, 245) if (row + col) % 2 == 0 \
+                    else (18, 18, 22)
+                pygame.draw.rect(
+                    self.screen, color,
+                    (x + col * square, y + row * square, square, square))
+
     def _panel(self, rect, alpha=205, color=(12, 16, 38), radius=22,
                border=(255, 210, 60)):
+        if _art_mod is not None and tuple(color) == (12, 16, 38):
+            # Painel oficial do HUD/menus (art.draw_hud_panel), em cache.
+            # border=None continua sem borda visível (borda azul-marinho),
+            # em vez da borda dourada padrão do art.py.
+            width, height = int(rect[2]), int(rect[3])
+            effective_border = tuple(border) if border else (10, 14, 36)
+            surface = self._art_surface(
+                ("panel", width, height, int(alpha), effective_border),
+                (width, height),
+                lambda surf: _art_mod.draw_hud_panel(
+                    surf, (0, 0, width, height), alpha=int(alpha),
+                    border=effective_border))
+            self.screen.blit(surface, (int(rect[0]), int(rect[1])))
+            return
         surface = pygame.Surface((rect[2], rect[3]), pygame.SRCALPHA)
         pygame.draw.rect(surface, color + (alpha,),
                          (0, 0, rect[2], rect[3]), border_radius=radius)
@@ -2590,21 +3795,36 @@ class Game:
         self.screen.blit(surface, (rect[0], rect[1]))
 
     def _checkered_banner(self, y=0, height=26, square=26):
-        width = WINDOW_SIZE[0]
-        for row in range(2):
-            for col in range(width // square + 1):
-                color = (245, 245, 245) if (row + col) % 2 == 0 else (18, 18, 22)
-                pygame.draw.rect(
-                    self.screen, color,
-                    (col * square, y + row * (height // 2), square, height // 2))
+        self._checkered_strip((0, y, WINDOW_SIZE[0], height), rows=2)
 
     # -- desenho: cenário ----------------------------------------------------------
     def _theme(self, track_index=None):
         if track_index is None:
             track_index = self.selected_track_index
+        if _art_mod is not None:
+            try:
+                return _art_mod.theme_for(track_index)
+            except Exception:
+                pass
         return TRACK_THEMES[int(track_index or 0) % len(TRACK_THEMES)]
 
     def _draw_sky(self, theme, horizon=268, parallax=0.0, scroll=0.0):
+        if _art_mod is not None:
+            # Fundo oficial da pista (céu, sol, nuvens, montanhas, mar e
+            # cenário no horizonte), com paralaxe pela curva/distância.
+            # Cache por faixa de deslocamento: o fundo inteiro é uma
+            # superfície grande, então só guardamos poucas variantes.
+            offset = parallax * 0.45 + scroll * 28.0
+            bucket = int(offset // 4) * 4
+            surface = self._art_surface(
+                ("bg", theme.get("name", id(theme)), int(horizon), bucket),
+                WINDOW_SIZE,
+                lambda surf: _art_mod.draw_background(
+                    surf, theme, offset=float(bucket),
+                    horizon=int(horizon)),
+                cache_attr="_bg_cache", cap=4)
+            self.screen.blit(surface, (0, 0))
+            return
         width, height = WINDOW_SIZE
         top, bottom = theme["sky_top"], theme["sky_bottom"]
         bands = 28
@@ -2742,7 +3962,87 @@ class Game:
                         max(2, int(size * 0.045)))
 
     # -- desenho: kart -------------------------------------------------------------
-    def _draw_kart(self, cx, bottom, width, color, name=None, is_player=False,
+    def _draw_kart(self, cx, bottom, width, color, name=None,
+                   is_player=False, tilt=0.0, spin=0.0, shield=False,
+                   boost=False, bounce=0.0):
+        """Kart do designer (art.draw_kart), em cache por variante.
+
+        ``tilt`` segue a convenção do cliente (-1..1, como o volante);
+        aqui vira graus para o art.py. Turbo acende as chamas, escudo
+        desenha a bolha e o giro do óleo oscila — os mesmos estados que
+        a voz e os sons anunciam. Sem art.py, usa o desenho interno.
+        """
+        if _art_mod is None or width < 8:
+            self._draw_kart_fallback(
+                cx, bottom, width, color, name=name, is_player=is_player,
+                tilt=tilt, spin=spin, shield=shield, boost=boost,
+                bounce=bounce)
+            return
+        scale = max(0.05, float(width) / 200.0)
+        qscale = max(0.05, round(scale / 0.01) * 0.01)
+        tilt_deg = max(-30.0, min(30.0, float(tilt or 0.0) * 16.0))
+        qtilt = int(round(tilt_deg / 4.0) * 4)
+        spin_deg = math.sin(time.monotonic() * 16.0) * 26.0 \
+            if spin and spin > 0 else 0.0
+        qspin = int(round(spin_deg / 8.0) * 8)
+        label = None
+        if name and width >= 64:
+            label = ("Você" if is_player else str(name))[:18]
+        surf_w = int(340 * qscale) + 32
+        surf_h = int(320 * qscale) + 72
+        ground_y = surf_h - 36
+        surface = self._art_surface(
+            ("kart", tuple(color), round(qscale, 3), bool(boost),
+             bool(shield), qtilt, qspin, label),
+            (surf_w, surf_h),
+            lambda surf: _art_mod.draw_kart(
+                surf, surf_w // 2, ground_y, qscale, tuple(color),
+                name=label, tilt=qtilt, turbo=bool(boost),
+                shield=bool(shield), spin=qspin if qspin else False))
+        self.screen.blit(surface, (int(cx - surf_w / 2),
+                                   int(bottom + bounce - ground_y)))
+
+    def _draw_item_icon(self, item, cx, cy, size):
+        """Ícone de item do designer (art.draw_item_icon), em cache.
+
+        Item vazio/None vira o espaço com "?" do HUD; o nome do item
+        continua escrito embaixo e falado pela tecla I.
+        """
+        if _art_mod is None:
+            self._draw_item_icon_fallback(item, cx, cy, size)
+            return
+        qsize = max(16, int(round(size)))
+        surface = self._art_surface(
+            ("item_icon", str(item).strip().lower() if item else "",
+             qsize),
+            (qsize, qsize),
+            lambda surf: _art_mod.draw_item_icon(
+                surf, (0, 0, qsize, qsize), item, panel=True))
+        self.screen.blit(surface, (int(cx - qsize / 2),
+                                   int(cy - qsize / 2)))
+
+    def _draw_item_box(self, cx, cy, size):
+        """Caixa de item do designer (art.draw_item_box), em cache.
+
+        O brilho pulsante entra em degraus no cache; a caixa também é
+        indicada por pings posicionais e pela voz, nunca só pelo desenho.
+        """
+        if _art_mod is None or size < 7:
+            self._draw_item_box_fallback(cx, cy, size)
+            return
+        now = time.monotonic()
+        bob = math.sin(now * 3.2 + cx * 0.05) * size * 0.08
+        qsize = max(8, int(round(size / 2.0) * 2))
+        pulse = (round((now % 1.0) / 0.25) * 0.25) % 1.0
+        surf_size = int(qsize * 1.9) + 8
+        surface = self._art_surface(
+            ("item_box", qsize, pulse), (surf_size, surf_size),
+            lambda surf: _art_mod.draw_item_box(
+                surf, surf_size // 2, surf_size // 2, qsize, pulse=pulse))
+        self.screen.blit(surface, (int(cx - surf_size / 2),
+                                   int(cy + bob - surf_size / 2)))
+
+    def _draw_kart_fallback(self, cx, bottom, width, color, name=None, is_player=False,
                    tilt=0.0, spin=0.0, shield=False, boost=False, bounce=0.0):
         """Kart visto de trás: rodas, carroceria, aerofólio e piloto."""
         if width < 8:
@@ -2907,7 +4207,7 @@ class Game:
             self.screen.blit(surface, pill.topleft)
             self.screen.blit(text, rect)
 
-    def _draw_item_icon(self, item, cx, cy, size):
+    def _draw_item_icon_fallback(self, item, cx, cy, size):
         """Ícone do item (turbo/escudo/óleo) desenhado por formas."""
         name = item_name(item)
         if name in ("turbo", "cogumelo", "estrela"):
@@ -2930,19 +4230,24 @@ class Game:
                 (cx - size * 0.2, cy + size * 0.16),
                 (cx - size * 0.24, cy - size * 0.2)])
         elif name in ("óleo", "banana"):
-            pygame.draw.polygon(self.screen, (38, 34, 60), [
-                (cx, cy - size * 0.52), (cx + size * 0.3, cy + size * 0.05),
-                (cx + size * 0.34, cy + size * 0.3), (cx, cy + size * 0.5),
-                (cx - size * 0.34, cy + size * 0.3),
-                (cx - size * 0.3, cy + size * 0.05)])
-            pygame.draw.ellipse(self.screen, (120, 110, 190),
-                                (cx - size * 0.16, cy + size * 0.02,
-                                 size * 0.18, size * 0.3))
+            drop = [(cx, cy - size * 0.52), (cx + size * 0.3, cy + size * 0.05),
+                    (cx + size * 0.34, cy + size * 0.3), (cx, cy + size * 0.5),
+                    (cx - size * 0.34, cy + size * 0.3),
+                    (cx - size * 0.3, cy + size * 0.05)]
+            pygame.draw.polygon(self.screen, (150, 130, 255), drop)
+            pygame.draw.polygon(self.screen, (245, 240, 255), drop,
+                                width=max(2, int(size * 0.05)))
+            pygame.draw.ellipse(self.screen, (230, 225, 255),
+                                (cx - size * 0.17, cy - size * 0.02,
+                                 size * 0.17, size * 0.32))
+            pygame.draw.ellipse(self.screen, (90, 70, 190),
+                                (cx + size * 0.05, cy + size * 0.16,
+                                 size * 0.16, size * 0.2))
         else:
             self._text_center("?", cy - size * 0.42, self._font(int(size)),
                               (255, 220, 80), x=cx)
 
-    def _draw_item_box(self, cx, cy, size):
+    def _draw_item_box_fallback(self, cx, cy, size):
         """Caixa de item flutuante com brilho e interrogação."""
         if size < 7:
             return
@@ -3064,10 +4369,12 @@ class Game:
             pygame.draw.rect(self.screen, grass,
                              (0, strip["y1"], WINDOW_SIZE[0],
                               strip["y0"] - strip["y1"] + 1))
-            for scale, color in ((1.24, dirt),
-                                 (1.10, (228, 48, 48) if phase else
-                                  (245, 245, 245)),
-                                 (1.0, (86, 88, 96) if phase else (76, 78, 86))):
+            rumble = theme.get("rumble",
+                               ((228, 48, 48), (245, 245, 245)))[phase]
+            asphalt = theme.get("asphalt",
+                                ((86, 88, 96), (76, 78, 86)))[phase]
+            for scale, color in ((1.24, dirt), (1.10, rumble),
+                                 (1.0, asphalt)):
                 pygame.draw.polygon(self.screen, color, [
                     (strip["center1"] - strip["half1"] * scale, strip["y1"]),
                     (strip["center1"] + strip["half1"] * scale, strip["y1"]),
@@ -3113,6 +4420,10 @@ class Game:
                         (strip["center0"] + right * strip["half0"], strip["y0"]),
                         (strip["center0"] + left * strip["half0"], strip["y0"])])
         # Objetos da pista, do mais longe para o mais perto.
+        palette = _art_mod.COLORS if _art_mod is not None else {}
+        oil_edge = palette.get("purple", (150, 130, 255))
+        oil_body = palette.get("oil", (30, 26, 70))
+        oil_shine = palette.get("cyan_light", (170, 160, 235))
         drawables = []
         # Enfeites de beira de pista a cada ~24 m, alternando os lados.
         first_scenery = int(view["distance"] // 24) * 24
@@ -3142,10 +4453,18 @@ class Game:
             rel = pool["distance"] - view["distance"]
             if -4 < rel <= self._DRAW_DISTANCE:
                 drawables.append((rel, "oil", pool["lateral"]))
-        # Oponentes.
-        for opponent in view["opponents"]:
+        # Oponentes (perto demais, no máximo 4: sem parede de karts
+        # tapando a pista na largada).
+        near_karts = 0
+        for opponent in sorted(
+                view["opponents"],
+                key=lambda o: abs(o["distance"] - view["distance"])):
             rel = opponent["distance"] - view["distance"]
             if -3 < rel <= self._DRAW_DISTANCE:
+                if abs(rel) < 14.0:
+                    near_karts += 1
+                    if near_karts > 4:
+                        continue
                 drawables.append((rel, "kart", opponent))
         for rel, kind, data in sorted(drawables, key=lambda d: -d[0]):
             if kind == "scenery":
@@ -3161,9 +4480,12 @@ class Game:
                 x, y, factor, half = self._project(strips, rel, data)
                 w = half * 0.62
                 h = max(3.0, w * 0.24)
-                pygame.draw.ellipse(self.screen, (26, 24, 48),
+                pygame.draw.ellipse(self.screen, oil_edge,
+                                    (x - w / 2 - 3, y - h / 2 - 3,
+                                     w + 6, h + 6))
+                pygame.draw.ellipse(self.screen, oil_body,
                                     (x - w / 2, y - h / 2, w, h))
-                pygame.draw.ellipse(self.screen, (86, 76, 150),
+                pygame.draw.ellipse(self.screen, oil_shine,
                                     (x - w * 0.3, y - h * 0.32,
                                      w * 0.42, h * 0.4))
             elif kind == "kart":
@@ -3172,10 +4494,15 @@ class Game:
                     strips, rel, opponent["lateral"])
                 width = 172.0 * factor ** 0.78
                 color = KART_COLORS[opponent["color_index"] % len(KART_COLORS)]
+                try:
+                    opponent_tilt = float(
+                        track.curve_at(opponent["distance"]))
+                except Exception:
+                    opponent_tilt = 0.0
                 self._draw_kart(
                     x, y, width, color,
                     name=opponent["name"] if rel < 75 else None,
-                    tilt=0.0, spin=opponent.get("spin", 0.0),
+                    tilt=opponent_tilt, spin=opponent.get("spin", 0.0),
                     shield=opponent.get("shield", 0.0) > 0,
                     boost=opponent.get("boost", 0.0) > 0)
         # Kart do jogador, grande, embaixo no centro.
@@ -3183,12 +4510,25 @@ class Game:
         bounce = math.sin(time.monotonic() * 26.0) * 2.2 * speed_ratio \
             if abs(view["lateral"]) > 1.0 else \
             math.sin(time.monotonic() * 18.0) * 1.1 * speed_ratio
-        player_x = WINDOW_SIZE[0] / 2 + view["lateral"] * 95.0
-        self._draw_kart(player_x, WINDOW_SIZE[1] - 8, 196, KART_COLORS[0],
+        player_x = WINDOW_SIZE[0] / 2 + view["lateral"] * 155.0
+        if abs(view["lateral"]) > 1.0 and view["speed"] > 3.0:
+            # Poeira/terra levantada: fora da pista se vê fora da pista.
+            for index in range(10):
+                rng = random.Random(index * 13 + int(time.monotonic() * 9))
+                dx = rng.uniform(-95, 95)
+                dy = rng.uniform(-6, 26)
+                radius = rng.uniform(5, 15)
+                pygame.draw.circle(
+                    self.screen, theme["dirt"][index % 2],
+                    (int(player_x + dx), int(WINDOW_SIZE[1] - 58 + dy)),
+                    int(radius))
+        boost = view.get("boost", 0.0) > 0
+        player_bottom = WINDOW_SIZE[1] - (86 if boost else 42)
+        self._draw_kart(player_x, player_bottom, 188, KART_COLORS[0],
                         name=None, is_player=True, tilt=self._steer_visual,
                         spin=view.get("spin", 0.0),
                         shield=view.get("shield", 0.0) > 0,
-                        boost=view.get("boost", 0.0) > 0, bounce=bounce)
+                        boost=boost, bounce=bounce)
         self._draw_hud(view)
         self._draw_race_banners(view)
 
@@ -3284,13 +4624,11 @@ class Game:
                     border=(255, 210, 60) if view.get("item") else None)
         self._text_center("ITEM", 160, self.font_tiny, (255, 220, 120),
                           x=width - 84)
+        self._draw_item_icon(view.get("item"), width - 84, 216, 62)
         if view.get("item"):
-            self._draw_item_icon(view["item"], width - 84, 216, 62)
             self._text_center(str(item_name(view["item"])).capitalize(), 248,
                               self.font_tiny, (255, 255, 255), x=width - 84)
         else:
-            self._text_center("—", 196, self.font_big, (120, 128, 150),
-                              x=width - 84)
             self._text_center("sem item", 248, self.font_tiny,
                               (170, 178, 198), x=width - 84)
         if view.get("shield", 0.0) > 0:
@@ -3348,11 +4686,11 @@ class Game:
                 (cx - direction * 26, cy + 10)])
 
     # -- desenho: telas de menu ------------------------------------------------------
-    def _draw_background(self, scroll=None):
+    def _draw_background(self, scroll=None, theme_index=None):
         """Fundo gráfico das telas: céu, colinas, pista decorativa e karts."""
         if scroll is None:
             scroll = time.monotonic() * 14.0
-        theme = self._theme()
+        theme = self._theme(theme_index)
         horizon = 300
         self._draw_sky(theme, horizon=horizon,
                        parallax=math.sin(time.monotonic() * 0.24) * 60,
@@ -3373,12 +4711,17 @@ class Game:
             z0, y0, center0, half0 = strips[i]
             _z1, y1, center1, half1 = strips[i + 1]
             phase = int((scroll + z0) // 12) % 2
-            pygame.draw.rect(self.screen, theme["grass"][phase],
-                             (0, y1, width, y0 - y1 + 1))
+            if _art_mod is None:
+                # Sem art.py, a grama das faixas cobre o chão; com ele,
+                # as faixas de grama/areia do fundo oficial aparecem.
+                pygame.draw.rect(self.screen, theme["grass"][phase],
+                                 (0, y1, width, y0 - y1 + 1))
+            rumble = theme.get("rumble",
+                               ((228, 48, 48), (245, 245, 245)))[phase]
+            asphalt = theme.get("asphalt",
+                                ((84, 86, 94), (74, 76, 84)))[phase]
             for scale, color in ((1.22, theme["dirt"][phase]),
-                                 (1.10, (228, 48, 48) if phase else
-                                  (245, 245, 245)),
-                                 (1.0, (84, 86, 94) if phase else (74, 76, 84))):
+                                 (1.10, rumble), (1.0, asphalt)):
                 pygame.draw.polygon(self.screen, color, [
                     (center1 - half1 * scale, y1), (center1 + half1 * scale, y1),
                     (center0 + half0 * scale, y0), (center0 - half0 * scale, y0)])
@@ -3411,8 +4754,35 @@ class Game:
         self._text_center(GAME_NAME.upper(), 34, self.font_title,
                           (255, 220, 70))
         if subtitle:
-            self._text_center(subtitle, 116, self.font_medium,
-                              (255, 255, 255))
+            surface = self.font_medium.render(str(subtitle), True,
+                                              (255, 255, 255))
+            rect = surface.get_rect(midtop=(WINDOW_SIZE[0] // 2, 118))
+            pill = rect.inflate(44, 16)
+            bg = pygame.Surface(pill.size, pygame.SRCALPHA)
+            pygame.draw.rect(bg, (8, 10, 28, 215), bg.get_rect(),
+                             border_radius=pill.height // 2)
+            pygame.draw.rect(bg, (255, 210, 60, 255), bg.get_rect(),
+                             width=2, border_radius=pill.height // 2)
+            self.screen.blit(bg, pill.topleft)
+            self.screen.blit(surface, rect)
+
+    def _draw_hint(self, text, y=None):
+        """Dica de rodapé sempre legível (pílula escura atrás)."""
+        if y is None:
+            y = WINDOW_SIZE[1] - 66
+        font = self.font_small
+        size = 32
+        while font.size(str(text))[0] > 940 and size > 19:
+            size -= 2
+            font = self._font(size, bold=False)
+        surface = font.render(str(text), True, (255, 255, 255))
+        rect = surface.get_rect(midtop=(WINDOW_SIZE[0] // 2, y))
+        pill = rect.inflate(40, 14)
+        bg = pygame.Surface(pill.size, pygame.SRCALPHA)
+        pygame.draw.rect(bg, (8, 10, 28, 210), bg.get_rect(),
+                         border_radius=pill.height // 2)
+        self.screen.blit(bg, pill.topleft)
+        self.screen.blit(surface, rect)
 
     def _draw_accessibility_badge(self):
         enabled = self.accessibility_enabled
@@ -3420,6 +4790,9 @@ class Game:
                  "Acessibilidade: DESLIGADA" if enabled is False else
                  "Acessibilidade: a definir")
         color = (90, 255, 150) if enabled is True else (255, 170, 110)
+        if not self._speech_available():
+            label += " (sem voz!)"
+            color = (255, 170, 110)
         surface = self.font_tiny.render(label, True, color)
         rect = surface.get_rect(topright=(WINDOW_SIZE[0] - 22, 36))
         pill = rect.inflate(34, 14)
@@ -3468,7 +4841,10 @@ class Game:
         if row_height is None:
             row_height = max(40, min(62, (h - 24) // max(1, len(items))))
         item_y = y + 14
-        for item in items:
+        for item_index, item in enumerate(items):
+            self._click_rects.append(
+                ((x + 18, item_y, w - 36, row_height - 8),
+                 ("menu_item", item_index)))
             selected = item is current
             if selected:
                 pygame.draw.rect(self.screen, (255, 196, 45),
@@ -3493,8 +4869,10 @@ class Game:
                     (x + 90, item_y + (row_height - 8) // 2)])
             font = self.font_medium if row_height >= 52 else self.font_small
             label = str(getattr(item, "label", ""))
-            while font.size(label)[0] > w - 150 and len(label) > 8:
-                label = label[:-2]
+            size = 36 if row_height >= 52 else 32
+            while font.size(label)[0] > w - 150 and size > 19:
+                size -= 2
+                font = self._font(size)
             self._draw_text(label, item_y + (row_height - 8) // 2
                             - font.get_height() // 2 + 2,
                             font,
@@ -3503,40 +4881,57 @@ class Game:
             item_y += row_height
 
     def _draw_menu_screen(self):
-        self._draw_background()
+        # Na escolha de pista, o fundo já é o tema da pista destacada.
+        theme_index = self._menu_index() if self.state == ST_TRACK \
+            else self.selected_track_index
+        self._draw_background(theme_index=theme_index)
         menu = self.menu
         title = getattr(menu, "title", "") if menu else ""
-        self._draw_title(title if self.state != ST_MAIN else
-                         "Corrida de kart para todos")
+        if self.state == ST_MAIN and self._draw_logo(
+                (222, 6, 580, 158), subtitle=True):
+            pass  # logo oficial no menu principal (nome também falado)
+        else:
+            self._draw_title(title if self.state != ST_MAIN else
+                             "Corrida de kart para todos")
         self._draw_accessibility_badge()
         items = self._menu_items(menu) if menu else []
+        current = getattr(menu, "current", None) if menu else None
+        description = getattr(current, "description", "") if current else ""
+        desc_lines = self._wrap_lines(str(description), self.font_tiny,
+                                      650) if description else []
+        desc_h = 20 + 26 * len(desc_lines) if desc_lines else 0
         panel_h = max(300, min(430, 44 + 60 * len(items)))
+        if desc_h:
+            # Encolhe o painel (linhas mais baixas) para a descrição
+            # caber abaixo dele sem cobrir o último item (Configurações).
+            panel_h = max(24 + 34 * len(items),
+                          min(panel_h, 640 - 12 - desc_h - 168))
         panel = (212, 168, 600, panel_h)
         self._panel(panel, alpha=212)
         if menu is not None:
             self._draw_menu_items(menu, panel)
-            current = getattr(menu, "current", None)
-            description = getattr(current, "description", "") if current else ""
-            if description:
-                desc_y = min(panel[1] + panel_h + 12, 584)
-                self._panel((162, desc_y, 700, 62), alpha=190, radius=16,
-                            border=None)
-                lines = self._wrap_lines(str(description), self.font_tiny, 650)
-                y = desc_y + 8
-                for line in lines[:2]:
+            if desc_lines:
+                lines = desc_lines
+                desc_y = panel[1] + panel_h + 12
+                self._panel((162, desc_y, 700, desc_h), alpha=205,
+                            radius=16, border=None)
+                y = desc_y + 10
+                for line in lines:
                     self._text_center(line, y, self.font_tiny,
                                       (238, 242, 252), shadow=False)
                     y += 26
-        hint = ("Setas/W-S navegam • Enter confirma • Escape volta"
+        hint = ("Setas/W-S ou mouse navegam • Enter confirma • Escape "
+                "volta • F3 repete a fala • F4 cala"
                 if self.state != ST_SETTINGS else
-                "Setas navegam • Esquerda/Direita ajustam • Escape salva e volta")
-        self._text_center(hint, WINDOW_SIZE[1] - 68, self.font_small,
-                          (255, 255, 255))
+                "Setas navegam • Esquerda/Direita ajustam • Escape salva "
+                "e volta • F3 repete a fala • F4 cala")
+        self._draw_hint(hint)
         self._draw_notice()
 
     def _draw_accessibility_screen(self):
         self._draw_background()
-        self._draw_title("Bem-vindo!")
+        if not self._draw_logo((262, 4, 500, 154), subtitle=True):
+            self._draw_title("Bem-vindo!")
         panel = (112, 164, 800, 392)
         self._panel(panel, alpha=222)
         question = ("Você quer ativar as opções de acessibilidade, com "
@@ -3552,6 +4947,9 @@ class Game:
             selected = item is current
             card_x = 162 + index * 372
             card = (card_x, card_y, 348, 168)
+            self._click_rects.append(
+                (card, ("accessibility",
+                        getattr(item, "action", "") == "accessibility_on")))
             enabled = getattr(item, "action", "") == "accessibility_on"
             pygame.draw.rect(
                 self.screen,
@@ -3589,12 +4987,33 @@ class Game:
             self._text_center(detail, card_y + 138, self.font_tiny,
                               (60, 55, 40) if selected else (190, 200, 225),
                               x=cx, shadow=False)
-        self._text_center(
-            "Setas + Enter, ou aperte S para sim e N para não.",
-            panel[1] + panel[3] + 16, self.font_small, (255, 255, 255))
-        self._text_center(
-            "A escolha fica salva e pode mudar nas Configurações.",
-            panel[1] + panel[3] + 52, self.font_small, (255, 255, 255))
+        if not self._speech_available():
+            # Sem backend nenhum a primeira tela fica silenciosa: o
+            # aviso precisa estar escrito, bem visível, dentro do painel.
+            warning = ("Atenção: nenhum leitor de tela ou voz foi "
+                       "encontrado neste computador — o jogo está sem "
+                       "fala. Ative o NVDA (Windows) ou o Orca (Linux), "
+                       "ou instale uma voz do sistema, e abra o jogo "
+                       "de novo.")
+            warn_font = self._font(23, bold=False)
+            warn_lines = self._wrap_lines(warning, warn_font, 700)
+            warn_h = 18 + len(warn_lines) * warn_font.get_linesize()
+            warn_y = min(card_y + 180, panel[1] + panel[3] - warn_h - 10)
+            self._panel((142, warn_y, 740, warn_h), alpha=235,
+                        color=(110, 26, 26), radius=16,
+                        border=(255, 130, 100))
+            line_y = warn_y + 9
+            for line in warn_lines:
+                self._text_center(line, line_y, warn_font,
+                                  (255, 240, 235), shadow=False)
+                line_y += warn_font.get_linesize()
+        self._draw_hint(
+            "Setas + Enter, clique, ou aperte S para sim e N para não.",
+            y=panel[1] + panel[3] + 14)
+        self._draw_hint(
+            "A escolha fica salva (Configurações/F2). "
+            "F3 repete a fala, F4 cala.",
+            y=panel[1] + panel[3] + 58)
 
     def _draw_tutorial_screen(self):
         self._draw_background()
@@ -3602,62 +5021,123 @@ class Game:
         page = max(0, min(len(pages) - 1, self.tutorial_page))
         self._draw_title(f"Tutorial — página {page + 1} de {len(pages)}")
         self._draw_accessibility_badge()
-        panel = (92, 176, 840, 392)
+        panel = (72, 168, 880, 404)
         self._panel(panel, alpha=218)
-        y = 202
-        for line in self._wrap_lines(pages[page], self.font_small, 772)[:10]:
-            self._draw_text(line, y, self.font_small, (242, 246, 255), x=126)
-            y += 37
+        # Fonte que cabe: nenhuma página é truncada (a pág. 2 é longa).
+        text = self._tutorial_page_text(page)
+        font = self.font_small
+        lines = self._wrap_lines(text, font, 812)
+        for size in (32, 29, 26, 23, 21, 19):
+            font = self._font(size, bold=False)
+            lines = self._wrap_lines(text, font, 812)
+            if len(lines) * font.get_linesize() <= 356:
+                break
+        y = 192
+        for line in lines:
+            self._draw_text(line, y, font, (242, 246, 255), x=106)
+            y += font.get_linesize()
         for index in range(len(pages)):
             cx = WINDOW_SIZE[0] // 2 + (index - (len(pages) - 1) / 2) * 30
             pygame.draw.circle(self.screen,
                                (255, 210, 70) if index == page else
                                (120, 135, 175),
-                               (int(cx), 596), 9 if index == page else 6)
-        self._text_center("Direita avança • Esquerda volta • Escape sai",
-                          WINDOW_SIZE[1] - 68, self.font_small,
-                          (255, 255, 255))
+                               (int(cx), 600), 9 if index == page else 6)
+        self._click_rects.append(((0, 168, 300, 404), ("tutorial", -1)))
+        self._click_rects.append(((724, 168, 300, 404), ("tutorial", 1)))
+        self._draw_hint("Direita/clique avança • Esquerda volta • Escape sai")
 
     def _draw_lobby_screen(self):
-        self._draw_background()
+        track_index = self._lobby_track_index
+        self._draw_background(theme_index=track_index)
         self._draw_title("Sala online")
         self._draw_accessibility_badge()
         code = str(getattr(self.net, "room_code", None)
                    or self._lobby_announced_code or "....")
-        panel = (212, 176, 600, 392)
+        panel = (132, 158, 760, 452)
         self._panel(panel, alpha=218)
-        self._text_center("CÓDIGO DA SALA", 196, self.font_small,
+        self._text_center("CÓDIGO DA SALA", 172, self.font_small,
                           (255, 220, 120))
-        box_w, gap = 92, 18
+        box_w, gap = 80, 16
         start_x = WINDOW_SIZE[0] // 2 - (box_w * 4 + gap * 3) // 2
         for index, char in enumerate(code.upper()[:4].ljust(4, "•")):
             x = start_x + index * (box_w + gap)
             pygame.draw.rect(self.screen, (245, 248, 255),
-                             (x, 232, box_w, 104), border_radius=16)
+                             (x, 204, box_w, 88), border_radius=16)
             pygame.draw.rect(self.screen, (255, 196, 45),
-                             (x, 232, box_w, 104), width=4, border_radius=16)
-            self._text_center(char, 250, self.font_title, (24, 28, 48),
+                             (x, 204, box_w, 88), width=4, border_radius=16)
+            self._text_center(char, 218, self.font_title, (24, 28, 48),
                               x=x + box_w // 2, shadow=False)
+        track_text = self._lobby_track_laps_text().strip()
+        if track_text:
+            self._text_center(track_text, 302, self.font_medium,
+                              (255, 235, 170))
+        entries = list(self._lobby_state.values())
         names = self._room_players() or self._lobby_players
-        self._text_center(f"Jogadores na sala ({len(names)})", 356,
-                          self.font_medium, (255, 255, 255))
-        y = 404
-        for index, name in enumerate(names[:5]):
-            color = KART_COLORS[(index + 1) % len(KART_COLORS)]
-            pygame.draw.circle(self.screen, color, (330, y + 14), 11)
-            pygame.draw.circle(self.screen, (15, 15, 22), (330, y + 14), 11, 2)
-            host = "  (anfitrião)" if index == 0 else ""
-            self._draw_text(f"{name}{host}"[:34], y, self.font_small,
-                            (242, 246, 255), x=356)
-            y += 36
-        if not names:
-            self._text_center("Aguardando jogadores entrarem...", y,
-                              self.font_small, (190, 200, 225))
-        hint = "Enter: começar a corrida • Escape: sair" \
-            if getattr(self.net, "is_host", False) else \
-            "Enter: estou pronto • Tab: quem entrou • Escape: sair"
-        self._text_center(hint, WINDOW_SIZE[1] - 68, self.font_small,
-                          (255, 255, 255))
+        ready_count = sum(1 for e in entries
+                          if e.get("ready") or e.get("is_host"))
+        self._text_center(
+            f"Jogadores na sala ({len(names)}/8)"
+            + (f" — {ready_count} pronto{'s' if ready_count != 1 else ''}"
+               if entries else ""),
+            340, self.font_medium, (255, 255, 255))
+        my_id = str(getattr(self.net, "player_id", "")) if self.net else ""
+        # Todos os 8, em duas colunas de 4, com anfitrião/pronto/você.
+        for index in range(8):
+            column, row = divmod(index, 4)
+            x = 196 + column * 356
+            y = 384 + row * 48
+            if index < len(entries):
+                entry = entries[index]
+                color = KART_COLORS[(index + 1) % len(KART_COLORS)]
+                if _art_mod is not None:
+                    self._draw_kart(x + 4, y + 38, 34, color)
+                else:
+                    pygame.draw.circle(self.screen, color, (x, y + 14), 11)
+                    pygame.draw.circle(self.screen, (15, 15, 22),
+                                       (x, y + 14), 11, 2)
+                marks = []
+                if entry.get("is_host"):
+                    marks.append("anfitrião")
+                if entry["id"] == my_id:
+                    marks.append("você")
+                label = entry["display"]
+                if marks:
+                    label += f" ({', '.join(marks)})"
+                font = self.font_small
+                size = 32
+                while font.size(label)[0] > 214 and size > 19:
+                    size -= 2
+                    font = self._font(size, bold=False)
+                self._draw_text(label, y, font,
+                                (255, 235, 150) if entry["id"] == my_id
+                                else (242, 246, 255), x=x + 30)
+                ready = entry.get("ready") or entry.get("is_host")
+                badge = "PRONTO" if ready else "aguardando"
+                badge_color = (90, 230, 130) if ready else (170, 178, 198)
+                surface = self.font_tiny.render(badge, True, badge_color)
+                self.screen.blit(
+                    surface,
+                    (min(x + 252, 880 - surface.get_width()), y + 4))
+            elif index < len(names):
+                self._draw_text(names[index], y, self.font_small,
+                                (242, 246, 255), x=x + 24)
+            else:
+                pygame.draw.circle(self.screen, (70, 78, 100),
+                                   (x, y + 14), 11, 2)
+                self._draw_text("vaga livre", y, self.font_small,
+                                (130, 140, 165), x=x + 24)
+        if not self._lobby_confirmed:
+            self._text_center("Aguardando o servidor confirmar...",
+                              578, self.font_small, (255, 220, 150))
+        if self._is_host():
+            hint = "Enter/clique: começar a corrida • Tab: sala • Escape: sair"
+        elif self._my_ready:
+            hint = "Você está pronto! Enter desmarca • Tab: sala • Escape: sair"
+        else:
+            hint = "Enter/clique: estou pronto • Tab: sala • Escape: sair"
+        self._click_rects.append(
+            ((212, WINDOW_SIZE[1] - 80, 600, 52), ("lobby_confirm",)))
+        self._draw_hint(hint)
         self._draw_notice()
 
     def _draw_code_screen(self, title, value, hint):
@@ -3692,24 +5172,22 @@ class Game:
             cursor = "_" if int(time.monotonic() * 2) % 2 == 0 else " "
             self._text_center(f"{value}{cursor}"[:34], 308, self.font,
                               (24, 28, 48), shadow=False)
-        self._text_center(hint, WINDOW_SIZE[1] - 68, self.font_small,
-                          (255, 255, 255))
+        self._draw_hint(hint)
         self._draw_notice()
 
     def _draw_result_screen(self):
         self._draw_background()
         position = self._result_position
         if position == 1:
-            headline, color = "VITÓRIA!", (255, 220, 70)
+            headline = "VITÓRIA!"
         elif position is not None and position <= 3:
-            headline, color = f"{position}º LUGAR — PÓDIO!", (255, 220, 70)
+            headline = f"{position}º LUGAR — PÓDIO!"
         elif position is not None:
-            headline, color = f"Você terminou em {position}º", (255, 255, 255)
+            headline = f"Você terminou em {position}º"
         else:
-            headline, color = "Fim da corrida!", (255, 255, 255)
+            headline = "Fim da corrida!"
         self._draw_title(headline)
         if position is not None and position <= 3:
-            # Confetes caindo (determinísticos por índice + tempo).
             now = time.monotonic()
             for index in range(90):
                 rng = random.Random(index * 37 + 11)
@@ -3718,39 +5196,60 @@ class Game:
                 y = (rng.uniform(0, WINDOW_SIZE[1]) + now * rng.uniform(45, 110)) \
                     % WINDOW_SIZE[1]
                 confetti = KART_COLORS[index % len(KART_COLORS)]
-                pygame.draw.rect(self.screen, confetti,
-                                 (x, y, 9, 15))
-            # Troféu desenhado.
-            cx, cy = WINDOW_SIZE[0] // 2, 238
+                pygame.draw.rect(self.screen, confetti, (x, y, 9, 15))
+            # Troféu ao lado do painel, sem cobrir a classificação.
+            cx, cy = 128, 300
             pygame.draw.polygon(self.screen, (255, 205, 55), [
-                (cx - 52, cy - 58), (cx + 52, cy - 58), (cx + 38, cy + 8),
-                (cx - 38, cy + 8)])
+                (cx - 44, cy - 50), (cx + 44, cy - 50), (cx + 32, cy + 6),
+                (cx - 32, cy + 6)])
             for side in (-1, 1):
                 pygame.draw.arc(self.screen, (255, 205, 55),
-                                (cx + side * 52 - 26, cy - 52, 52, 52),
+                                (cx + side * 44 - 22, cy - 44, 44, 44),
                                 math.radians(-80 if side > 0 else 100),
-                                math.radians(80 if side > 0 else 260), 9)
+                                math.radians(80 if side > 0 else 260), 8)
             pygame.draw.rect(self.screen, (230, 175, 40),
-                             (cx - 12, cy + 8, 24, 34))
+                             (cx - 10, cy + 6, 20, 30))
             pygame.draw.rect(self.screen, (160, 110, 35),
-                             (cx - 44, cy + 42, 88, 18), border_radius=5)
+                             (cx - 38, cy + 36, 76, 16), border_radius=5)
             self._text_center("1" if position == 1 else str(position),
-                              cy - 52, self.font_big, (140, 95, 15),
+                              cy - 44, self.font_big, (140, 95, 15),
                               x=cx, shadow=False)
-        panel = (262, 306, 500, 214)
-        self._panel(panel, alpha=218)
-        self._text_center("RESULTADO", 318, self.font_small, (255, 220, 120))
-        y = 350
-        for line in self._result_lines[:6]:
-            is_player = "(você)" in line or line.startswith("Você")
-            self._text_center(line, y, self.font_small,
+        # Classificação inteira: 8 karts + seu tempo, nada cortado.
+        lines = self._result_lines
+        panel_h = 70 + 32 * max(1, len(lines))
+        panel = (212, 158, 600, panel_h)
+        self._panel(panel, alpha=222)
+        self._checkered_strip((228, 166, 568, 14), rows=2)
+        self._text_center("RESULTADO", 186, self.font_small,
+                          (255, 220, 120))
+        y = 214
+        for line in lines:
+            is_player = "(você)" in line or line.startswith("Você") \
+                or line.startswith("Seu tempo")
+            font = self.font_small
+            size = 32
+            while font.size(line)[0] > 540 and size > 19:
+                size -= 2
+                font = self._font(size, bold=False)
+            self._text_center(line, y, font,
                               (255, 235, 150) if is_player else
                               (242, 246, 255))
-            y += 34
+            y += 32
         if self.menu is not None:
-            menu_panel = (262, 532, 500, 140)
-            self._panel(menu_panel, alpha=218)
-            self._draw_menu_items(self.menu, menu_panel, row_height=42)
+            menu_y = 158 + panel_h + 14
+            items = self._menu_items(self.menu)
+            row_height = 40 if len(items) > 3 else 44
+            menu_panel = (212, menu_y, 600,
+                          24 + row_height * max(1, len(items)))
+            self._panel(menu_panel, alpha=222)
+            self._draw_menu_items(self.menu, menu_panel,
+                                  row_height=row_height)
+        # Kart do jogador em destaque (turbo na vitória, escudo no
+        # pódio); a posição final já foi falada por voz.
+        self._draw_kart(918, 566, 150, KART_COLORS[0], is_player=True,
+                        boost=(position == 1),
+                        shield=(position is not None
+                                and 1 < position <= 3))
 
     def _draw_menu_overlay(self):
         overlay = pygame.Surface(WINDOW_SIZE, pygame.SRCALPHA)
@@ -3759,18 +5258,23 @@ class Game:
         self._text_center("PAUSA", 92, self.font_title, (255, 220, 70))
         panel = (262, 196, 500, 300)
         self._panel(panel, alpha=228)
+        self._checkered_strip((262, 196, 500, 14), rows=2)
         if self.menu is not None:
             self._draw_menu_items(self.menu, panel)
             current = getattr(self.menu, "current", None)
             if current is not None and getattr(current, "description", ""):
-                self._text_center(str(current.description)[:64], 516,
-                                  self.font_small, (238, 242, 252))
-        self._text_center("Setas navegam • Enter confirma • Escape continua",
-                          WINDOW_SIZE[1] - 68, self.font_small,
-                          (255, 255, 255))
+                lines = self._wrap_lines(str(current.description),
+                                         self.font_small, 760)
+                y = 516
+                for line in lines:
+                    self._text_center(line, y, self.font_small,
+                                      (238, 242, 252))
+                    y += 36
+        self._draw_hint("Setas/mouse navegam • Enter confirma • Escape continua")
 
     # -- desenho: despacho por tela ----------------------------------------------------
     def _draw(self):
+        self._click_rects = []
         if self.state == ST_ACCESSIBILITY:
             self._draw_accessibility_screen()
         elif self.state in (ST_RACE, ST_ONLINE_RACE):
@@ -3796,7 +5300,8 @@ class Game:
                 "Backspace apaga • Enter confirma • Escape cancela")
         else:
             self._draw_menu_screen()
-        self._checkered_banner(y=WINDOW_SIZE[1] - 26)
+        if self.state not in (ST_RACE, ST_ONLINE_RACE, ST_PAUSE):
+            self._checkered_banner(y=WINDOW_SIZE[1] - 26)
 
 
 def run(smoke=False):

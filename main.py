@@ -11,6 +11,7 @@ Uso:
     python main.py            abre o jogo
     python main.py --help     mostra esta ajuda
     python main.py --smoke    roda poucos frames e sai (teste rápido)
+    python main.py --fullscreen  abre em tela cheia (F11 alterna no jogo)
 """
 
 import argparse
@@ -50,10 +51,16 @@ def main(argv=None):
                     "primeira abertura ele pergunta se você quer a "
                     "acessibilidade (leitor de tela, voz e áudio "
                     "posicional). Setas/WASD dirigem, Espaço usa item, "
-                    "Tab fala a posição, P pausa, Escape volta.")
+                    "Tab fala a posição, I fala o item, F3 repete a "
+                    "última fala, F4 cala a fala, F2 liga/desliga a "
+                    "acessibilidade, P pausa, Escape volta.")
     parser.add_argument(
         "--smoke", action="store_true",
         help="roda poucos frames (teste rápido, sem jogar) e sai")
+    parser.add_argument(
+        "--fullscreen", action="store_true",
+        help="abre em tela cheia (F11 alterna dentro do jogo; "
+             "F2 liga/desliga a acessibilidade)")
     args = parser.parse_args(argv)
 
     try:
@@ -64,6 +71,8 @@ def main(argv=None):
 
     if args.smoke:
         os.environ.setdefault("ETERNAL_CART_SMOKE", "1")
+    if args.fullscreen:
+        os.environ["ETERNAL_CART_FULLSCREEN"] = "1"
 
     try:
         from kart_acessivel.game import run

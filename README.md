@@ -48,7 +48,7 @@ Passo a passo:
 
 1. Instale o Python 3.10 ou mais novo a partir do site python.org. Durante a instalação, marque a opção "Add python.exe to PATH", para o Windows encontrar o Python pelo nome.
 2. Baixe ou copie a pasta completa do Eternal Cart para um lugar fácil, por exemplo a sua pasta de documentos.
-3. Abra a pasta do jogo e execute o arquivo install.bat, com dois cliques ou pelo terminal. Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, atualiza o pip, instala o pygame, tenta instalar a accessible-output2 para falar pelo NVDA e tenta instalar a voz de reserva pyttsx3. Se alguma dessas duas etapas opcionais falhar, ele avisa e continua, sem abortar a instalação. Nada fora da pasta do jogo é apagado ou alterado.
+3. Abra a pasta do jogo e execute o arquivo install.bat, com dois cliques ou pelo terminal. Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, tenta atualizar o pip (se essa atualização falhar, ele avisa e continua, sem abortar), instala o pygame, tenta instalar a accessible-output2 para falar pelo NVDA e tenta instalar a voz de reserva pyttsx3. Se alguma dessas duas etapas opcionais falhar, ele avisa e continua, sem abortar a instalação. Nada fora da pasta do jogo é apagado ou alterado.
 4. Se você usa o NVDA, deixe o NVDA aberto antes de iniciar o jogo, para o jogo conseguir falar por ele já na primeira tela. O install.bat não instala o NVDA; ele só instala a ponte accessible-output2 dentro da pasta do jogo.
 5. Quando aparecer a mensagem "Instalacao concluida com sucesso", feche a janela pressionando qualquer tecla.
 6. Para jogar, execute o arquivo run.bat. Se faltar alguma dependência, ele explica o problema em português e aponta para o install.bat.
@@ -73,14 +73,14 @@ Passo a passo:
 
    `./install.sh`
 
-   Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, atualiza o pip, instala o pygame e tenta instalar a accessible-output2 opcional. Se essa etapa opcional falhar, ele avisa e continua, sem abortar a instalação, e no final sugere speech-dispatcher e espeak-ng. Se o .venv já existir, ele é reaproveitado, sem apagar nada.
+   Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, tenta atualizar o pip (se essa atualização falhar, ele avisa e continua, sem abortar, igual ao install.bat), instala o pygame e tenta instalar a accessible-output2 opcional. Se essa etapa opcional falhar, ele avisa e continua, sem abortar a instalação, e no final sugere speech-dispatcher e espeak-ng. Se o .venv já existir, ele é reaproveitado, sem apagar nada.
 4. Quando aparecer "Instalacao concluida com sucesso", inicie o jogo com:
 
    `./run.sh`
 
    Se faltar o pygame, o run.sh explica o problema em português e aponta para o install.sh.
 
-Se os scripts não executarem por falta de permissão, rode uma única vez: `chmod +x install.sh run.sh`.
+Se os scripts não executarem por falta de permissão, rode uma única vez: `chmod +x install.sh run.sh run_server.sh`.
 
 ## 4. Como jogar offline
 
@@ -90,14 +90,14 @@ Se os scripts não executarem por falta de permissão, rode uma única vez: `chm
 4. Escolha o modo offline, também chamado de corrida contra o computador.
 5. Escolha a pista e a dificuldade dos oponentes, confirmando cada escolha com Enter. O número de voltas vem das configurações.
 6. A corrida começa com uma contagem regressiva falada, com bips graves e um bip agudo final de largada. Acelere com a seta para cima ou a tecla W, freie e dê ré com a seta para baixo ou S, e vire com as setas esquerda e direita ou as teclas A e D. Quem enxerga acompanha a pista pseudo-3D, os karts à frente e o HUD com posição, volta, velocidade e item.
-7. Preste atenção nos avisos de curva e no som do motor: eles indicam quando virar e o quanto você está rápido. A seção 7 explica cada som.
+7. Preste atenção nos avisos de curva e no som do motor: o tom do motor indica a velocidade e o lado do motor nos fones, esquerda, centro ou direita, indica a sua posição lateral na pista. A seção 7 explica cada som.
 8. Ao passar por uma caixa de item, você recebe um item: turbo, escudo ou óleo. Pressione Espaço para usar. O turbo acelera por alguns segundos, o escudo protege do óleo por alguns segundos e o óleo fica na pista atrás de você para fazer quem passar por ele rodar. A tecla I fala qual item você está guardando.
-9. A qualquer momento, pressione Tab para ouvir sua posição, a volta atual e outras informações da corrida.
+9. A qualquer momento, pressione Tab para ouvir sua posição, a volta atual e a sua velocidade em quilômetros por hora.
 10. Ao cruzar a linha de chegada na última volta, o jogo anuncia sua posição final e volta ao menu de resultados, onde você pode correr de novo ou voltar ao menu principal com Esc.
 
 ## 5. Como jogar online
 
-O modo online tem duas partes: um servidor, que coordena a sala e sincroniza a corrida, e o jogo de cada jogador, que se conecta nesse servidor. Uma pessoa hospeda o servidor e cria a sala; as outras entram com o endereço do servidor e o código da sala.
+O modo online tem duas partes: um servidor, que coordena a sala e sincroniza a corrida, e o jogo de cada jogador, que se conecta nesse servidor. Uma pessoa hospeda o servidor e cria a sala; as outras entram digitando só o código da sala. O endereço e a porta do servidor não são digitados na hora de entrar: eles ficam pré-configurados nas Configurações de cada jogador, então quem for entrar precisa conferir, e se for o caso ajustar, o endereço e a porta nas Configurações antes, com os dados que o hospedeiro passar. E atenção: a opção Criar sala do jogo não liga servidor nenhum; ela só cria a sala num servidor que já esteja rodando no endereço configurado.
 
 ### 5.1 Hospedar o servidor
 
@@ -111,7 +111,7 @@ O modo online tem duas partes: um servidor, que coordena a sala e sincroniza a c
 
 ### 5.2 Descobrir o endereço do servidor
 
-Quem for entrar na sala precisa do endereço IP do computador do servidor e da porta, que por padrão é 8765.
+Quem for entrar na sala precisa saber o endereço IP do computador do servidor e a porta, que por padrão é 8765, para deixar esses dados configurados nas Configurações do jogo antes de entrar. Na tela de entrar em sala, o jogo só pede o código de 4 letras.
 
 - Se todos estão na mesma rede, por exemplo no mesmo Wi-Fi de casa, use o IP local do servidor:
   - No Windows: abra o Prompt de Comando, rode `ipconfig` e procure a linha "Endereço IPv4" do adaptador em uso. É um número parecido com 192.168.0.10.
@@ -128,13 +128,14 @@ Este passo só é necessário para jogar pela internet, com pessoas fora da sua 
 
 ### 5.4 Criar e entrar em uma sala
 
-1. O hospedeiro inicia o servidor, como na seção 5.1, e depois abre o jogo normalmente.
-2. No menu principal, escolha o modo online e depois a opção de criar sala. Informe o endereço do servidor, por exemplo 192.168.0.10, e a porta 8765, se o jogo pedir.
-3. O jogo mostra e fala um código de sala com 4 letras. Passe esse código para os amigos, junto com o endereço IP e a porta do servidor.
-4. Cada amigo abre o jogo, escolhe o modo online e a opção de entrar em sala, e digita o endereço do servidor, a porta e o código de 4 letras.
-5. Todos caem no lobby, a sala de espera, que aceita até 8 jogadores. O jogo anuncia quem entrou, e cada jogador pode se marcar como pronto. Quando estiver tudo certo, quem criou a sala, o anfitrião, inicia a corrida. Depois que a corrida começa, ninguém mais consegue entrar naquela sala.
+1. O hospedeiro inicia o servidor, como na seção 5.1, e depois abre o jogo normalmente. Sem esse servidor rodando, Criar sala não funciona: essa opção não sobe servidor nenhum, ela só conecta no endereço já configurado nas Configurações e cria a sala lá. Se ninguém ligou o servidor, a conexão falha.
+2. Antes de criar ou entrar, cada jogador confere nas Configurações o endereço e a porta do servidor. O padrão é 127.0.0.1, porta 8765, que é o próprio computador: isso só serve se o servidor estiver rodando no seu próprio computador. Para jogar no servidor de outra pessoa, troque o endereço nas Configurações pelo IP que ela passar, por exemplo 192.168.0.10, mantendo a porta combinada. Essa configuração fica salva.
+3. O hospedeiro, com o servidor já rodando e o endereço configurado apontando para ele, escolhe no menu principal o modo online e depois Criar sala. O jogo não pede endereço nem porta nessa hora.
+4. O jogo mostra e fala um código de sala com 4 letras. Passe esse código para os amigos, junto com o endereço IP e a porta do servidor, para eles configurarem nas Configurações deles antes de entrar.
+5. Cada amigo abre o jogo, confere endereço e porta nas Configurações, escolhe o modo online e a opção Entrar em sala, e digita só o código de 4 letras. Endereço e porta não são digitados nessa tela.
+6. Todos caem no lobby, a sala de espera, que aceita até 8 jogadores. O jogo anuncia quem entrou; Tab fala quem já está na sala, cada convidado aperta Enter para se marcar como pronto e, quando estiver tudo certo, quem criou a sala, o anfitrião, aperta Enter para iniciar a corrida. Depois que a corrida começa, ninguém mais consegue entrar naquela sala.
 6. A corrida online funciona igual à offline: mesmos controles, itens e avisos de voz, mas os oponentes são os outros jogadores, com as posições sincronizadas pelo servidor.
-7. Se alguém cair da conexão no meio, o jogo avisa por voz. Para sair da sala, pressione Esc e confirme.
+7. Se alguém cair da conexão no meio, o jogo avisa por voz. Para sair do lobby, pressione Esc; na corrida online, o primeiro Esc avisa e o segundo sai da corrida.
 
 O protocolo de comunicação entre cliente e servidor está documentado no arquivo PROTOCOLO.md, para quem quiser entender ou criar clientes alternativos.
 
@@ -142,7 +143,7 @@ O protocolo de comunicação entre cliente e servidor está documentado no arqui
 
 Na primeira abertura e nos menus:
 
-- Seta para cima e seta para baixo, ou W e S: navegar pelas opções, incluindo o sim e o não da primeira tela. Cada opção é mostrada em texto grande e, com a acessibilidade ativada, falada.
+- Seta para cima e seta para baixo, ou W e S: navegar pelas opções dos menus. Cada opção é mostrada em texto grande e, com a acessibilidade ativada, falada. Exceção: na primeira tela de acessibilidade, S não navega, ele responde sim direto; ali, navegue com as setas para cima e para baixo e confirme com Enter, ou responda S para sim e N para não.
 - Enter: confirmar a opção ou o valor digitado. Na primeira tela, S responde sim e N responde não. Nas configurações, Enter também liga e desliga a acessibilidade no primeiro item.
 - Seta para esquerda e seta para direita, ou A e D: ajustar o valor da opção selecionada nas configurações.
 - Esc: voltar à tela anterior ou sair da sala. No menu principal, Esc fecha o jogo.
@@ -155,7 +156,7 @@ Durante a corrida:
 - Seta para esquerda ou tecla A: virar para a esquerda.
 - Seta para direita ou tecla D: virar para a direita.
 - Espaço: usar o item guardado, turbo, escudo ou óleo.
-- Tab: falar o status da corrida, posição, volta atual e tempo.
+- Tab: falar o status da corrida, posição, volta atual e velocidade em quilômetros por hora. No lobby online, Tab fala o código da sala e quem já entrou.
 - Tecla I: falar qual item você está guardando, ou avisar que não há item.
 - Tecla P: pausar a corrida offline e abrir o menu de pausa, onde dá para continuar, reiniciar, voltar ao menu ou sair. Corrida online não pausa.
 - Tecla R: reiniciar a corrida offline do começo.
@@ -166,15 +167,15 @@ Durante a corrida:
 
 Todos os sons foram pensados para informar, não só enfeitar. Com a acessibilidade ativada, eles usam áudio posicional, também chamado de áudio 3D: cada som é posicionado em estéreo conforme o lado de onde vem, esquerda, centro ou direita, e a intensidade ajuda a perceber a distância e a força do aviso. Na prática, isso é panorâmica estéreo com volume, feita para fones de ouvido; não é um efeito binaural completo com frente e trás, então a informação confiável é o lado e a intensidade, não uma posição exata atrás de você. Com a acessibilidade desativada, os sons do jogo continuam, mas sem a voz e sem o posicionamento pensado para dirigir só pelo ouvido.
 
-- Som do motor: contínuo durante a corrida e posicionado conforme a sua posição lateral na pista. Quanto mais agudo e rápido, maior a sua velocidade. Se o tom cai de repente, você bateu, saiu da pista ou freou. De ré, o motor fica grave, perto da marcha lenta, porque a ré é bem mais lenta que a velocidade para a frente; segure a seta para baixo só o necessário e acelere para voltar a andar para a frente.
-- Aviso de curva: um apito curto e posicional, mais forte no ouvido do lado para o qual a curva vira, e mais forte ainda quando a curva é fechada. Apito à esquerda significa curva para a esquerda se aproximando; prepare-se para virar para o lado do apito e, se estiver muito rápido, freie antes. Curvas fortes também são anunciadas por voz.
+- Som do motor: contínuo durante a corrida e, com a acessibilidade ativada, posicionado nos fones conforme a sua posição lateral na pista: motor mais no ouvido esquerdo é kart do lado esquerdo da pista, no direito é kart do lado direito e bem no centro é kart no meio da pista. Para voltar ao centro, vire para o lado contrário ao do motor até ele centralizar. Quanto mais agudo e rápido, maior a sua velocidade. Se o tom cai de repente, você bateu, saiu da pista ou freou. De ré, o motor fica grave, perto da marcha lenta, porque a ré é bem mais lenta que a velocidade para a frente; segure a seta para baixo só o necessário e acelere para voltar a andar para a frente.
+- Aviso de curva: quando uma curva forte se aproxima, apitos posicionais soam no ouvido do lado para o qual a curva vira; apito à esquerda significa curva para a esquerda se aproximando, prepare-se para virar para o lado do apito e, se estiver muito rápido, freie antes. Nas curvas mais fortes, a voz também avisa, dizendo curva forte para a esquerda ou para a direita. Nem toda curva gera aviso: curvas leves podem passar sem apito e sem voz, então continue se guiando pelo lado do motor nos fones.
 - Contagem regressiva: três apitos graves e um apito agudo final, acompanhados da voz. Acelere só no apito agudo, para não largar queimado.
 - Caixa de item coletada: um som brilhante de sininho, seguido da voz anunciando o item recebido.
 - Turbo ativado: um sopro crescente de aceleração enquanto o impulso dura.
 - Item usado: um som curto de ativação ao usar escudo ou óleo com o Espaço, acompanhado da voz confirmando o item. Se você passar pelo óleo de outro jogador, o kart roda e perde o controle por instantes; a voz avisa o que aconteceu, e avisa também se o seu escudo te protegeu do óleo.
-- Colisão: uma batida seca. Batidas repetidas em sequência indicam que você está raspando na parede; vire para o lado oposto e acelere de novo.
-- Saída de pista: o motor fica abafado e surge um ruído de terra ou grama, avisando que você está fora do asfalto e perdendo velocidade.
-- Volta completada: uma fanfarra curta, com a voz anunciando a volta e a sua posição.
+- Colisão: uma batida seca ao bater em outro kart, com a voz avisando a colisão; o kart perde um pouco de velocidade e é empurrado para o lado. Não há parede para bater nem som de raspagem: sair do asfalto é o som de fora da pista, abaixo.
+- Saída de pista: ao sair do asfalto para a grama ou a terra, toca um som curto de terra e a voz avisa que você está fora da pista. Não é um ruído contínuo: o sinal contínuo é a velocidade caindo, com o motor mais grave, e o lado do motor nos fones mostrando para que lado você saiu. Vire para o lado contrário ao do motor até ele voltar ao centro.
+- Volta completada: uma fanfarra curta, com a voz anunciando a nova volta. A posição não é anunciada nesse momento; mudanças de posição são anunciadas quando acontecem e o Tab fala posição, volta e velocidade quando você quiser.
 - Última volta: a fanfarra é acompanhada de um aviso de voz especial, para você saber que é a volta decisiva.
 - Chegada: fanfarra completa e anúncio da posição final.
 - Ganho e perda de posição: um som curto subindo quando você ultrapassa alguém e descendo quando é ultrapassado, para acompanhar a disputa sem precisar perguntar a posição toda hora.
@@ -183,7 +184,7 @@ Todos os sons foram pensados para informar, não só enfeitar. Com a acessibilid
 - Pausa: um som curto ao pausar ou retomar com a tecla P.
 - Erro: um som grave e curto quando uma ação não é possível, por exemplo tentar usar um item sem ter nenhum, ou digitar um código de sala inválido.
 - Sons de menu: um bip curto que sobe de tom ao navegar, dois bips ascendentes ao confirmar com Enter e dois bips descendentes ao voltar com Esc. Eles acompanham a fala da opção, nunca substituem a voz.
-- Ré: não há um som exclusivo de ré; o sinal é o motor grave em marcha lenta com o kart andando para trás, o HUD mostrando a velocidade de ré para quem enxerga e a tecla Tab falando posição, volta e velocidade. Se ficar preso contra uma parede, segure a seta para baixo para dar ré, vire o volante lembrando que de ré o lado inverte, solte e acelere para a frente.
+- Ré: não há um som exclusivo de ré; o sinal é o motor grave em marcha lenta com o kart andando para trás, o HUD mostrando a velocidade de ré para quem enxerga e a tecla Tab falando posição, volta e velocidade. Se ficar preso ou virado para o lado errado, segure a seta para baixo para dar ré, vire o volante lembrando que de ré o lado inverte, solte e acelere para a frente.
 
 ## 8. Configurações
 
@@ -191,12 +192,12 @@ No menu principal, a opção de configurações permite ajustar, sempre com nave
 
 - Acessibilidade: ativada ou desativada, no primeiro item. É a mesma escolha da primeira abertura: ligando, o jogo fala pelo leitor de tela e pela voz e usa o áudio posicional; desligando, joga-se só pelos gráficos, pelo HUD e pelos sons comuns. Pressione Enter, ou as setas para esquerda e direita, para ligar ou desligar; a mudança vale na hora e fica salva.
 - Volume dos efeitos sonoros do jogo.
-- Volume da voz sintetizada. Colocar no zero silencia a voz, útil para quem joga só com os sons.
-- Velocidade da voz, para quem prefere os anúncios mais rápidos ou mais calmos.
+- Volume da voz sintetizada de reserva. Colocar no zero silencia essas vozes de reserva, mas não silencia o NVDA: falando pelo NVDA, quem manda é o volume configurado no próprio NVDA, como explica a seção 9.2. Para ficar sem fala de acessibilidade, desligue a acessibilidade no primeiro item.
+- Velocidade da voz de reserva, para quem prefere os anúncios mais rápidos ou mais calmos. Falando pelo NVDA, quem manda é a velocidade do próprio NVDA.
 - Dificuldade padrão dos oponentes do computador no modo offline: fácil, normal ou difícil.
 - Número de voltas das corridas. A pista e a dificuldade também podem ser escolhidas a cada corrida offline, na tela de preparação.
 - Seu nome de jogador, usado no modo online.
-- Endereço e porta padrão do servidor online, para não precisar digitar de novo a cada partida. O padrão é o próprio computador, endereço 127.0.0.1, porta 8765.
+- Endereço e porta do servidor online, usados ao criar e ao entrar em sala; o jogo não pede esses dados na hora de entrar, só o código da sala, então deixe-os configurados aqui antes de jogar online. O padrão é o próprio computador, endereço 127.0.0.1, porta 8765, que só funciona com um servidor rodando no seu próprio computador; para o servidor de outra pessoa, coloque aqui o endereço que ela passar.
 
 Para fazer a pergunta da primeira abertura aparecer de novo, apague o arquivo de configurações citado acima, sabendo que isso também apaga as outras configurações salvas, ou edite esse arquivo e troque o valor de accessibility_enabled para null. Sem apagar nada, o caminho normal para mudar de ideia é o primeiro item das configurações.
 
@@ -206,11 +207,13 @@ O Eternal Cart foi desenhado para ser jogado com ou sem enxergar a tela. Quem en
 
 ### 9.1 Primeira abertura: ativar a acessibilidade, sim ou não
 
-Na primeira vez que o jogo abre, antes do menu principal, a primeira tela pergunta: "Você quer ativar as opções de acessibilidade, com leitor de tela, voz e áudio posicional?" As opções são "Sim, ativar acessibilidade" e "Não, desativar acessibilidade", navegáveis com as setas para cima e para baixo e confirmadas com Enter, ou respondidas direto com S para sim e N para não.
+Na primeira vez que o jogo abre, antes do menu principal, a primeira tela pergunta: "Você quer ativar as opções de acessibilidade, com leitor de tela, voz e áudio posicional?" As opções são "Sim, ativar acessibilidade" e "Não, desativar acessibilidade", navegáveis com as setas para cima e para baixo e confirmadas com Enter, ou respondidas direto com S para sim e N para não. Nessa tela o S não navega para baixo como nos outros menus: ele já responde sim.
 
 Nessa primeira vez, a pergunta é falada mesmo que a acessibilidade ainda não tenha sido escolhida: o leitor de tela e a voz ficam ativos só para essa pergunta, para ninguém ficar preso numa tela silenciosa sem saber o que responder. Por isso, se você usa NVDA ou Orca, deixe o leitor aberto antes de abrir o jogo pela primeira vez.
 
 A escolha fica salva nas configurações, no campo accessibility_enabled do arquivo config.json, na pasta .kart_acessivel dentro da sua pasta de usuário. Com a escolha salva, a pergunta não aparece de novo nas próximas aberturas. Para mudar de ideia, entre em Configurações no menu principal: o primeiro item é "Acessibilidade: ativada" ou "Acessibilidade: desativada", e Enter, ou as setas para esquerda e direita, liga ou desliga na hora, salvando a nova escolha. Ao desligar, o jogo ainda fala uma última confirmação e depois para a fala de acessibilidade e o áudio posicional pensado para dirigir pelo ouvido; os gráficos, o HUD e os sons comuns do jogo continuam. Ligar de novo volta a falar pelos caminhos descritos abaixo.
+
+Se você desligar a acessibilidade por engano e ficar sem voz, há um caminho contável, sem precisar enxergar a tela: feche e abra o jogo de novo, para ele voltar ao menu principal no primeiro item, e aperte a seta para baixo três vezes, Enter e Enter de novo. Contando: o menu principal é Jogar offline, Jogar online, Tutorial, Configurações e Sair, então três vezes para baixo chega em Configurações; o primeiro Enter abre as Configurações, cujo primeiro item é a acessibilidade; o segundo Enter religa a acessibilidade e a voz volta na hora, confirmando. Se você acabou de desligar e ainda está dentro das Configurações, basta apertar Enter de novo no mesmo item.
 
 ### 9.2 NVDA no Windows: como a integração funciona
 
@@ -267,7 +270,7 @@ Se algo disso não funcionar na sua máquina, a seção 12 traz as verificaçõe
 
 ### 9.7 Tutorial e informação sob demanda
 
-- Tutorial: no menu principal há uma opção de tutorial falado e mostrado em texto grande, página a página, que apresenta a primeira abertura, os controles, a ré, os sons e o áudio posicional com calma, antes da primeira corrida. Navegue com as setas e saia com Esc. Recomendamos passar por ele na primeira vez, para reconhecer o aviso de curva e os sons dos itens sem a pressão da disputa.
+- Tutorial: no menu principal há uma opção de tutorial falado e mostrado em texto grande, página a página, que apresenta a primeira abertura, os controles, a ré, os sons e o áudio posicional com calma, antes da primeira corrida. Seta para a direita ou para baixo avança de página, seta para a esquerda ou para cima volta e Esc sai. Recomendamos passar por ele na primeira vez, para reconhecer o aviso de curva e os sons dos itens sem a pressão da disputa.
 - Informação sob demanda: Tab fala o status da corrida e I fala o item guardado, a qualquer momento, sem pausar o jogo. Quem enxerga vê as mesmas informações no HUD.
 - Texto puro: mensagens de instalação e de erro são texto simples em português, pensadas para leitor de tela. Este README segue o mesmo princípio, sem tabelas nem imagens.
 
@@ -309,7 +312,7 @@ A opção -v lista cada teste pelo nome, com o resultado, em texto puro, fácil 
 - No Windows, sem NVDA: confirme que o pyttsx3 foi instalado, na última etapa do install.bat, e que há alguma voz instalada no Windows, nas configurações de hora e idioma, seção de fala.
 - No Linux, com Orca: confirme que o Orca está ativado nas configurações de acessibilidade e que o speech-dispatcher está instalado. Teste no terminal com `spd-say "ola"`: se esse comando falar pela voz do sistema, o jogo tem o caminho do Orca disponível. Lembre que o Orca não lê a tela gráfica do jogo sozinho; o jogo fala pelo speech-dispatcher, o mesmo serviço que o Orca usa, como explica a seção 9.3.
 - No Linux, sem Orca: instale speech-dispatcher e espeak-ng com `sudo apt install speech-dispatcher espeak-ng` e teste com `spd-say "ola"` e com `espeak-ng "ola"`.
-- Nos dois sistemas: veja nas configurações do jogo se o volume da voz não está no zero, e confira o volume geral do computador e a saída de áudio selecionada.
+- Nos dois sistemas: veja nas configurações do jogo se o volume da voz de reserva não está no zero (isso não afeta o NVDA, cujo volume é o do próprio NVDA), e confira o volume geral do computador e a saída de áudio selecionada.
 
 ### A voz fala em dobro, ou fala com outra voz que não a do meu leitor
 
@@ -338,7 +341,7 @@ Você provavelmente iniciou o jogo sem instalar, ou com outro Python. Rode insta
 ### Conexão recusada ao entrar na sala online
 
 - Confirme que o servidor está rodando: a janela do run_server.py precisa estar aberta no computador do hospedeiro, mostrando que escuta na porta 8765.
-- Confira o endereço IP e a porta digitados. Um dígito trocado é a causa mais comum.
+- Confira o endereço IP e a porta configurados nas Configurações de cada jogador; na tela de entrar em sala só se digita o código, então um endereço errado nas Configurações é a causa mais comum. Lembre que o padrão 127.0.0.1 aponta para o próprio computador de cada um, não para o computador do hospedeiro.
 - Se todos estão na mesma rede, use o IP local do servidor, que começa geralmente com 192.168, e não o IP público.
 - Se é pela internet, confirme que a regra de redirecionamento da porta TCP 8765 existe no roteador do hospedeiro e aponta para o IP local certo, e que o firewall do computador dele permite o Python. Lembre do aviso de segurança da seção 5.3: feche a porta quando não estiver jogando.
 - Confira o código da sala: são 4 letras, exatamente como o jogo do hospedeiro anunciou.

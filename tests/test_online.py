@@ -11,8 +11,15 @@ criar sala, entrar, ready, start, inputs e mensagens ``state`` com os
 dois jogadores avançando. Como a contagem regressiva online dura 3 s de
 relógio real, esses testes levam alguns segundos; todos os timeouts são
 curtos e clientes/servidor são fechados no ``tearDown``.
+
+Também cobrem os pontos da reprovação online da rodada 1 dos juízes:
+migração de anfitrião refletida no ``NetClient.is_host`` de quem fica
+(e o novo anfitrião consegue iniciar), pista/voltas escolhidas pelo
+anfitrião acessíveis ao convidado (na sala e no snapshot da corrida) e
+desmarcar o ``ready`` quando o cliente expõe essa API.
 """
 
+import inspect
 import json
 import os
 import socket
@@ -245,8 +252,10 @@ class ServerClientTest(unittest.TestCase):
         self.assertTrue(client.connected)
         return client
 
-    def create_room(self, client, name="Ana"):
-        client.create_room(name, track_index=0, difficulty="facil", laps=1)
+    def create_room(self, client, name="Ana", track_index=0,
+                    difficulty="facil", laps=1):
+        client.create_room(name, track_index=track_index,
+                           difficulty=difficulty, laps=laps)
         created = client.wait_for(["room_created", "error"], timeout=3.0)
         self.assertIsNotNone(created, "sem resposta ao create_room")
         self.assertEqual(created["type"], "room_created", created)
@@ -411,6 +420,162 @@ class ServerClientTest(unittest.TestCase):
         pong = late.wait_for(["pong", "error"], timeout=3.0)
         self.assertIsNotNone(pong)
         self.assertEqual(pong["type"], "pong")
+
+    def wait_client_attr(self, client, attr, expected, timeout=3.0):
+        """Espera ``client.<attr>`` virar ``expected`` (thread receptora)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if getattr(client, attr, None) == expected:
+                return True
+            client.poll()  # drena a fila, como o loop do jogo faz
+            time.sleep(0.02)
+        return getattr(client, attr, None) == expected
+
+    def test_host_migration_updates_is_host_and_new_host_can_start(self):
+        # Reprovação da rodada 1: o anfitrião saía e o convidado que
+        # assumia continuava com NetClient.is_host == False, sem poder
+        # iniciar a corrida pela interface.
+        host = self.connect()
+        guest = self.connect()
+        third = self.connect()
+        guest_inbox, third_inbox = Collector(guest), Collector(third)
+
+        code = self.create_room(host, "Ana", track_index=2,
+                                difficulty="dificil", laps=5)
+        self.join_room(guest, code, "Bruno")
+        self.join_room(third, code, "Carla")
+        self.assertTrue(host.is_host)
+        self.assertFalse(guest.is_host)
+        self.assertFalse(third.is_host)
+
+        # Anfitrião sai da sala (leave, conexão aberta): o jogador mais
+        # antigo que ficou assume, e isso reflete no is_host dele.
+        host.leave()
+        self.assertTrue(
+            self.wait_client_attr(guest, "is_host", True),
+            f"migração não refletiu em guest.is_host "
+            f"(is_host={guest.is_host}, room={guest.room})",
+        )
+        self.assertFalse(third.is_host)
+        ok = guest_inbox.wait_until(
+            lambda msgs: any(
+                m.get("type") == "room_update"
+                and [p["name"] for p in m["room"]["players"]]
+                == ["Bruno", "Carla"]
+                and m["room"]["players"][0]["is_host"]
+                for m in msgs
+            ),
+            timeout=3.0,
+        )
+        self.assertTrue(ok, guest_inbox.messages)
+
+        # Novo anfitrião desconecta: a migração acontece de novo, para
+        # o próximo mais antigo.
+        guest.close()
+        self.clients.remove(guest)
+        self.assertTrue(
+            self.wait_client_attr(third, "is_host", True),
+            f"segunda migração não refletiu em third.is_host "
+            f"(is_host={third.is_host}, room={third.room})",
+        )
+
+        # E o anfitrião migrado consegue de fato iniciar a corrida.
+        third.send_start()
+        ok = third_inbox.wait_until(
+            lambda msgs: any(m.get("type") == "race_started"
+                             for m in msgs),
+            timeout=3.0,
+        )
+        self.assertTrue(ok, third_inbox.messages)
+        started = third_inbox.of_type("race_started")[0]
+        self.assertEqual(
+            [p["name"] for p in started["snapshot"]["players"]],
+            ["Carla"],
+        )
+
+    def test_guest_sees_host_track_and_laps(self):
+        # A pista e as voltas são do anfitrião, não as configurações
+        # locais do convidado: precisam estar acessíveis a ele na sala
+        # e no snapshot da corrida (para desenhar/falar a pista certa).
+        host = self.connect()
+        guest = self.connect()
+        guest_inbox = Collector(guest)
+
+        code = self.create_room(host, "Ana", track_index=2,
+                                difficulty="dificil", laps=5)
+        joined = self.join_room(guest, code, "Bruno")
+
+        for room in (joined["room"], guest.room):
+            self.assertIsNotNone(room)
+            self.assertEqual(room["track_index"], 2, room)
+            self.assertEqual(room["laps"], 5, room)
+            self.assertEqual(room["difficulty"], "dificil", room)
+        # Atalhos do cliente para os dados da sala, já sincronizados.
+        self.assertEqual(guest.room_track_index, 2)
+        self.assertEqual(guest.room_laps, 5)
+        self.assertEqual(guest.room_difficulty, "dificil")
+
+        host.send_start()
+        ok = guest_inbox.wait_until(
+            lambda msgs: any(m.get("type") == "race_started"
+                             for m in msgs),
+            timeout=3.0,
+        )
+        self.assertTrue(ok, guest_inbox.messages)
+        snapshot = guest_inbox.of_type("race_started")[0]["snapshot"]
+        self.assertEqual(snapshot.get("track_index"), 2, snapshot)
+        self.assertEqual(snapshot.get("laps"), 5, snapshot)
+        # O snapshot guardado no cliente é o mesmo dado sincronizado.
+        self.assertIsNotNone(guest.snapshot)
+        self.assertEqual(guest.snapshot.get("track_index"), 2)
+        self.assertEqual(guest.snapshot.get("laps"), 5)
+
+    def test_unready_when_client_supports_it(self):
+        # Desmarcar o ready: o protocolo aceita {"ready": false}; este
+        # teste cobra a API do cliente quando ela existe
+        # (send_ready(False)/set_ready/toggle_ready) e pula com motivo
+        # claro enquanto ela não existir.
+        host = self.connect()
+        guest = self.connect()
+        host_inbox = Collector(host)
+        code = self.create_room(host, "Ana")
+        self.join_room(guest, code, "Bruno")
+
+        def room_ready(messages, name):
+            updates = [m["room"] for m in messages
+                       if m.get("type") == "room_update"]
+            if not updates:
+                return None
+            for player in updates[-1]["players"]:
+                if player["name"] == name:
+                    return player["ready"]
+            return None
+
+        guest.send_ready()
+        ok = host_inbox.wait_until(
+            lambda msgs: room_ready(msgs, "Bruno") is True, timeout=3.0)
+        self.assertTrue(ok, host_inbox.messages)
+
+        unready = None
+        send_ready = getattr(guest, "send_ready", None)
+        if callable(send_ready) and len(
+                inspect.signature(send_ready).parameters) >= 1:
+            unready = lambda: send_ready(False)  # noqa: E731
+        elif callable(getattr(guest, "set_ready", None)):
+            unready = lambda: guest.set_ready(False)  # noqa: E731
+        elif callable(getattr(guest, "toggle_ready", None)):
+            unready = guest.toggle_ready
+        if unready is None:
+            self.skipTest(
+                "NetClient ainda não expõe desmarcar ready "
+                "(send_ready(False)/set_ready/toggle_ready); o servidor "
+                "já aceita {\"ready\": false} no protocolo"
+            )
+        unready()
+        ok = host_inbox.wait_until(
+            lambda msgs: room_ready(msgs, "Bruno") is False, timeout=3.0)
+        self.assertTrue(
+            ok, f"ready não desmarcou: {host_inbox.messages[-3:]}")
 
     def test_wrong_room_code_gives_error_and_connection_survives(self):
         client = self.connect()

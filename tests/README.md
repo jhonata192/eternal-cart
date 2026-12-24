@@ -1,9 +1,11 @@
 # Testes do Eternal Cart
 
 Suíte de testes automatizados do jogo, usando só a biblioteca padrão do
-Python (`unittest`). Não precisa de pygame, placa de som, sintetizador de
-voz nem interface gráfica: tudo roda headless e em silêncio, no Windows e
-no Linux.
+Python (`unittest`). Não precisa de placa de som, sintetizador de voz
+nem interface gráfica: tudo roda headless e em silêncio, no Windows e
+no Linux. Só o smoke da camada gráfica (`test_game_smoke.py`) usa o
+pygame — com drivers SDL `dummy`, sem abrir janela — e pula com motivo
+claro se ele não estiver instalado.
 
 ## Como rodar
 
@@ -21,7 +23,11 @@ Para rodar um arquivo só:
 ```sh
 python3 -m unittest discover -s tests -p "test_track_race.py" -v
 python3 -m unittest discover -s tests -p "test_audio_config_menus.py" -v
+python3 -m unittest discover -s tests -p "test_accessibility.py" -v
 python3 -m unittest discover -s tests -p "test_online.py" -v
+python3 -m unittest discover -s tests -p "test_game_smoke.py" -v
+python3 -m unittest discover -s tests -p "test_balance.py" -v
+python3 -m unittest discover -s tests -p "test_speech_queue.py" -v
 ```
 
 ## O que cada arquivo cobre
@@ -37,6 +43,17 @@ python3 -m unittest discover -s tests -p "test_online.py" -v
   áudio (não lançam exceção), `Settings` salvar/carregar/validar e menus
   falados (navegação circular, `announcement`, construtores de menu e
   `TUTORIAL_PAGES`).
+- `test_accessibility.py` — acessibilidade de ponta a ponta sem
+  leitor de tela real: `Settings.accessibility_enabled`
+  (`None` na primeira abertura, `True`/`False` depois, persistido em
+  JSON e tolerante a arquivo antigo ou valor estranho), menu
+  sim/não da primeira abertura e item `settings_accessibility` nas
+  configurações, `Speech` com `backend_name`, `set_enabled` e
+  `speak(..., force=True)` falando mesmo desligado (a pergunta da
+  primeira tela) sem lançar exceção sem TTS, áudio posicional
+  (`positional_gain` e `SoundBank.play_positional`: lado, distância,
+  atrás mais baixo que na frente) e ré em `step_kart` (freio parado
+  anda para trás com limite, acelerar sai da ré).
 - `test_online.py` — `OnlineRace` (jogadores, contagem, inputs,
   `snapshot`, óleo, colisão, chegada) e integração de verdade:
   `KartServer` em `127.0.0.1` com porta efêmera (`port=0`), dois
@@ -44,7 +61,31 @@ python3 -m unittest discover -s tests -p "test_online.py" -v
   mensagens `state` com os dois jogadores avançando), código de sala
   errado gerando `error`, desconexão de um jogador sem derrubar o outro
   nem o servidor, e o protocolo TCP/JSON por linha via socket puro
-  (`ping`/`pong`, mensagens inválidas).
+  (`ping`/`pong`, mensagens inválidas). Também a migração de
+  anfitrião refletida no `NetClient.is_host` de quem fica (e o novo
+  anfitrião iniciando a corrida), a pista/voltas do anfitrião
+  acessíveis ao convidado (sala, `room_track_index`/`room_laps` e
+  snapshot) e desmarcar o `ready` pela API do cliente.
+- `test_game_smoke.py` — smoke headless da camada de jogo
+  (`game.py`/`main.py`/`run_server.py`): importação e `--help` sem
+  janela, primeira tela de acessibilidade sem config salva (falada com
+  `force=True`, sem gravar escolha), responder S/N persistindo no
+  `config.json` de um `HOME` temporário, reabertura respeitando a
+  escolha (desligada = nenhuma fala de menu; ligada = menu anunciado)
+  e o smoke de frames (`--smoke`) entrando na corrida e saindo com 0.
+  A voz é um gravador falso: nenhum teste fala de verdade.
+- `test_balance.py` — equilíbrio no difícil: corridas completas
+  determinísticas (6 seeds, 3 voltas, piloto automático simples usando
+  itens) cobrando que o jogador não vença sempre, que a vantagem
+  mediana não passe de 3% da distância total e que os itens não
+  economizem mais de 2,5% do tempo de corrida nas mesmas seeds.
+- `test_speech_queue.py` — fila de fala e saturação de áudio: teto de
+  anúncios pendentes com descarte do mais antigo de menor prioridade,
+  ordem por prioridade, coalescência por chave e de repetições
+  idênticas, expiração (TTL) sem falar, `interrupt` descartando
+  pendentes menores, ducking durante a fala e o teto de motores
+  posicionais (roubo só do canal do oponente mais distante, liberação
+  ao afastar/`stop_all`).
 
 ## Observações
 
@@ -56,3 +97,6 @@ python3 -m unittest discover -s tests -p "test_online.py" -v
 - Os testes de áudio simulam a ausência de TTS/pygame para garantir
   silêncio mesmo numa máquina com som; a degradação graciosa é o
   comportamento esperado do jogo sem áudio.
+- O smoke gráfico isola `HOME`/`USERPROFILE` num diretório temporário
+  e restaura o ambiente: a config do jogador de verdade nunca é lida
+  nem escrita pela suíte.

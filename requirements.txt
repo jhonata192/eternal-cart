@@ -2,8 +2,24 @@
 #
 # pygame: janela/graficos pseudo-3D, HUD, teclado e audio posicional.
 # Versao minima 2.5.2, que ja traz correcoes importantes de audio e
-# compatibilidade com Python 3.12+. E a unica dependencia obrigatoria.
-pygame>=2.5.2
+# compatibilidade com Python 3.12+, e teto abaixo da 3.0: uma versao
+# maior nova pode mudar a API e precisa ser testada antes de liberar.
+# E a unica dependencia obrigatoria.
+pygame>=2.5.2,<3.0
+
+# prismatoid (Prism, leitor de tela) tambem e OPCIONAL e fica comentado.
+# O pacote chama-se prismatoid (prism no PyPI e outro projeto), mas o
+# modulo importado e "prism". Se estiver instalado, o jogo tenta ele
+# primeiro: o create_best() do Prism fala pelo leitor do jogador
+# (NVDA/JAWS no Windows, Orca no Linux) ou, sem leitor, pelo motor de
+# fala do sistema (SAPI / Speech Dispatcher), com fala e braille. Sem
+# ele, ou se ele falhar, valem os fallbacks abaixo (accessible-output2,
+# speech-dispatcher/spd-say, pyttsx3, espeak-ng) -- nunca os dois
+# falando juntos. E um prototipo: so vira dependencia de verdade depois
+# de testado com NVDA/JAWS e Orca reais. Para experimentar, instale
+# manualmente com: pip install prismatoid
+# (ETERNAL_CART_DISABLE_PRISM=1 desliga o Prism mesmo instalado.)
+#prismatoid
 
 # accessible-output2 (leitor de tela) e OPCIONAL e por isso fica
 # comentado. Ele permite falar pelo NVDA (Windows) e tambem oferece
@@ -13,10 +29,11 @@ pygame>=2.5.2
 # o jogo nao pode deixar de instalar nem de abrir. Nesses casos ele
 # usa os fallbacks pyttsx3/SAPI (Windows) e spd-say/espeak-ng (Linux).
 # Os instaladores install.bat e install.sh tentam instala-lo mesmo
-# assim, sem abortar a instalacao se essa etapa falhar.
-# Para instalar manualmente:
-#   pip install accessible-output2
-#accessible-output2>=0.17
+# assim, sem abortar a instalacao se essa etapa falhar. A versao
+# minima fica so nos instaladores, para nao duplicar (e divergir)
+# aqui; para instalar manualmente, use o mesmo comando do
+# instalador do seu sistema.
+#accessible-output2
 
 # pyttsx3 (voz sintetizada de fallback) tambem e OPCIONAL e fica
 # comentado pelo mesmo motivo: o jogo funciona sem ele (no Linux, a
@@ -24,10 +41,10 @@ pygame>=2.5.2
 # sistema; sem nenhuma voz, os sons posicionais ainda permitem
 # jogar). No Windows ele e um caminho recomendado de fallback quando
 # o NVDA nao esta ativo, e o install.bat tenta instala-lo
-# automaticamente, sem abortar a instalacao se algo falhar.
-# Para instalar manualmente:
-#   pip install pyttsx3
-#pyttsx3>=2.90
+# automaticamente, sem abortar a instalacao se algo falhar. A versao
+# minima fica so no install.bat, para nao duplicar (e divergir) aqui;
+# para instalar manualmente, use o mesmo comando do install.bat.
+#pyttsx3
 
 # O servidor (run_server.py) usa somente a biblioteca padrao do
 # Python: nao precisa instalar nada para hospedar uma partida online.

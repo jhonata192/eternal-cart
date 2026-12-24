@@ -42,11 +42,17 @@ fi
 
 echo
 echo "Etapa 4 de 6: atualizando o pip dentro do ambiente virtual..."
-.venv/bin/python -m pip install --upgrade pip
+if ! .venv/bin/python -m pip install --upgrade pip; then
+    echo "Aviso: nao foi possivel atualizar o pip. Continuando mesmo assim..."
+fi
 
 echo
 echo "Etapa 5 de 6: instalando as dependencias do jogo (pygame)..."
-.venv/bin/python -m pip install -r requirements.txt
+if ! .venv/bin/python -m pip install -r requirements.txt; then
+    echo "Erro ao instalar as dependencias."
+    echo "Confira sua conexao com a internet e rode o install.sh de novo."
+    exit 1
+fi
 
 echo
 echo "Etapa 6 de 6: tentando instalar o leitor de tela opcional accessible-output2..."
