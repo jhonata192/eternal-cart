@@ -1,0 +1,33 @@
+# Eternal Cart - dependencias do cliente
+#
+# pygame: janela/graficos pseudo-3D, HUD, teclado e audio posicional.
+# Versao minima 2.5.2, que ja traz correcoes importantes de audio e
+# compatibilidade com Python 3.12+. E a unica dependencia obrigatoria.
+pygame>=2.5.2
+
+# accessible-output2 (leitor de tela) e OPCIONAL e por isso fica
+# comentado. Ele permite falar pelo NVDA (Windows) e tambem oferece
+# saidas SAPI e speech-dispatcher, mas depende do leitor/servico ja
+# instalado e em execucao na maquina do jogador; sem NVDA/Orca, ou se
+# a instalacao/importacao falhar em alguma versao do Python/sistema,
+# o jogo nao pode deixar de instalar nem de abrir. Nesses casos ele
+# usa os fallbacks pyttsx3/SAPI (Windows) e spd-say/espeak-ng (Linux).
+# Os instaladores install.bat e install.sh tentam instala-lo mesmo
+# assim, sem abortar a instalacao se essa etapa falhar.
+# Para instalar manualmente:
+#   pip install accessible-output2
+#accessible-output2>=0.17
+
+# pyttsx3 (voz sintetizada de fallback) tambem e OPCIONAL e fica
+# comentado pelo mesmo motivo: o jogo funciona sem ele (no Linux, a
+# voz pode vir do speech-dispatcher/spd-say ou do espeak-ng do
+# sistema; sem nenhuma voz, os sons posicionais ainda permitem
+# jogar). No Windows ele e um caminho recomendado de fallback quando
+# o NVDA nao esta ativo, e o install.bat tenta instala-lo
+# automaticamente, sem abortar a instalacao se algo falhar.
+# Para instalar manualmente:
+#   pip install pyttsx3
+#pyttsx3>=2.90
+
+# O servidor (run_server.py) usa somente a biblioteca padrao do
+# Python: nao precisa instalar nada para hospedar uma partida online.

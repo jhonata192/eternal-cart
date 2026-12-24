@@ -1,7 +1,5 @@
 # Eternal Cart
 
-Estado do desenvolvimento: o jogo está em desenvolvimento ativo. Este README é publicado primeiro; o código-fonte completo será commitado neste repositório em seguida, conforme cada etapa for concluída e aprovada.
-
 Jogo de corrida de kart feito em Python, com gráficos completos para quem enxerga e acessibilidade total para pessoas cegas. Quem enxerga vê a corrida em perspectiva pseudo-3D, com a pista curvando, os karts dos adversários à frente, o seu kart embaixo na tela e um HUD em texto grande com posição, volta, velocidade e item. Quem não enxerga joga só pelo teclado, pelos sons posicionais e pela voz, com suporte a leitor de tela: NVDA no Windows e o caminho do Orca/speech-dispatcher no Linux. Funciona no Windows e no Linux, em dois modos:
 
 - Modo offline: você corre contra oponentes controlados pelo computador, escolhendo pista, dificuldade e número de voltas.

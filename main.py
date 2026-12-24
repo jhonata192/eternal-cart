@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Eternal Cart — ponto de entrada.
+
+Corrida de kart gráfica pseudo-3D (Windows/Linux), desenhada só com
+código, e ao mesmo tempo 100% jogável por áudio e teclado para pessoas
+cegas. Na primeira abertura, o jogo pergunta — com a fala ativa — se
+você quer as opções de acessibilidade (leitor de tela, voz e áudio
+posicional); a escolha fica salva e pode ser mudada nas Configurações.
+Uso:
+
+    python main.py            abre o jogo
+    python main.py --help     mostra esta ajuda
+    python main.py --smoke    roda poucos frames e sai (teste rápido)
+"""
+
+import argparse
+import os
+import sys
+
+# Garante que o pacote kart_acessivel seja encontrado mesmo rodando
+# de outra pasta (sem caminhos absolutos fixos no código).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+PYGAME_HELP = """\
+O Eternal Cart precisa da biblioteca pygame, que não foi encontrada.
+
+Para instalar, abra um terminal e rode:
+
+    pip install pygame
+
+Se o comando pip não for reconhecido, tente:
+
+    python -m pip install pygame
+
+No Linux, dependendo da distribuição, também funciona:
+
+    sudo apt install python3-pygame
+
+Depois de instalar, rode o jogo de novo com:
+
+    python main.py
+"""
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="eternal-cart",
+        description="Eternal Cart: corrida de kart gráfica pseudo-3D, "
+                    "jogável com os olhos ou só por áudio e teclado. Na "
+                    "primeira abertura ele pergunta se você quer a "
+                    "acessibilidade (leitor de tela, voz e áudio "
+                    "posicional). Setas/WASD dirigem, Espaço usa item, "
+                    "Tab fala a posição, P pausa, Escape volta.")
+    parser.add_argument(
+        "--smoke", action="store_true",
+        help="roda poucos frames (teste rápido, sem jogar) e sai")
+    args = parser.parse_args(argv)
+
+    try:
+        import pygame  # noqa: F401
+    except ImportError:
+        print(PYGAME_HELP, file=sys.stderr)
+        return 2
+
+    if args.smoke:
+        os.environ.setdefault("ETERNAL_CART_SMOKE", "1")
+
+    try:
+        from kart_acessivel.game import run
+    except ImportError as exc:
+        print(f"Não foi possível carregar o jogo: {exc}\n"
+              "Confira se a pasta kart_acessivel está junto do main.py.",
+              file=sys.stderr)
+        return 2
+
+    try:
+        return run(smoke=args.smoke)
+    except KeyboardInterrupt:
+        print("\nJogo encerrado. Até logo!")
+        return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
