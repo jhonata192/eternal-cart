@@ -1,0 +1,359 @@
+# Eternal Cart
+
+Estado do desenvolvimento: o jogo está em desenvolvimento ativo. Este README é publicado primeiro; o código-fonte completo será commitado neste repositório em seguida, conforme cada etapa for concluída e aprovada.
+
+Jogo de corrida de kart feito em Python, com gráficos completos para quem enxerga e acessibilidade total para pessoas cegas. Quem enxerga vê a corrida em perspectiva pseudo-3D, com a pista curvando, os karts dos adversários à frente, o seu kart embaixo na tela e um HUD em texto grande com posição, volta, velocidade e item. Quem não enxerga joga só pelo teclado, pelos sons posicionais e pela voz, com suporte a leitor de tela: NVDA no Windows e o caminho do Orca/speech-dispatcher no Linux. Funciona no Windows e no Linux, em dois modos:
+
+- Modo offline: você corre contra oponentes controlados pelo computador, escolhendo pista, dificuldade e número de voltas.
+- Modo online: você cria ou entra em uma sala com um código de 4 letras, espera os amigos no lobby e corre uma partida sincronizada pela rede, usando um servidor separado que qualquer pessoa pode hospedar.
+
+Durante a corrida, itens clássicos de kart deixam a disputa mais divertida: turbo para acelerar, escudo para se proteger e óleo para atrapalhar quem vem atrás. A posição, a volta atual e os avisos importantes aparecem no HUD e também são falados por voz; os sons posicionais indicam curvas, velocidade, colisões e itens, para você dirigir sem precisar enxergar a tela.
+
+Na primeira abertura, a primeira tela pergunta se você quer ativar as opções de acessibilidade, sim ou não, com o leitor de tela ativo nessa primeira vez para você ouvir a pergunta. A escolha fica salva e pode ser mudada depois nas configurações. A seção 9 explica essa primeira abertura, a integração com NVDA e Orca, os fallbacks de voz e o que ainda só pode ser confirmado testando com NVDA e Orca reais instalados.
+
+Este documento foi escrito para ser lido com leitor de tela: usa títulos, listas e comandos em texto puro, sem tabelas nem imagens.
+
+## Sumário
+
+1. Requisitos
+2. Instalação no Windows
+3. Instalação no Linux
+4. Como jogar offline
+5. Como jogar online
+6. Controles completos
+7. Sons e o que cada um significa
+8. Configurações
+9. Acessibilidade: primeira abertura, NVDA, Orca, voz, áudio posicional e tutorial
+10. Como rodar os testes
+11. Estrutura do projeto
+12. Solução de problemas
+13. Licença e originalidade
+
+## 1. Requisitos
+
+- Computador com Windows 10 ou mais novo, ou uma distribuição Linux atual.
+- Python 3.10 ou mais novo. Para conferir a versão instalada, abra um terminal e rode: `python --version` no Windows, ou `python3 --version` no Linux.
+- Biblioteca pygame, instalada automaticamente pelos scripts de instalação deste projeto. É ela que desenha a janela de 1024 por 720, a corrida pseudo-3D e o HUD, lê o teclado e toca os sons posicionais.
+- Caixas de som ou fones de ouvido. Fones são recomendados, porque o áudio posicional indica direção pelo lado esquerdo ou direito e pela intensidade do som.
+- Para a acessibilidade falada, uma destas opções, conforme o sistema:
+  - No Windows, com NVDA: o NVDA instalado e aberto, mais a biblioteca opcional accessible-output2, que o install.bat tenta instalar automaticamente. É ela que entrega os textos do jogo para o NVDA falar. O instalador não instala o NVDA.
+  - No Windows, sem NVDA: a biblioteca pyttsx3, que o install.bat também tenta instalar. Ela usa as vozes SAPI já instaladas no próprio Windows, como voz de reserva.
+  - No Linux, com Orca: o Orca instalado e ativado pelo sistema, mais o speech-dispatcher, que é o serviço de voz que o Orca usa. O jogo fala por esse serviço, pelo módulo speechd ou pelo comando spd-say.
+  - No Linux, sem Orca: o speech-dispatcher ou o programa espeak-ng instalado no sistema, como voz de reserva. Sem nenhuma voz, o jogo roda normalmente pelos sons posicionais, apenas sem fala.
+- Para o modo online: conexão de rede entre os jogadores e um computador para hospedar o servidor. O servidor usa só a biblioteca padrão do Python, sem instalar nada a mais.
+
+Sobre as dependências de acessibilidade: o arquivo requirements.txt traz o pygame como única dependência obrigatória, e a accessible-output2 e o pyttsx3 comentados, como opcionais. Isso é proposital: leitor de tela e voz são recursos centrais, mas dependem do que já está instalado e aberto na máquina do jogador, como o NVDA, o Orca e o speech-dispatcher, e o jogo não deve deixar de instalar ou de abrir se uma dessas peças faltar ou falhar em algum computador. Por isso os instaladores tentam instalar os opcionais mesmo assim e, se a etapa falhar, apenas avisam e continuam: no Windows, o install.bat tenta a accessible-output2 e depois o pyttsx3; no Linux, o install.sh tenta a accessible-output2 e sugere instalar speech-dispatcher e espeak-ng pelo gerenciador de pacotes da distribuição.
+
+## 2. Instalação no Windows
+
+Passo a passo:
+
+1. Instale o Python 3.10 ou mais novo a partir do site python.org. Durante a instalação, marque a opção "Add python.exe to PATH", para o Windows encontrar o Python pelo nome.
+2. Baixe ou copie a pasta completa do Eternal Cart para um lugar fácil, por exemplo a sua pasta de documentos.
+3. Abra a pasta do jogo e execute o arquivo install.bat, com dois cliques ou pelo terminal. Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, atualiza o pip, instala o pygame, tenta instalar a accessible-output2 para falar pelo NVDA e tenta instalar a voz de reserva pyttsx3. Se alguma dessas duas etapas opcionais falhar, ele avisa e continua, sem abortar a instalação. Nada fora da pasta do jogo é apagado ou alterado.
+4. Se você usa o NVDA, deixe o NVDA aberto antes de iniciar o jogo, para o jogo conseguir falar por ele já na primeira tela. O install.bat não instala o NVDA; ele só instala a ponte accessible-output2 dentro da pasta do jogo.
+5. Quando aparecer a mensagem "Instalacao concluida com sucesso", feche a janela pressionando qualquer tecla.
+6. Para jogar, execute o arquivo run.bat. Se faltar alguma dependência, ele explica o problema em português e aponta para o install.bat.
+
+Observação: os arquivos .bat mostram as mensagens sem acentos de propósito, para o texto sair correto em qualquer configuração de idioma do Windows e ser lido sem erros pelo leitor de tela.
+
+## 3. Instalação no Linux
+
+Passo a passo:
+
+1. Instale o Python 3.10 ou mais novo e o suporte a ambiente virtual. No Debian e no Ubuntu, o comando é:
+
+   `sudo apt install python3 python3-venv`
+
+2. Para a voz e para o caminho usado pelo Orca, instale também o speech-dispatcher e o espeak-ng:
+
+   `sudo apt install speech-dispatcher espeak-ng`
+
+   O Orca em si é instalado e ativado pelo sistema, nas configurações de acessibilidade da distribuição; o instalador do jogo não instala o Orca.
+
+3. Abra um terminal na pasta do jogo e rode o instalador:
+
+   `./install.sh`
+
+   Ele anuncia cada etapa em texto: procura o Python, confere a versão, cria um ambiente virtual chamado .venv dentro da pasta do jogo, atualiza o pip, instala o pygame e tenta instalar a accessible-output2 opcional. Se essa etapa opcional falhar, ele avisa e continua, sem abortar a instalação, e no final sugere speech-dispatcher e espeak-ng. Se o .venv já existir, ele é reaproveitado, sem apagar nada.
+4. Quando aparecer "Instalacao concluida com sucesso", inicie o jogo com:
+
+   `./run.sh`
+
+   Se faltar o pygame, o run.sh explica o problema em português e aponta para o install.sh.
+
+Se os scripts não executarem por falta de permissão, rode uma única vez: `chmod +x install.sh run.sh`.
+
+## 4. Como jogar offline
+
+1. Inicie o jogo com run.bat no Windows ou ./run.sh no Linux. Se você usa leitor de tela, deixe o NVDA ou o Orca aberto antes de iniciar.
+2. Só na primeira abertura, a primeira tela pergunta se você quer ativar as opções de acessibilidade, com as opções "Sim, ativar acessibilidade" e "Não, desativar acessibilidade". Nessa primeira vez o leitor de tela fica ativo para você ouvir a pergunta: navegue com as setas para cima e para baixo e confirme com Enter, ou aperte direto S para sim e N para não. A escolha fica salva, a pergunta não aparece nas próximas aberturas e dá para mudar depois nas configurações, como explica a seção 9.
+3. No menu principal, use as setas para cima e para baixo, ou W e S, para navegar; cada opção aparece na tela em texto grande e, com a acessibilidade ativada, também é falada. Pressione Enter para confirmar e Esc para voltar.
+4. Escolha o modo offline, também chamado de corrida contra o computador.
+5. Escolha a pista e a dificuldade dos oponentes, confirmando cada escolha com Enter. O número de voltas vem das configurações.
+6. A corrida começa com uma contagem regressiva falada, com bips graves e um bip agudo final de largada. Acelere com a seta para cima ou a tecla W, freie e dê ré com a seta para baixo ou S, e vire com as setas esquerda e direita ou as teclas A e D. Quem enxerga acompanha a pista pseudo-3D, os karts à frente e o HUD com posição, volta, velocidade e item.
+7. Preste atenção nos avisos de curva e no som do motor: eles indicam quando virar e o quanto você está rápido. A seção 7 explica cada som.
+8. Ao passar por uma caixa de item, você recebe um item: turbo, escudo ou óleo. Pressione Espaço para usar. O turbo acelera por alguns segundos, o escudo protege do óleo por alguns segundos e o óleo fica na pista atrás de você para fazer quem passar por ele rodar. A tecla I fala qual item você está guardando.
+9. A qualquer momento, pressione Tab para ouvir sua posição, a volta atual e outras informações da corrida.
+10. Ao cruzar a linha de chegada na última volta, o jogo anuncia sua posição final e volta ao menu de resultados, onde você pode correr de novo ou voltar ao menu principal com Esc.
+
+## 5. Como jogar online
+
+O modo online tem duas partes: um servidor, que coordena a sala e sincroniza a corrida, e o jogo de cada jogador, que se conecta nesse servidor. Uma pessoa hospeda o servidor e cria a sala; as outras entram com o endereço do servidor e o código da sala.
+
+### 5.1 Hospedar o servidor
+
+1. No computador que vai hospedar, abra um terminal na pasta do jogo e rode:
+
+   `python run_server.py`
+
+   No Linux, use `python3 run_server.py`. Também existem os atalhos run_server.bat e run_server.sh na pasta do jogo.
+2. O servidor começa a escutar na porta padrão 8765 e mostra mensagens de texto confirmando que está no ar. Deixe essa janela aberta durante toda a partida; para encerrar o servidor, pressione Ctrl+C nela.
+3. O servidor usa só a biblioteca padrão do Python: não precisa do pygame nem de nenhuma instalação extra, então ele pode rodar até em um computador simples ou em um servidor na nuvem.
+
+### 5.2 Descobrir o endereço do servidor
+
+Quem for entrar na sala precisa do endereço IP do computador do servidor e da porta, que por padrão é 8765.
+
+- Se todos estão na mesma rede, por exemplo no mesmo Wi-Fi de casa, use o IP local do servidor:
+  - No Windows: abra o Prompt de Comando, rode `ipconfig` e procure a linha "Endereço IPv4" do adaptador em uso. É um número parecido com 192.168.0.10.
+  - No Linux: rode `hostname -I` e use o primeiro endereço mostrado, parecido com 192.168.0.10.
+- Se os jogadores estão em casas diferentes, pela internet, é preciso liberar a porta no roteador do hospedeiro, como explicado na próxima seção, e os amigos usam o IP público da conexão dele. O hospedeiro pode descobrir o IP público pesquisando "qual é o meu IP" em um site de busca.
+
+### 5.3 Liberar a porta no roteador e no firewall
+
+Este passo só é necessário para jogar pela internet, com pessoas fora da sua rede local. Na mesma rede, geralmente basta permitir o Python no firewall do computador do servidor.
+
+1. Firewall do computador: na primeira vez que o servidor roda, o Windows pode perguntar se permite que o Python acesse a rede. Permita apenas em redes privadas, se essa opção aparecer. No Linux, se você usa um firewall como o ufw, libere a porta com: `sudo ufw allow 8765/tcp`.
+2. Roteador: entre na página de configuração do roteador, procure a seção de redirecionamento de portas, também chamada de port forwarding, e crie uma regra que encaminhe a porta TCP 8765 para o IP local do computador do servidor. Os nomes dos menus variam conforme o modelo do roteador; o manual dele ou o provedor de internet podem ajudar.
+3. Aviso de segurança importante: abrir uma porta no roteador expõe o servidor do jogo para a internet inteira enquanto ele estiver rodando. Abra a porta só durante a partida, feche o servidor ao terminar e, se não for jogar online com frequência, remova a regra do roteador depois. Nunca compartilhe senhas nem libere portas que você não conhece. Se preferir não mexer no roteador, joguem todos na mesma rede local ou usem uma rede virtual privada entre amigos.
+
+### 5.4 Criar e entrar em uma sala
+
+1. O hospedeiro inicia o servidor, como na seção 5.1, e depois abre o jogo normalmente.
+2. No menu principal, escolha o modo online e depois a opção de criar sala. Informe o endereço do servidor, por exemplo 192.168.0.10, e a porta 8765, se o jogo pedir.
+3. O jogo mostra e fala um código de sala com 4 letras. Passe esse código para os amigos, junto com o endereço IP e a porta do servidor.
+4. Cada amigo abre o jogo, escolhe o modo online e a opção de entrar em sala, e digita o endereço do servidor, a porta e o código de 4 letras.
+5. Todos caem no lobby, a sala de espera, que aceita até 8 jogadores. O jogo anuncia quem entrou, e cada jogador pode se marcar como pronto. Quando estiver tudo certo, quem criou a sala, o anfitrião, inicia a corrida. Depois que a corrida começa, ninguém mais consegue entrar naquela sala.
+6. A corrida online funciona igual à offline: mesmos controles, itens e avisos de voz, mas os oponentes são os outros jogadores, com as posições sincronizadas pelo servidor.
+7. Se alguém cair da conexão no meio, o jogo avisa por voz. Para sair da sala, pressione Esc e confirme.
+
+O protocolo de comunicação entre cliente e servidor está documentado no arquivo PROTOCOLO.md, para quem quiser entender ou criar clientes alternativos.
+
+## 6. Controles completos
+
+Na primeira abertura e nos menus:
+
+- Seta para cima e seta para baixo, ou W e S: navegar pelas opções, incluindo o sim e o não da primeira tela. Cada opção é mostrada em texto grande e, com a acessibilidade ativada, falada.
+- Enter: confirmar a opção ou o valor digitado. Na primeira tela, S responde sim e N responde não. Nas configurações, Enter também liga e desliga a acessibilidade no primeiro item.
+- Seta para esquerda e seta para direita, ou A e D: ajustar o valor da opção selecionada nas configurações.
+- Esc: voltar à tela anterior ou sair da sala. No menu principal, Esc fecha o jogo.
+- Digitação normal de letras e números: preencher campos como nome do jogador, endereço do servidor e código da sala. Backspace apaga o último caractere.
+
+Durante a corrida:
+
+- Seta para cima ou tecla W: acelerar.
+- Seta para baixo ou tecla S: frear; segurando com o kart parado, engata a ré, até cerca de 29 quilômetros por hora para trás, e menos fora da pista. Acelerar de ré primeiro freia a ré até parar. Virando de ré, o deslocamento lateral inverte, como em um carro de verdade: para a traseira ir para a esquerda, vire para a direita.
+- Seta para esquerda ou tecla A: virar para a esquerda.
+- Seta para direita ou tecla D: virar para a direita.
+- Espaço: usar o item guardado, turbo, escudo ou óleo.
+- Tab: falar o status da corrida, posição, volta atual e tempo.
+- Tecla I: falar qual item você está guardando, ou avisar que não há item.
+- Tecla P: pausar a corrida offline e abrir o menu de pausa, onde dá para continuar, reiniciar, voltar ao menu ou sair. Corrida online não pausa.
+- Tecla R: reiniciar a corrida offline do começo.
+- Esc: na corrida offline, abre o menu de pausa; na corrida online, avisa na primeira vez e sai da corrida se você pressionar Esc de novo.
+- Enter: confirmar mensagens e telas de resultado.
+
+## 7. Sons e o que cada um significa
+
+Todos os sons foram pensados para informar, não só enfeitar. Com a acessibilidade ativada, eles usam áudio posicional, também chamado de áudio 3D: cada som é posicionado em estéreo conforme o lado de onde vem, esquerda, centro ou direita, e a intensidade ajuda a perceber a distância e a força do aviso. Na prática, isso é panorâmica estéreo com volume, feita para fones de ouvido; não é um efeito binaural completo com frente e trás, então a informação confiável é o lado e a intensidade, não uma posição exata atrás de você. Com a acessibilidade desativada, os sons do jogo continuam, mas sem a voz e sem o posicionamento pensado para dirigir só pelo ouvido.
+
+- Som do motor: contínuo durante a corrida e posicionado conforme a sua posição lateral na pista. Quanto mais agudo e rápido, maior a sua velocidade. Se o tom cai de repente, você bateu, saiu da pista ou freou. De ré, o motor fica grave, perto da marcha lenta, porque a ré é bem mais lenta que a velocidade para a frente; segure a seta para baixo só o necessário e acelere para voltar a andar para a frente.
+- Aviso de curva: um apito curto e posicional, mais forte no ouvido do lado para o qual a curva vira, e mais forte ainda quando a curva é fechada. Apito à esquerda significa curva para a esquerda se aproximando; prepare-se para virar para o lado do apito e, se estiver muito rápido, freie antes. Curvas fortes também são anunciadas por voz.
+- Contagem regressiva: três apitos graves e um apito agudo final, acompanhados da voz. Acelere só no apito agudo, para não largar queimado.
+- Caixa de item coletada: um som brilhante de sininho, seguido da voz anunciando o item recebido.
+- Turbo ativado: um sopro crescente de aceleração enquanto o impulso dura.
+- Item usado: um som curto de ativação ao usar escudo ou óleo com o Espaço, acompanhado da voz confirmando o item. Se você passar pelo óleo de outro jogador, o kart roda e perde o controle por instantes; a voz avisa o que aconteceu, e avisa também se o seu escudo te protegeu do óleo.
+- Colisão: uma batida seca. Batidas repetidas em sequência indicam que você está raspando na parede; vire para o lado oposto e acelere de novo.
+- Saída de pista: o motor fica abafado e surge um ruído de terra ou grama, avisando que você está fora do asfalto e perdendo velocidade.
+- Volta completada: uma fanfarra curta, com a voz anunciando a volta e a sua posição.
+- Última volta: a fanfarra é acompanhada de um aviso de voz especial, para você saber que é a volta decisiva.
+- Chegada: fanfarra completa e anúncio da posição final.
+- Ganho e perda de posição: um som curto subindo quando você ultrapassa alguém e descendo quando é ultrapassado, para acompanhar a disputa sem precisar perguntar a posição toda hora.
+- Oponente por perto: um sopro de vento posicional, do lado em que o oponente está e mais alto quanto mais perto ele estiver, com destaque no instante em que ele passa ao seu lado. Oponente à esquerda soa à esquerda; prepare-se para defender a posição ou deixar espaço. Atrás de você, o mesmo som vem mais baixo.
+- Caixa de item por perto: dois pings agudos posicionais à frente, repetidos enquanto você estiver sem item e a próxima caixa estiver se aproximando, cada vez mais altos conforme você chega nela. Ao passar pela caixa, toca o som de item coletado e a voz anuncia o item.
+- Pausa: um som curto ao pausar ou retomar com a tecla P.
+- Erro: um som grave e curto quando uma ação não é possível, por exemplo tentar usar um item sem ter nenhum, ou digitar um código de sala inválido.
+- Sons de menu: um bip curto que sobe de tom ao navegar, dois bips ascendentes ao confirmar com Enter e dois bips descendentes ao voltar com Esc. Eles acompanham a fala da opção, nunca substituem a voz.
+- Ré: não há um som exclusivo de ré; o sinal é o motor grave em marcha lenta com o kart andando para trás, o HUD mostrando a velocidade de ré para quem enxerga e a tecla Tab falando posição, volta e velocidade. Se ficar preso contra uma parede, segure a seta para baixo para dar ré, vire o volante lembrando que de ré o lado inverte, solte e acelere para a frente.
+
+## 8. Configurações
+
+No menu principal, a opção de configurações permite ajustar, sempre com navegação por setas e confirmação com Enter. As configurações ficam salvas no arquivo config.json, na pasta .kart_acessivel dentro da sua pasta de usuário, e valem para as próximas aberturas:
+
+- Acessibilidade: ativada ou desativada, no primeiro item. É a mesma escolha da primeira abertura: ligando, o jogo fala pelo leitor de tela e pela voz e usa o áudio posicional; desligando, joga-se só pelos gráficos, pelo HUD e pelos sons comuns. Pressione Enter, ou as setas para esquerda e direita, para ligar ou desligar; a mudança vale na hora e fica salva.
+- Volume dos efeitos sonoros do jogo.
+- Volume da voz sintetizada. Colocar no zero silencia a voz, útil para quem joga só com os sons.
+- Velocidade da voz, para quem prefere os anúncios mais rápidos ou mais calmos.
+- Dificuldade padrão dos oponentes do computador no modo offline: fácil, normal ou difícil.
+- Número de voltas das corridas. A pista e a dificuldade também podem ser escolhidas a cada corrida offline, na tela de preparação.
+- Seu nome de jogador, usado no modo online.
+- Endereço e porta padrão do servidor online, para não precisar digitar de novo a cada partida. O padrão é o próprio computador, endereço 127.0.0.1, porta 8765.
+
+Para fazer a pergunta da primeira abertura aparecer de novo, apague o arquivo de configurações citado acima, sabendo que isso também apaga as outras configurações salvas, ou edite esse arquivo e troque o valor de accessibility_enabled para null. Sem apagar nada, o caminho normal para mudar de ideia é o primeiro item das configurações.
+
+## 9. Acessibilidade: primeira abertura, NVDA, Orca, voz, áudio posicional e tutorial
+
+O Eternal Cart foi desenhado para ser jogado com ou sem enxergar a tela. Quem enxerga usa os gráficos pseudo-3D e o HUD; quem não enxerga usa teclado, voz ou leitor de tela e áudio posicional. As duas formas mostram a mesma corrida: posição, volta, velocidade, item, curvas, colisões e resultados existem na tela e também são falados ou sonorizados.
+
+### 9.1 Primeira abertura: ativar a acessibilidade, sim ou não
+
+Na primeira vez que o jogo abre, antes do menu principal, a primeira tela pergunta: "Você quer ativar as opções de acessibilidade, com leitor de tela, voz e áudio posicional?" As opções são "Sim, ativar acessibilidade" e "Não, desativar acessibilidade", navegáveis com as setas para cima e para baixo e confirmadas com Enter, ou respondidas direto com S para sim e N para não.
+
+Nessa primeira vez, a pergunta é falada mesmo que a acessibilidade ainda não tenha sido escolhida: o leitor de tela e a voz ficam ativos só para essa pergunta, para ninguém ficar preso numa tela silenciosa sem saber o que responder. Por isso, se você usa NVDA ou Orca, deixe o leitor aberto antes de abrir o jogo pela primeira vez.
+
+A escolha fica salva nas configurações, no campo accessibility_enabled do arquivo config.json, na pasta .kart_acessivel dentro da sua pasta de usuário. Com a escolha salva, a pergunta não aparece de novo nas próximas aberturas. Para mudar de ideia, entre em Configurações no menu principal: o primeiro item é "Acessibilidade: ativada" ou "Acessibilidade: desativada", e Enter, ou as setas para esquerda e direita, liga ou desliga na hora, salvando a nova escolha. Ao desligar, o jogo ainda fala uma última confirmação e depois para a fala de acessibilidade e o áudio posicional pensado para dirigir pelo ouvido; os gráficos, o HUD e os sons comuns do jogo continuam. Ligar de novo volta a falar pelos caminhos descritos abaixo.
+
+### 9.2 NVDA no Windows: como a integração funciona
+
+A janela do jogo é desenhada pelo pygame como uma tela gráfica, não como botões e textos nativos do Windows. Por isso o NVDA, sozinho, não consegue navegar pelos menus nem ler o HUD com os comandos de foco e revisão dele: para o NVDA, aquilo é uma imagem. A integração viável em Python, e a que o jogo usa, é o caminho inverso: o próprio jogo entrega cada texto para o NVDA falar, usando a biblioteca opcional accessible-output2.
+
+Na prática, funciona assim:
+
+- Com o NVDA aberto e a accessible-output2 instalada, o jogo envia os textos dos menus, da primeira tela, da contagem regressiva, dos itens, das voltas, das posições e dos resultados para a saída automática da accessible-output2, que fala pelo NVDA quando ele está rodando.
+- A voz, a velocidade e o volume são os que você já configurou no NVDA. O jogo não impõe outra voz por cima da sua; os ajustes de volume e velocidade da voz nas configurações do jogo valem para os fallbacks, não para a fala do NVDA.
+- Avisos urgentes, como curva forte, colisão e mudança de posição, são enviados com interrupção, para não ficarem esperando atrás de uma fala longa. Quem manda na fila final é o NVDA, então o comportamento exato dessa interrupção só pode ser confirmado com o NVDA real aberto, como diz a seção 9.6.
+- Se o NVDA estiver fechado, a mesma accessible-output2 cai para a SAPI, a voz do próprio Windows. Se a accessible-output2 não estiver instalada ou falhar, o jogo tenta o pyttsx3 e depois a SAPI via PowerShell, nessa ordem, sem travar e sem falar em dobro pelo mesmo texto: um caminho de cada vez.
+- O instalador não instala o NVDA. Ele só tenta instalar a ponte accessible-output2 dentro da pasta do jogo, sem abortar se falhar. Para ouvir pelo NVDA, o NVDA precisa estar instalado e aberto na sua máquina.
+
+### 9.3 Orca no Linux: speech-dispatcher, spd-say e espeak-ng
+
+No Linux acontece algo parecido: o Orca lê aplicativos que expõem seus controles pela acessibilidade do sistema, o AT-SPI, e a tela gráfica do pygame não expõe menus e HUD dessa forma. Então o Orca, sozinho, também não lê a tela do jogo com os comandos de foco e revisão dele.
+
+O caminho viável, e o que o jogo usa, é falar pelo speech-dispatcher, que é o serviço de voz que o Orca usa. O jogo abre a própria conexão com esse serviço, pelo módulo speechd quando ele está disponível ou pelo comando spd-say, pedindo voz em português do Brasil. O resultado prático para quem usa Orca é ouvir o jogo pelo mesmo sintetizador já configurado no sistema, com a voz e a velocidade do seu ambiente, em vez de uma voz estranha por cima. É importante ser preciso: o texto não vai "para dentro do Orca" nem aparece na revisão ou no braille do Orca; vai para o mesmo speech-dispatcher que o Orca usa, numa conexão própria do jogo.
+
+A ordem de tentativas de voz no Linux é: primeiro a accessible-output2, se instalada e com saída utilizável; depois o speech-dispatcher, pelo speechd ou pelo spd-say, que é o caminho do Orca; depois o pyttsx3; depois o espeak-ng ou espeak direto; e, se nada disso existir, o jogo fica sem fala, mas continua jogável pelos sons posicionais. Falar direto pelo espeak-ng é só o último recurso, porque ele ignora a voz e a velocidade que você configurou no speech-dispatcher e no Orca.
+
+Para esse caminho funcionar, instale speech-dispatcher e espeak-ng pelo gerenciador de pacotes, como na seção 3, e deixe o Orca ativado nas configurações de acessibilidade da sua distribuição. O instalador do jogo tenta instalar a accessible-output2 opcional, sem abortar se falhar, mas não instala o Orca nem o speech-dispatcher, que são peças do sistema.
+
+### 9.4 Ordem completa dos fallbacks de voz
+
+Resumindo, o jogo tenta falar nesta ordem, usando o primeiro caminho que funcionar e descartando um caminho que falhar, inclusive para o mesmo texto, sem travar a corrida:
+
+1. accessible-output2: no Windows, NVDA se estiver rodando, senão SAPI; é o caminho principal de leitor de tela.
+2. speech-dispatcher no Linux, pelo módulo speechd ou pelo comando spd-say: o caminho do Orca.
+3. pyttsx3: SAPI no Windows, espeak no Linux.
+4. espeak-ng ou espeak, comandos do sistema.
+5. SAPI via PowerShell no Windows, ou o comando say no macOS.
+6. Silêncio: sem nenhum sintetizador, o jogo continua pelos gráficos, pelo HUD e pelos sons posicionais, e os textos de voz são mostrados no terminal quando ele existe.
+
+### 9.5 Áudio posicional, o áudio 3D do jogo
+
+Com a acessibilidade ativada, os sons importantes são posicionados conforme o lado e a distância: curva à esquerda soa à esquerda, curva à direita soa à direita, e quanto mais longe ou mais fraco o aviso, mais baixo o som. Um som atrás de você soa mais baixo que o mesmo som à frente, na mesma distância, para ajudar a distinguir frente e trás só pelo volume, já que fones estéreo comuns não posicionam frente e trás de verdade. Sons muito distantes somem aos poucos, sem corte brusco.
+
+É um áudio 3D simplificado de audiogame, feito com panorâmica estéreo e volume, não um efeito binaural completo. Fones de ouvido são fortemente recomendados: com caixas de som distantes ou com um fone só, a informação de lado se perde. A seção 7 explica o significado de cada som, incluindo o aviso de curva, o motor, a ré e os sons de item e de posição.
+
+### 9.6 O que já está implementado e o que só o teste com NVDA e Orca reais confirma
+
+Já está implementado no código, e pode ser conferido sem leitor de tela: a pergunta de sim ou não da primeira abertura, com a fala forçada só para essa tela; a escolha salva em accessibility_enabled e o item de acessibilidade nas configurações; a ordem de fallbacks de voz descrita acima, com importação protegida da accessible-output2, do speechd e do pyttsx3, de modo que a ausência de qualquer um deles não quebra o jogo; o envio de textos com interrupção para avisos urgentes; e o áudio posicional por lado, distância e frente ou trás. Os instaladores também já tentam instalar a accessible-output2 opcional sem abortar, e o install.sh sugere speech-dispatcher e espeak-ng.
+
+O que só pode ser confirmado testando com NVDA e Orca reais instalados e abertos, numa máquina de verdade, é o comportamento final na sua configuração:
+
+- Se o NVDA instalado aceita a fala enviada pela accessible-output2, com a DLL, a versão e a voz configuradas nele, e se a primeira pergunta é ouvida uma única vez, sem voz dobrada com a SAPI.
+- Se o speech-dispatcher está no ar com um sintetizador em português para o Orca, e se a fala do jogo sai pela voz e velocidade esperadas, sem dobrar com o espeak-ng.
+- Como cada leitor trata a fila e a interrupção dos avisos urgentes durante a corrida, porque quem manda nessa fila é o leitor, não o jogo.
+- Se fechar o NVDA no meio faz o jogo cair para a voz de reserva sem travar, e se reabrir o leitor volta a ser usado numa próxima abertura do jogo.
+- O conforto real de jogar assim: velocidade dos anúncios, volume do motor em relação à voz e clareza do lado esquerdo e direito com os seus fones.
+
+Se algo disso não funcionar na sua máquina, a seção 12 traz as verificações mais comuns para NVDA e Orca.
+
+### 9.7 Tutorial e informação sob demanda
+
+- Tutorial: no menu principal há uma opção de tutorial falado e mostrado em texto grande, página a página, que apresenta a primeira abertura, os controles, a ré, os sons e o áudio posicional com calma, antes da primeira corrida. Navegue com as setas e saia com Esc. Recomendamos passar por ele na primeira vez, para reconhecer o aviso de curva e os sons dos itens sem a pressão da disputa.
+- Informação sob demanda: Tab fala o status da corrida e I fala o item guardado, a qualquer momento, sem pausar o jogo. Quem enxerga vê as mesmas informações no HUD.
+- Texto puro: mensagens de instalação e de erro são texto simples em português, pensadas para leitor de tela. Este README segue o mesmo princípio, sem tabelas nem imagens.
+
+## 10. Como rodar os testes
+
+Os testes automatizados ficam na pasta tests e usam o unittest, que já vem com o Python, sem instalar nada a mais.
+
+1. Abra um terminal na pasta do jogo.
+2. No Windows, rode:
+
+   `.venv\Scripts\python.exe -m unittest discover -s tests -v`
+
+3. No Linux, rode:
+
+   `.venv/bin/python -m unittest discover -s tests -v`
+
+A opção -v lista cada teste pelo nome, com o resultado, em texto puro, fácil de acompanhar com leitor de tela. No final, a mensagem "OK" indica que todos passaram; se algo falhar, o nome do teste e o motivo aparecem na saída.
+
+## 11. Estrutura do projeto
+
+- main.py: ponto de entrada do cliente, o jogo em si. É o que run.bat e run.sh executam.
+- run_server.py: ponto de entrada do servidor online, na porta padrão 8765. Usa só a biblioteca padrão do Python.
+- PROTOCOLO.md: documentação da API de comunicação entre cliente e servidor.
+- kart_acessivel: pacote Python com o código do jogo, menus, corrida, sons, voz e rede.
+- tests: testes automatizados do projeto.
+- requirements.txt: dependências do cliente, pygame obrigatório e accessible-output2 e pyttsx3 opcionais comentados, com a justificativa de cada um.
+- install.bat e install.sh: instaladores para Windows e Linux, que criam o ambiente virtual .venv, instalam o pygame e tentam instalar os opcionais de acessibilidade sem abortar se eles falharem. O install.sh também sugere speech-dispatcher e espeak-ng.
+- run.bat e run.sh: atalhos para iniciar o cliente usando o ambiente virtual.
+- run_server.bat e run_server.sh: atalhos para iniciar o servidor.
+- README.md: este documento.
+- .gitignore: lista de arquivos que o Git deve ignorar, como o ambiente virtual e caches do Python.
+
+## 12. Solução de problemas
+
+### O jogo abre, mas não fala nada
+
+- Primeiro, confira se a acessibilidade está ativada: menu principal, Configurações, primeiro item. Se estiver desativada, pressione Enter para ativar. Quem enxerga vê o estado na tela; a escolha da primeira abertura fica salva, então uma resposta "não" antiga continua valendo até ser mudada ali.
+- No Windows, com NVDA: deixe o NVDA aberto antes de iniciar o jogo e rode o install.bat de novo, observando a etapa da accessible-output2. Se ela avisar falha, instale manualmente com o comando que a própria mensagem sugere. Lembre que o NVDA não lê a tela do jogo sozinho, porque ela é gráfica; é o jogo que envia os textos para o NVDA pela accessible-output2, como explica a seção 9.2.
+- No Windows, sem NVDA: confirme que o pyttsx3 foi instalado, na última etapa do install.bat, e que há alguma voz instalada no Windows, nas configurações de hora e idioma, seção de fala.
+- No Linux, com Orca: confirme que o Orca está ativado nas configurações de acessibilidade e que o speech-dispatcher está instalado. Teste no terminal com `spd-say "ola"`: se esse comando falar pela voz do sistema, o jogo tem o caminho do Orca disponível. Lembre que o Orca não lê a tela gráfica do jogo sozinho; o jogo fala pelo speech-dispatcher, o mesmo serviço que o Orca usa, como explica a seção 9.3.
+- No Linux, sem Orca: instale speech-dispatcher e espeak-ng com `sudo apt install speech-dispatcher espeak-ng` e teste com `spd-say "ola"` e com `espeak-ng "ola"`.
+- Nos dois sistemas: veja nas configurações do jogo se o volume da voz não está no zero, e confira o volume geral do computador e a saída de áudio selecionada.
+
+### A voz fala em dobro, ou fala com outra voz que não a do meu leitor
+
+Isso costuma significar que o caminho do leitor de tela não foi o escolhido e o jogo caiu para uma voz de reserva, ou que o leitor foi aberto depois do jogo. Feche o jogo, deixe o NVDA ou o Orca aberto, confira se a accessible-output2 foi instalada rodando o instalador de novo e abra o jogo outra vez. No Linux, confira também se o speech-dispatcher está instalado, para o jogo não precisar falar direto pelo espeak-ng, que ignora a voz configurada no Orca. Se mesmo assim dobrar, anote o sistema, a versão do leitor e em que tela aconteceu: esse é um dos comportamentos que só o teste com o leitor real confirma, como diz a seção 9.6.
+
+### Quero responder de novo à pergunta da primeira abertura
+
+Entre em Configurações e mude o primeiro item, acessibilidade ativada ou desativada, com Enter. Só apague o arquivo de configurações se quiser mesmo recomeçar do zero, porque isso apaga também volumes, voltas, dificuldade, nome e servidor salvos.
+
+### O jogo não tem som nenhum
+
+- Confira o volume do sistema e se a saída de áudio certa está selecionada, por exemplo fones em vez de caixas desligadas.
+- Feche outros programas que possam estar ocupando o áudio e abra o jogo de novo.
+- No Linux, confirme que o sistema de som está funcionando tocando qualquer outro áudio. Se só o jogo ficar mudo, reinstale as dependências rodando o install.sh novamente.
+- Veja nas configurações do jogo se o volume dos sons não está no zero.
+
+### Erro dizendo que falta o pygame
+
+Você provavelmente iniciou o jogo sem instalar, ou com outro Python. Rode install.bat no Windows ou ./install.sh no Linux e depois inicie pelo run.bat ou ./run.sh, que usam o ambiente virtual correto.
+
+### Python não encontrado
+
+- No Windows: reinstale o Python marcando "Add python.exe to PATH", feche e abra o terminal de novo e tente outra vez.
+- No Linux: instale com `sudo apt install python3 python3-venv` e confira com `python3 --version`.
+
+### Conexão recusada ao entrar na sala online
+
+- Confirme que o servidor está rodando: a janela do run_server.py precisa estar aberta no computador do hospedeiro, mostrando que escuta na porta 8765.
+- Confira o endereço IP e a porta digitados. Um dígito trocado é a causa mais comum.
+- Se todos estão na mesma rede, use o IP local do servidor, que começa geralmente com 192.168, e não o IP público.
+- Se é pela internet, confirme que a regra de redirecionamento da porta TCP 8765 existe no roteador do hospedeiro e aponta para o IP local certo, e que o firewall do computador dele permite o Python. Lembre do aviso de segurança da seção 5.3: feche a porta quando não estiver jogando.
+- Confira o código da sala: são 4 letras, exatamente como o jogo do hospedeiro anunciou.
+- Alguns provedores de internet bloqueiam conexões de entrada ou usam endereços compartilhados, o que impede hospedar em casa. Nesse caso, joguem na mesma rede local ou hospedem o servidor em um computador na nuvem.
+
+### A instalação falhou no meio
+
+- Confira a conexão com a internet, pois o instalador baixa o pygame.
+- Rode o instalador de novo: ele reaproveita o ambiente .venv existente e continua de onde parou, sem apagar nada.
+- Se o erro persistir, anote a mensagem exata da etapa que falhou; ela indica a causa, como falta do pacote python3-venv no Linux.
+
+## 13. Licença e originalidade
+
+O Eternal Cart é um projeto original: o código, os nomes, as pistas e os sons foram criados para este jogo, sem usar personagens, músicas, imagens ou qualquer outro material de terceiros. As bibliotecas utilizadas, como o pygame, pertencem aos seus respectivos autores e seguem as licenças próprias delas.
+
+A licença de distribuição do Eternal Cart ainda será definida pelo autor do projeto. Até lá, considere o código como material de estudo e uso pessoal, e peça autorização ao autor antes de redistribuir ou vender cópias.
