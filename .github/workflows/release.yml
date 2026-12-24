@@ -1,0 +1,305 @@
+# Eternal Cart - release automatica a cada commit na main.
+#
+# Ordem do Jonathan (24/12/2026): todo commit que entra na main gera
+# uma release nova no GitHub com EXATAMENTE cinco pacotes:
+#   1. jogo portatil para Windows (.zip, PyInstaller one-folder)
+#   2. instalador do jogo para Windows (.exe, Inno Setup)
+#   3. servidor compilado para Windows (.exe de console)
+#   4. .deb do jogo para Linux
+#   5. .deb do servidor para Linux
+# So Windows e Linux. Os testes rodam antes e a release so e
+# publicada se eles passarem. Veja RELEASE.md para o que cada pacote
+# contem, como instalar e as limitacoes.
+#
+# Versionamento por commit:
+#   versao  = AAAA.MM.DD.<numero do run>   (ex.: 2026.12.24.42)
+#   tag     = v<versao>-<sha curto>        (ex.: v2026.12.24.42-abc1234)
+#   .deb    = <versao>+<sha curto>         (ex.: 2026.12.24.42+abc1234)
+# A data e a do commit (UTC) e o numero do run nao se repete, entao
+# cada commit tem uma versao unica e crescente. Reexecutar o mesmo
+# run mantem a mesma tag: se a release ja existir, os arquivos sao
+# reenviados por cima (--clobber) em vez de falhar ou duplicar.
+
+name: Release
+
+"on":
+  push:
+    branches: [main]
+  # Botao manual na aba Actions, para gerar a release do commit atual
+  # da main sem precisar de um commit novo (ex.: depois de corrigir o
+  # pipeline). O job de versao recusa rodar fora da main.
+  workflow_dispatch:
+
+# Por padrao, so leitura. Somente o job que publica a release recebe
+# permissao de escrita (contents: write), e so ele.
+permissions:
+  contents: read
+
+# Sem concurrency com cancelamento de proposito: cada commit da main
+# merece a sua release, entao um push novo NAO pode cancelar a
+# release do commit anterior. As tags sao unicas por commit, logo
+# execucoes em paralelo nao colidem.
+
+env:
+  SDL_VIDEODRIVER: dummy
+  SDL_AUDIODRIVER: dummy
+  PYTHONUTF8: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  # ---------------------------------------------------------- versao
+  version:
+    name: Calcular a versao deste commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+      deb-version: ${{ steps.calc.outputs.deb-version }}
+      sha-short: ${{ steps.calc.outputs.sha-short }}
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Calcular versao, tag e versao do .deb
+        id: calc
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Release so e gerada a partir da main (ref atual: $GITHUB_REF)." >&2
+            exit 1
+          fi
+          sha_short="${GITHUB_SHA::7}"
+          commit_date="$(git show -s --format=%cd --date=format-local:%Y.%m.%d "$GITHUB_SHA")"
+          version="${commit_date}.${GITHUB_RUN_NUMBER}"
+          {
+            echo "version=$version"
+            echo "tag=v${version}-${sha_short}"
+            echo "deb-version=${version}+${sha_short}"
+            echo "sha-short=$sha_short"
+          } >> "$GITHUB_OUTPUT"
+          echo "Versao: $version"
+          echo "Tag: v${version}-${sha_short}"
+        env:
+          TZ: UTC
+
+  # ---------------------------------------------------------- testes
+  # Mesma bateria do ci.yml: se qualquer combinacao falhar, nenhum
+  # pacote e publicado.
+  test:
+    name: Testes ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Instalar o Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Conferir a sintaxe dos modulos Python (py_compile)
+        run: >-
+          python -c "import glob, py_compile;
+          files = ['main.py', 'run_server.py']
+          + sorted(glob.glob('kart_acessivel/*.py'))
+          + sorted(glob.glob('tests/*.py'));
+          [py_compile.compile(f, doraise=True) for f in files];
+          print(len(files), 'modulos compilados sem erro de sintaxe')"
+
+      - name: Conferir a sintaxe dos scripts shell (bash -n)
+        if: runner.os == 'Linux'
+        run: |
+          for script in install.sh run.sh run_server.sh packaging/build_deb.sh; do
+            echo "bash -n $script"
+            bash -n "$script"
+          done
+
+      - name: Instalar as dependencias (pygame)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Rodar os testes automatizados
+        run: python -m unittest discover -s tests -v
+
+      - name: Smoke test do jogo, sem janela nem som (Linux)
+        if: runner.os == 'Linux'
+        env:
+          HOME: ${{ runner.temp }}/eternal-cart-home
+        run: |
+          mkdir -p "$HOME"
+          python main.py --smoke
+
+      - name: Smoke test do jogo, sem janela nem som (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          USERPROFILE: ${{ runner.temp }}\eternal-cart-home
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
+          python main.py --smoke
+
+  # --------------------------------------------------------- Windows
+  build-windows:
+    name: Pacotes de Windows (portatil, instalador e servidor)
+    needs: [version, test]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Instalar o Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      # O script instala pygame, PyInstaller, Pillow e tenta a voz
+      # opcional (accessible-output2, pyttsx3) sem quebrar o build.
+      # O Inno Setup ja vem nos runners windows-latest; se nao vier,
+      # o script tenta o Chocolatey.
+      - name: Compilar jogo e servidor e gerar zip + instalador
+        shell: pwsh
+        run: >-
+          .\packaging\build_exe.ps1
+          -Version "${{ needs.version.outputs.version }}"
+          -OutputDir dist
+
+      - name: Conferir os tres pacotes de Windows
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem dist -File
+          $files | ForEach-Object { Write-Host $_.Name }
+          if ($files.Count -ne 3) {
+            throw "Esperados 3 pacotes de Windows, encontrados $($files.Count)."
+          }
+
+      - name: Guardar os pacotes de Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacotes-windows
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  # ----------------------------------------------------------- Linux
+  build-linux:
+    name: Pacotes de Linux (.deb do jogo e do servidor)
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Gerar os dois .deb
+        run: |
+          chmod +x packaging/build_deb.sh
+          packaging/build_deb.sh "${{ needs.version.outputs.deb-version }}" dist
+
+      - name: Conferir o conteudo dos .deb
+        run: |
+          count="$(find dist -maxdepth 1 -name '*.deb' | wc -l)"
+          echo "Pacotes .deb encontrados: $count"
+          test "$count" -eq 2
+          for deb in dist/*.deb; do
+            echo "===== $deb ====="
+            dpkg-deb --info "$deb"
+            dpkg-deb --contents "$deb"
+          done
+
+      - name: Guardar os pacotes de Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacotes-linux
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  # --------------------------------------------------------- publicar
+  publish:
+    name: Publicar a release no GitHub
+    needs: [version, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Baixar o codigo (para a mensagem do commit)
+        uses: actions/checkout@v4
+
+      - name: Baixar os pacotes de Windows e de Linux
+        uses: actions/download-artifact@v4
+        with:
+          path: pacotes
+          merge-multiple: true
+
+      - name: Conferir que sao exatamente cinco pacotes
+        shell: bash
+        run: |
+          ls -l pacotes
+          count="$(find pacotes -maxdepth 1 -type f | wc -l)"
+          echo "Total de pacotes: $count"
+          if [ "$count" -ne 5 ]; then
+            echo "A release deve ter exatamente 5 pacotes." >&2
+            exit 1
+          fi
+
+      - name: Escrever as notas da release
+        shell: bash
+        run: |
+          commit_message="$(git log -1 --pretty=%B "$GITHUB_SHA")"
+          {
+            echo "Release automatica do commit \`$GITHUB_SHA\` na main."
+            echo
+            echo "## Commit"
+            echo
+            echo "$commit_message"
+            echo
+            echo "## Pacotes (versao $VERSION)"
+            echo
+            echo "1. \`eternal-cart-$VERSION-windows-x64-portable.zip\` - jogo portatil para Windows: descompacte e execute \`eternal-cart.exe\`, sem instalar."
+            echo "2. \`eternal-cart-$VERSION-windows-x64-setup.exe\` - instalador do jogo para Windows (atalhos e desinstalador)."
+            echo "3. \`eternal-cart-server-$VERSION-windows-x64.exe\` - servidor compilado para Windows (console; porta padrao 8765)."
+            echo "4. \`eternal-cart_${{ needs.version.outputs.deb-version }}_all.deb\` - jogo para Linux (Debian/Ubuntu): \`sudo apt install ./eternal-cart_*.deb\` e depois \`eternal-cart\`."
+            echo "5. \`eternal-cart-server_${{ needs.version.outputs.deb-version }}_all.deb\` - servidor para Linux: \`sudo apt install ./eternal-cart-server_*.deb\` e depois \`eternal-cart-server\`."
+            echo
+            echo "Detalhes, acessibilidade do instalador com NVDA e o alerta do SmartScreen: veja RELEASE.md no repositorio."
+            echo "Os executaveis de Windows ainda nao tem assinatura de codigo."
+          } > release-notes.md
+          cat release-notes.md
+
+      # Idempotente: se a tag/release deste commit ja existir (ex.:
+      # reexecucao do mesmo run), os cinco arquivos sao reenviados por
+      # cima e o job termina bem, sem duplicar release.
+      - name: Criar a release ou atualizar os arquivos dela
+        shell: bash
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG ja existe; reenviando os cinco pacotes."
+            gh release upload "$TAG" pacotes/* \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" pacotes/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Eternal Cart $VERSION (${{ needs.version.outputs.sha-short }})" \
+              --notes-file release-notes.md
+          fi
+          echo "Release publicada: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
