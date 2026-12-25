@@ -72,7 +72,7 @@ jobs:
       - name: Conferir a sintaxe dos scripts shell (bash -n)
         if: runner.os == 'Linux'
         run: |
-          for script in install.sh run.sh run_server.sh; do
+          for script in install.sh run.sh run_server.sh packaging/build_deb.sh; do
             echo "bash -n $script"
             bash -n "$script"
           done
