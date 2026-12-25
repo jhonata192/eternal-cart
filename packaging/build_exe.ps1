@@ -145,11 +145,11 @@ $ClientArgs = @(
 if (Test-Path "assets") {
     # assets vai para dentro do pacote mesmo que o codigo desenhe a
     # arte por conta propria hoje.
-    $ClientArgs += @("--add-data", "assets;assets")
+    $ClientArgs += @("--add-data", "$RootDir\assets;assets")
 }
 $ClientArgs += $IconArgs
 $ClientArgs += $CollectArgs
-$ClientArgs += @("main.py")
+$ClientArgs += @(Join-Path $RootDir "main.py")
 Invoke-Checked "Compilando o jogo com PyInstaller (one-folder, sem console)" $Python $ClientArgs
 
 if (-not (Test-Path (Join-Path $ClientDir "eternal-cart.exe"))) {
@@ -213,7 +213,7 @@ $ServerArgs = @(
     "--specpath", $BuildDir
 )
 $ServerArgs += $IconArgs
-$ServerArgs += @("run_server.py")
+$ServerArgs += @(Join-Path $RootDir "run_server.py")
 Invoke-Checked "Compilando o servidor com PyInstaller (arquivo unico, console)" $Python $ServerArgs
 
 $ServerExe = Join-Path $OutputDir "eternal-cart-server-$Version-windows-x64.exe"
