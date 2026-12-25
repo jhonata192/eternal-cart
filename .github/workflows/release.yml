@@ -301,6 +301,8 @@ jobs:
     steps:
       - name: Baixar o codigo (para a mensagem do commit)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Baixar os pacotes de Windows e de Linux
         uses: actions/download-artifact@v4
@@ -323,9 +325,28 @@ jobs:
         shell: bash
         run: |
           commit_message="$(git log -1 --pretty=%B "$GITHUB_SHA")"
+          # Changelog: commits desde a release anterior (tag v* mais
+          # recente antes deste commit); sem tag anterior, ultimos 20.
+          prev_tag="$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA^" 2>/dev/null || true)"
+          if [ -n "$prev_tag" ]; then
+            changelog="$(git log --pretty='- %s (%h)' "$prev_tag..$GITHUB_SHA")"
+            changelog_title="## O que mudou desde $prev_tag"
+          else
+            changelog="$(git log --pretty='- %s (%h)' -20 "$GITHUB_SHA")"
+            changelog_title="## O que mudou (commits recentes)"
+          fi
+          files_changed="$(git diff --stat "$GITHUB_SHA^" "$GITHUB_SHA" 2>/dev/null | tail -n 1 || true)"
           {
             echo "Release automatica do commit \`$GITHUB_SHA\` na main."
             echo
+            echo "$changelog_title"
+            echo
+            echo "$changelog"
+            echo
+            if [ -n "$files_changed" ]; then
+              echo "Arquivos neste commit: $files_changed"
+              echo
+            fi
             echo "## Commit"
             echo
             echo "$commit_message"
@@ -353,6 +374,8 @@ jobs:
             echo "Release $TAG ja existe; reenviando os cinco pacotes."
             gh release upload "$TAG" pacotes/* \
               --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --notes-file release-notes.md
           else
             gh release create "$TAG" pacotes/* \
               --repo "$GITHUB_REPOSITORY" \
