@@ -282,6 +282,9 @@ class NetClient:
         A resposta chega como mensagem ``joined`` (ou ``error``). Ao
         entrar, ``room_track_index``/``room_laps``/``room_difficulty``
         já refletem a pista e as voltas escolhidas pelo anfitrião.
+        Entrar durante uma corrida é recusado, mas entrar depois que ela
+        terminou (sala aguardando revanche) é permitido e o jogador já
+        participa da revanche.
         """
         code = (code or "").strip()
         if not code:

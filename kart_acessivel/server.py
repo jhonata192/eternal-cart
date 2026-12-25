@@ -47,7 +47,9 @@ Servidor -> cliente:
 
 Regras: salas com código de 4 letras maiúsculas, no máximo 8 jogadores;
 a corrida só começa pelo anfitrião e com pelo menos 1 jogador (treino solo
-online é permitido); entrar após o início é recusado; desconexão remove o
+online é permitido); entrar durante a corrida é recusado, mas após o fim
+(``finished``, aguardando revanche) é permitido e o novo jogador já entra
+na revanche; desconexão remove o
 jogador (se o anfitrião sair, outro jogador vira anfitrião e todos recebem
 ``room_update``; sala vazia é apagada). Depois que o primeiro jogador
 termina, os demais têm um prazo (60 s por padrão, ``dnf_timeout``) para
@@ -61,9 +63,13 @@ ociosidade e tempo de envio por cliente (cliente lento é desconectado sem
 travar o broadcast da sala).
 
 Arquitetura: uma thread de leitura e uma de envio por cliente conectado
-(fila de saída limitada: enviar nunca bloqueia quem faz broadcast) e,
-durante a corrida, uma thread de tick por sala a 20 Hz com ``dt`` real
-limitado. A simulação em si fica em ``kart_acessivel.race.OnlineRace`` e as
+(fila de saída limitada e buffer de envio pequeno: enviar nunca bloqueia
+quem faz broadcast e quem para de ler é desconectado em poucos segundos)
+e, durante a corrida, uma thread de tick por sala a 20 Hz com passo fixo
+e recuperação de atraso (ticks atrasados rodam em seguida, até um teto,
+para a taxa média do broadcast se manter em 20 Hz sob carga). O snapshot
+é serializado uma única vez por tick para todos os jogadores. A
+simulação em si fica em ``kart_acessivel.race.OnlineRace`` e as
 pistas em ``kart_acessivel.track.get_tracks()``; este módulo só cuida de
 rede e salas.
 """
@@ -104,7 +110,8 @@ DEFAULT_HOST = "0.0.0.0"  # IPv4: todas as redes locais.
 DEFAULT_PORT = 8765
 MAX_PLAYERS = 8
 TICK_HZ = 20.0
-MAX_DT = 0.1  # Limite do dt real de um tick (evita "teleporte" após travadas).
+MAX_CATCHUP_TICKS = 4  # Ticks de recuperação por acordada do loop de tick
+                       # (atraso maior é descartado, sem "teleporte").
 MAX_LINE_BYTES = 64 * 1024  # Tamanho máximo de uma mensagem do cliente.
 MAX_NAME_LEN = 24
 MIN_LAPS = 1
@@ -121,7 +128,13 @@ MAX_MESSAGES_PER_SECOND = 120  # por conexão (input a 20 Hz cabe folgado).
 JOIN_FAILURE_LIMIT = 5       # códigos errados por conexão na janela...
 JOIN_IP_FAILURE_LIMIT = 20   # ...e por IP (somando as conexões dele)...
 JOIN_FAILURE_WINDOW = 60.0   # ...nesta janela, em segundos; depois, espera.
-MAX_OUTBOX_MESSAGES = 256    # fila de saída por cliente (cliente lento cai).
+MAX_OUTBOX_MESSAGES = 64     # fila de saída por cliente (cliente lento cai:
+                             # 64 mensagens ≈ 3,2 s de estados a 20 Hz).
+SEND_BUFFER_BYTES = 16 * 1024  # SO_SNDBUF por cliente: buffer de kernel
+                             # pequeno faz o cliente que não lê travar o
+                             # envio em ~1 s (e cair pelo send_timeout/fila),
+                             # em vez de absorver minutos de estados no
+                             # buffer padrão do sistema operacional.
 
 # Dificuldades aceitas (com/sem acento e em inglês), normalizadas.
 _DIFFICULTIES = {
@@ -168,12 +181,7 @@ def _clean_steer(raw: object) -> float:
 
 
 def _jsonable(value: object) -> object:
-    """Garante que snapshot/eventos vindos da corrida possam virar JSON."""
-    try:
-        json.dumps(value)
-        return value
-    except (TypeError, ValueError):
-        pass
+    """Versão serializável de ``value`` (só usada se o dumps direto falhar)."""
     if isinstance(value, dict):
         return {str(k): _jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -183,10 +191,50 @@ def _jsonable(value: object) -> object:
     return str(value)
 
 
+def _dumps(message: object) -> bytes:
+    """Serializa uma mensagem (JSON + newline) uma única vez.
+
+    Caminho rápido: ``json.dumps`` direto. Se a corrida devolver algo não
+    serializável, sanitiza com :func:`_jsonable` e tenta de novo — sem
+    pagar um dumps de teste a cada mensagem do broadcast.
+    """
+    try:
+        text = json.dumps(message, ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = json.dumps(_jsonable(message), ensure_ascii=False)
+    return (text + "\n").encode("utf-8")
+
+
 def _version_ok(raw: object) -> bool:
     """``True`` se ``raw`` é exatamente a versão atual do protocolo."""
     return (isinstance(raw, int) and not isinstance(raw, bool)
             and raw == PROTOCOL_VERSION)
+
+
+def _peer_window_closed(sock: socket.socket) -> bool:
+    """``True`` se o cliente parou de ler e a janela TCP dele fechou.
+
+    Só no Linux (``TCP_INFO``): janela de recepção zerada com dados
+    ainda não enviados significa que o buffer do cliente encheu — ele
+    está vários segundos atrasado nos estados e não vai se recuperar
+    em tempo útil. Detectar isso corta o cliente lento na hora, sem
+    esperar o ``send_timeout`` do envio bloqueado. Em outras
+    plataformas devolve ``False`` e valem a fila limitada e o timeout.
+    """
+    tcp_info = getattr(socket, "TCP_INFO", None)
+    if tcp_info is None:
+        return False
+    try:
+        data = sock.getsockopt(socket.IPPROTO_TCP, tcp_info, 256)
+    except OSError:
+        return False
+    if len(data) < 232:  # struct tcp_info antiga/curta demais
+        return False
+    # Offsets estáveis do struct tcp_info do kernel (só cresce no fim):
+    # tcpi_notsent_bytes em 144, tcpi_snd_wnd em 228.
+    notsent = int.from_bytes(data[144:148], "little")
+    snd_wnd = int.from_bytes(data[228:232], "little")
+    return snd_wnd == 0 and notsent > 0
 
 
 def _version_error(raw: object) -> str:
@@ -209,7 +257,8 @@ class _Client:
                  "input", "alive", "protocol_version", "last_seen",
                  "last_input_at", "msg_times", "join_failures",
                  "flush_closing", "_outbox", "_out_cond", "_closed",
-                 "_sender_thread", "_last_rate_error_at")
+                 "_sender_thread", "_last_rate_error_at",
+                 "_closed_window_ticks")
 
     def __init__(self, sock: socket.socket, addr,
                  send_timeout: float = DEFAULT_SEND_TIMEOUT) -> None:
@@ -232,11 +281,24 @@ class _Client:
         self._out_cond = threading.Condition()
         self._closed = False
         self._last_rate_error_at = 0.0
+        self._closed_window_ticks = 0  # ticks seguidos com janela fechada
         try:
             # Vale para recv (acorda p/ checar ociosidade) e sendall
             # (cliente que não lê é cortado em vez de travar a sala).
             sock.settimeout(max(0.1, float(send_timeout)))
         except (OSError, ValueError):
+            pass
+        try:
+            # Buffer de envio pequeno de propósito: com o buffer padrão
+            # (megabytes), um cliente que para de ler absorve ~1 minuto
+            # de estados no kernel antes de o sendall travar e o
+            # send_timeout cortar a conexão. Com 16 KiB ele trava em
+            # cerca de 1 s de estados e é desconectado logo em seguida
+            # (timeout de envio ou fila de saída cheia). Para quem lê
+            # normalmente, 16 KiB sobra: são ~1-2 KiB a 20 Hz.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF,
+                            SEND_BUFFER_BYTES)
+        except OSError:
             pass
         self._sender_thread = threading.Thread(
             target=self._sender_loop, name=f"kart-send-{addr}", daemon=True)
@@ -246,8 +308,14 @@ class _Client:
 
     def send(self, message: dict) -> bool:
         """Enfileira a mensagem para envio; nunca bloqueia quem chama."""
-        data = (json.dumps(_jsonable(message), ensure_ascii=False)
-                + "\n").encode("utf-8")
+        return self.send_bytes(_dumps(message))
+
+    def send_bytes(self, data: bytes) -> bool:
+        """Enfileira bytes já serializados (broadcast serializa 1 vez só).
+
+        Nunca bloqueia quem chama: se a fila encher, o cliente é lento
+        demais e é desconectado, sem travar a sala.
+        """
         drop = False
         with self._out_cond:
             if self._closed or self.flush_closing or not self.alive:
@@ -277,8 +345,7 @@ class _Client:
         A thread de envio fecha o socket ao esvaziar a fila, então o erro
         chega ao cliente antes da desconexão.
         """
-        data = (json.dumps(_jsonable(message), ensure_ascii=False)
-                + "\n").encode("utf-8")
+        data = _dumps(message)
         with self._out_cond:
             if self._closed:
                 return False
@@ -347,7 +414,8 @@ class _Room:
 
     __slots__ = ("code", "track_index", "difficulty", "laps", "state",
                  "players", "host_id", "race", "lock", "tick_thread",
-                 "closed", "finish_times", "finish_deadline", "dnf_ids")
+                 "closed", "finish_times", "finish_deadline", "dnf_ids",
+                 "finished_entries")
 
     def __init__(self, code: str, track_index: int, difficulty: str,
                  laps: int) -> None:
@@ -367,6 +435,10 @@ class _Room:
         # Prazo (monotonic) p/ os restantes terminarem após o 1º chegar.
         self.finish_deadline: float | None = None
         self.dnf_ids: set[str] = set()  # quem foi cortado pelo prazo.
+        # player_id -> resultado de quem já terminou. Guardado à parte
+        # para quem termina e desconecta continuar nos resultados (e o
+        # prazo dos demais continuar valendo sem ele na corrida).
+        self.finished_entries: dict[str, dict] = {}
 
     def info(self) -> dict:
         """Dicionário público da sala (chamar com ``lock`` adquirido)."""
@@ -724,8 +796,9 @@ class KartServer:
         with room.lock:
             message = {"type": "room_update", "room": room.info()}
             players = list(room.players)
+        data = _dumps(message)  # serializa uma vez para todos
         for player in players:
-            player.send(message)
+            player.send_bytes(data)
 
     def _on_create_room(self, client: _Client, message: dict) -> None:
         if client.room is not None:
@@ -858,7 +931,11 @@ class KartServer:
         with room.lock:
             if room.closed:
                 error = "Esta sala já foi encerrada."
-            elif room.state != "lobby":
+            elif room.state == "racing":
+                # Durante a corrida não entra ninguém; mas em "finished"
+                # (corrida encerrada, aguardando revanche) entrar é
+                # permitido: o novo jogador já participa da revanche que
+                # o anfitrião iniciar, como numa sala de espera comum.
                 error = ("A corrida desta sala já começou; não é possível "
                          "entrar agora. Peça um novo código ou aguarde a "
                          "próxima sala.")
@@ -942,6 +1019,11 @@ class KartServer:
             snapshot = {"state": "finished", "countdown": 0,
                         "time": 0, "players": []}
         enriched = dict(snapshot)
+        # Floats arredondados: snapshot menor no fio (e mais barato de
+        # serializar a 20 Hz) sem perder precisão útil para o cliente.
+        for key in ("time", "countdown"):
+            if isinstance(enriched.get(key), float):
+                enriched[key] = round(enriched[key], 3)
         enriched["track_index"] = room.track_index
         enriched["laps"] = room.laps
         enriched["difficulty"] = room.difficulty
@@ -951,13 +1033,16 @@ class KartServer:
             enriched["finish_deadline_in"] = None
         else:
             moment = time.monotonic() if now is None else now
-            enriched["finish_deadline_in"] = max(
-                0.0, room.finish_deadline - moment)
+            enriched["finish_deadline_in"] = round(max(
+                0.0, room.finish_deadline - moment), 3)
         players = []
         for entry in snapshot.get("players") or []:
             if isinstance(entry, dict):
                 entry = dict(entry)
                 entry["dnf"] = entry.get("id") in room.dnf_ids
+                for key in ("distance", "lateral", "speed"):
+                    if isinstance(entry.get(key), float):
+                        entry[key] = round(entry[key], 3)
             players.append(entry)
         enriched["players"] = players
         return enriched
@@ -997,8 +1082,9 @@ class KartServer:
             room.finish_times = {}
             room.finish_deadline = None
             room.dnf_ids = set()
-            snapshot = _jsonable(self._enrich_snapshot(
-                room, race.snapshot(), now=now))
+            room.finished_entries = {}
+            snapshot = self._enrich_snapshot(
+                room, race.snapshot(), now=now)
             players = list(room.players)
             tick = threading.Thread(target=self._tick_loop, args=(room,),
                                     name=f"kart-tick-{room.code}",
@@ -1007,22 +1093,43 @@ class KartServer:
         log.info("Corrida iniciada na sala %s com %d jogador(es)",
                  room.code, len(players))
         self._broadcast_room(room)
+        started = _dumps({"type": "race_started", "snapshot": snapshot})
         for player in players:
-            player.send({"type": "race_started", "snapshot": snapshot})
+            player.send_bytes(started)
         tick.start()
 
     def _tick_loop(self, room: _Room) -> None:
+        """Tick a 20 Hz com passo fixo e recuperação de atraso.
+
+        O tempo decorrido entra num acumulador e cada tick consome um
+        período (``dt`` fixo de 1/20 s). Se o ``sleep`` acordar tarde —
+        sistema carregado, escalonador com granularidade grossa, pausa
+        da VM — os ticks atrasados são executados em seguida (até
+        ``MAX_CATCHUP_TICKS`` por vez), então a taxa média do broadcast
+        continua 20 Hz em vez de cair para a taxa de acordada do sleep.
+        Atraso maior que o teto é descartado (a simulação atrasa um
+        pouco em relação ao relógio, sem "teleportar" nem entrar em
+        espiral de recuperação).
+        """
         period = 1.0 / TICK_HZ
         last = time.monotonic()
+        accumulator = period  # primeiro tick imediato, como antes
         while not self._stopping.is_set():
-            tick_start = time.monotonic()
-            dt = min(max(tick_start - last, 0.0), MAX_DT)
-            last = tick_start
-            if not self._tick_once(room, dt):
-                return  # corrida terminou ou sala foi fechada
-            elapsed = time.monotonic() - tick_start
-            if elapsed < period:
-                time.sleep(period - elapsed)
+            now = time.monotonic()
+            accumulator += min(max(now - last, 0.0),
+                               period * MAX_CATCHUP_TICKS)
+            last = now
+            steps = 0
+            while accumulator >= period and steps < MAX_CATCHUP_TICKS:
+                if not self._tick_once(room, period):
+                    return  # corrida terminou ou sala foi fechada
+                accumulator -= period
+                steps += 1
+            if accumulator >= period:
+                accumulator = 0.0  # atraso excessivo: ressincroniza
+            wait = period - accumulator
+            if wait > 0:
+                time.sleep(wait)
 
     def _tick_once(self, room: _Room, dt: float) -> bool:
         """Um passo da simulação + broadcast. False = parar a thread."""
@@ -1048,7 +1155,7 @@ class KartServer:
                 player.input["use_item"] = False  # consumido neste tick
             try:
                 events_by_player = race.update(dt, inputs) or {}
-                snapshot = _jsonable(race.snapshot())
+                snapshot = race.snapshot()
             except Exception:
                 log.exception("Erro na simulação da sala %s", room.code)
                 snapshot = {"state": "finished", "countdown": 0,
@@ -1061,13 +1168,27 @@ class KartServer:
             finished_all = self._is_finished(snapshot)
             any_finished = any(isinstance(p, dict) and p.get("finished")
                                for p in snap_players)
-            if (not finished_all and any_finished
-                    and self.dnf_timeout is not None):
-                if room.finish_deadline is None:
+            # Retém o resultado de quem terminou: se ele desconectar,
+            # continua nos resultados finais mesmo fora da corrida.
+            for entry in snap_players:
+                if (isinstance(entry, dict) and entry.get("finished")
+                        and entry.get("id") is not None):
+                    room.finished_entries.setdefault(entry["id"], {
+                        "id": entry["id"],
+                        "name": entry.get("name") or "Jogador",
+                        "position": entry.get("position"),
+                        "time": room.finish_times.get(entry["id"]),
+                        "dnf": False,
+                    })
+            if not finished_all and self.dnf_timeout is not None:
+                if room.finish_deadline is None and any_finished:
                     # Primeiro chegou: começa o prazo dos restantes.
                     room.finish_deadline = now + self.dnf_timeout
                     deadline_event = True
-                elif now >= room.finish_deadline:
+                elif (room.finish_deadline is not None
+                        and now >= room.finish_deadline):
+                    # Vale mesmo se quem terminou já desconectou: o
+                    # prazo não depende de ele continuar na corrida.
                     dnf_forced = True
             if dnf_forced:
                 room.dnf_ids = {p.get("id") for p in snap_players
@@ -1084,6 +1205,7 @@ class KartServer:
                                              finished=finished)
             finish_times = dict(room.finish_times)
             dnf_ids = set(room.dnf_ids)
+            finished_entries = dict(room.finished_entries)
         if not isinstance(events_by_player, dict):
             events_by_player = {}
         global_events = events_by_player.get("_global") or []
@@ -1100,6 +1222,10 @@ class KartServer:
         positions = {p.get("id"): p.get("position")
                      for p in snapshot.get("players") or []
                      if isinstance(p, dict)}
+        # O snapshot é o mesmo para todos: serializa uma vez e monta a
+        # mensagem de cada jogador só com os eventos dele. Antes, cada
+        # jogador pagava dois dumps completos do snapshot por tick.
+        snapshot_json = _dumps(snapshot)[:-1]  # sem o newline final
         for player in players:
             own = events_by_player.get(player.player_id) or []
             if not isinstance(own, list):
@@ -1109,17 +1235,36 @@ class KartServer:
                 own.append(["dnf", {
                     "position": positions.get(player.player_id),
                     "reason": "timeout"}])
-            player.send({"type": "state", "snapshot": snapshot,
-                         "events": _jsonable(own + global_events)})
+            events_json = _dumps(own + global_events)[:-1]
+            player.send_bytes(
+                b'{"type": "state", "snapshot": ' + snapshot_json
+                + b', "events": ' + events_json + b"}\n")
+        if not finished:
+            # Cliente que parou de ler: a janela TCP dele fecha e os
+            # estados param de sair. Corta logo (janela fechada por
+            # ~0,25 s), sem esperar o send_timeout do envio bloqueado;
+            # a remoção da sala e o room_update acontecem na thread de
+            # leitura dele, como numa desconexão comum.
+            for player in players:
+                if _peer_window_closed(player.sock):
+                    player._closed_window_ticks += 1
+                    if player._closed_window_ticks >= 5:
+                        log.info("Cliente %s desconectado: parou de ler "
+                                 "(janela TCP fechada).", player.addr)
+                        player.close(force=True)
+                else:
+                    player._closed_window_ticks = 0
         if finished:
             results = self._results(snapshot, players, finish_times,
-                                    dnf_ids)
+                                    dnf_ids, finished_entries)
             log.info("Corrida encerrada na sala %s%s", room.code,
                      " (DNF por prazo)" if dnf_forced else "")
+            finished_msg = _dumps({"type": "race_finished",
+                                   "results": results,
+                                   "snapshot": snapshot,
+                                   "dnf": sorted(dnf_ids)})
             for player in players:
-                player.send({"type": "race_finished", "results": results,
-                             "snapshot": snapshot,
-                             "dnf": sorted(dnf_ids)})
+                player.send_bytes(finished_msg)
             self._broadcast_room(room)
             return False
         return True
@@ -1167,7 +1312,8 @@ class KartServer:
     @staticmethod
     def _results(snapshot: object, players: list[_Client],
                  finish_times: dict | None = None,
-                 dnf_ids: set | frozenset = frozenset()) -> list[dict]:
+                 dnf_ids: set | frozenset = frozenset(),
+                 finished_entries: dict | None = None) -> list[dict]:
         finish_times = finish_times or {}
         names = {p.player_id: p.name for p in players}
         entries = []
@@ -1194,17 +1340,34 @@ class KartServer:
                                                            "Jogador"),
                     "position": entry.get("position"),
                     # DNF não terminou: sem tempo de chegada.
-                    "time": None if dnf else finish_time,
+                    "time": (None if dnf or finish_time is None
+                             else round(finish_time, 3)),
                     "dnf": dnf,
                 })
+        # Quem terminou e desconectou não está mais no snapshot, mas
+        # continua nos resultados com a posição/tempo da chegada.
+        seen = {e["id"] for e in entries}
+        for player_id, retained in (finished_entries or {}).items():
+            if player_id not in seen:
+                entry = dict(retained)
+                if isinstance(entry.get("time"), (int, float)):
+                    entry["time"] = round(float(entry["time"]), 3)
+                entries.append(entry)
         if not entries:  # snapshot inesperado: usa a ordem da sala
             entries = [{"id": p.player_id, "name": p.name,
                         "position": i + 1, "time": None, "dnf": False}
                        for i, p in enumerate(players)]
-        # Quem terminou vem antes; entre DNF, vale a posição na pista
-        # (distância) no momento do corte.
-        entries.sort(key=lambda e: (e["dnf"], e["position"] is None,
-                                    e["position"] or 0))
+        # Quem terminou vem antes, ordenado pelo tempo de chegada (a
+        # posição no snapshot muda quando alguém sai da corrida); entre
+        # DNF, vale a posição na pista no momento do corte.
+        def order(entry: dict) -> tuple:
+            if entry["dnf"]:
+                return (True, entry["position"] is None,
+                        entry["position"] or 0)
+            if entry["time"] is not None:
+                return (False, False, entry["time"])
+            return (False, True, entry["position"] or 0)
+        entries.sort(key=order)
         for index, entry in enumerate(entries):
             entry["position"] = index + 1
         return entries

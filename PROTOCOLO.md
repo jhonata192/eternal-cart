@@ -85,8 +85,13 @@ conectar.
 
 - `code`: código de 4 letras da sala (maiúsculas/minúsculas tanto faz).
 - Máximo de **8 jogadores** por sala.
-- Entrar depois que a corrida começou é recusado com `error` explicando o
-  motivo (o mesmo vale para sala cheia ou código inexistente).
+- Entrar **durante** a corrida (`state: "racing"`) é recusado com `error`
+  explicando o motivo (o mesmo vale para sala cheia ou código
+  inexistente). Depois que a corrida termina (`state: "finished"`,
+  aguardando revanche), entrar é **permitido**: o novo jogador recebe
+  `joined` com o estado da sala, todos recebem `room_update` e ele já
+  participa da revanche que o anfitrião iniciar (entra com `ready`
+  desmarcado, como qualquer jogador na espera).
 - Tentativas que falham são contadas (por conexão e por IP): estourado o
   limite, novas tentativas são recusadas com `error` pedindo para aguardar
   alguns segundos. Ver "Limites e proteção".
@@ -114,8 +119,9 @@ pronto de novo (desmarcar também funciona).
 Somente o **anfitrião** pode iniciar, e basta **1 jogador** na sala —
 treino solo online é permitido. Não é obrigatório que todos estejam
 prontos. Após o término de uma corrida (`race_finished`), o anfitrião pode
-enviar `start` de novo para uma revanche com os mesmos jogadores, na mesma
-pista e voltas.
+enviar `start` de novo para uma revanche na mesma pista e voltas, com quem
+estiver na sala — inclusive quem entrou depois do fim da corrida anterior
+(ver "Entrar em uma sala").
 
 ### Enviar comandos (durante a corrida)
 
@@ -323,12 +329,17 @@ A mensagem é um texto em português, pronto para ser falado ao jogador.
   "Corrida encerrada".
 - **Desconexão durante a corrida**: o jogador é removido da sala e da
   corrida; os demais continuam normalmente. Se o primeiro a terminar
-  desconectar, o prazo dos demais continua valendo.
-- **Simulação**: uma thread de tick por sala em corrida, a 20 Hz, com o
-  `dt` real entre ticks limitado a 0,1 s (travadas não fazem o kart
-  "teleportar"). Uma thread de leitura e uma de envio por cliente
-  conectado; o envio passa por fila limitada, então um cliente lento não
-  trava o broadcast da sala (ele é desconectado).
+  desconectar, o prazo dos demais continua valendo e ele continua nos
+  `results` finais, com a posição e o tempo da chegada.
+- **Simulação**: uma thread de tick por sala em corrida, a 20 Hz, com
+  passo fixo de 1/20 s e recuperação de atraso: se o sistema acordar a
+  thread tarde (carga, escalonador), os ticks atrasados rodam em seguida
+  (até 4 por vez; atraso maior é descartado, sem o kart "teleportar"),
+  mantendo a taxa média do broadcast em ~20 Hz. O snapshot de cada tick é
+  serializado uma única vez para todos os jogadores. Uma thread de
+  leitura e uma de envio por cliente conectado; o envio passa por fila
+  limitada com buffer de socket pequeno, então um cliente lento não trava
+  o broadcast da sala e é desconectado em poucos segundos.
 - **Validação**: nomes são limpos/limitados, `steer` é limitado a
   [-1, 1], voltas a [1, 10], e qualquer campo com tipo errado gera `error`
   ou é tratado como neutro (no caso de `input`, para não gerar spam de
@@ -348,7 +359,7 @@ Valores padrão; todos configuráveis no construtor de `KartServer`
 | Tentativas de entrar que falham (`join_failure_limit` por conexão, `join_ip_failure_limit` por IP, janela `join_failure_window`) | 5 / 20 em 60 s | Novas tentativas de `join_room` são recusadas com `error` pedindo para aguardar os segundos restantes da janela (a espera não se prorroga com tentativas recusadas). Isso dificulta adivinhar o código de 4 letras por força bruta. |
 | Ociosidade (`idle_timeout`) | 180 s sem nenhuma mensagem | `error` de ociosidade e desconexão. O `NetClient` manda `ping` a cada ~25 s, então jogador esperando na sala não cai. |
 | Input velho (`input_timeout`) | 2 s sem input novo | O comando volta ao neutro. |
-| Envio por cliente (`send_timeout`) | 2 s | Cliente que não lê (ou lê devagar demais) é desconectado; a fila de saída dele é limitada (256 mensagens) e o broadcast dos outros não espera por ele. |
+| Envio por cliente (`send_timeout`) | 2 s | Cliente que não lê (ou lê devagar demais) é desconectado em poucos segundos: o buffer de envio do socket é pequeno (16 KiB, para não absorver minutos de estados no kernel), a fila de saída é limitada (64 mensagens ≈ 3,2 s de estados), no Linux a janela TCP fechada do cliente é detectada e corta a conexão sem esperar o timeout, e o broadcast dos outros não espera por ele. |
 | Linha gigante | 64 KiB | Um único `error`, descarte até a próxima quebra de linha e ressincronização. |
 | Prazo de DNF (`dnf_timeout`) | 60 s após o 1º terminar | Corrida encerra com DNF dos restantes. |
 
@@ -371,7 +382,9 @@ Valores padrão; todos configuráveis no construtor de `KartServer`
    terminar — o evento global `finish_deadline` avisa e
    `finish_deadline_in` conta no snapshot.
 7. Ao final, os dois recebem `race_finished` com posições, tempos e DNFs,
-   e um `room_update` com `state: "finished"` e pronto zerado. Ana pode
+   e um `room_update` com `state: "finished"` e pronto zerado. Nesse
+   ponto outra pessoa pode entrar na sala com o mesmo código e já
+   participar da revanche. Ana pode
    enviar `start` de novo para revanche, ou cada um envia
    `leave`/desconecta. Se Ana sair antes, Bruno vira anfitrião pelo
    `room_update` e pode iniciar ele mesmo.
