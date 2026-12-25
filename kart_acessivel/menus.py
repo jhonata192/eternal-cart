@@ -41,12 +41,21 @@ __all__ = [
 
 @dataclass
 class MenuItem:
-    """Um item de menu: rótulo falável, ação interna e valor opcional."""
+    """Um item de menu: rótulo falável, ação interna e valor opcional.
+
+    ``shortcut`` é a tecla de resposta direta mostrada no botão
+    (ex.: "S"/"N" na primeira tela) e ``recommended`` marca a opção
+    recomendada. São conceitos separados do foco/seleção atual
+    (``Menu.index``): a interface desenha recomendação, atalho e
+    foco com sinais visuais distintos, sem depender só de cor.
+    """
 
     label: str
     action: str
     value: Any = None
     description: str = ""
+    shortcut: str = ""
+    recommended: bool = False
 
 
 class Menu:
@@ -128,6 +137,8 @@ def accessibility_menu() -> Menu:
                 "Sim, ativar acessibilidade",
                 "accessibility_on",
                 value=True,
+                shortcut="S",
+                recommended=True,
                 description=(
                     "Ativa o leitor de tela, como o NVDA no Windows e o "
                     "Orca no Linux, a voz do jogo e o áudio posicional "
@@ -139,6 +150,7 @@ def accessibility_menu() -> Menu:
                 "Não, desativar acessibilidade",
                 "accessibility_off",
                 value=False,
+                shortcut="N",
                 description=(
                     "Joga sem leitor de tela, sem a voz de acessibilidade "
                     "e sem áudio posicional. A escolha fica salva. Se "

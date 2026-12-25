@@ -278,6 +278,7 @@ class _FbSpeech:
 class _FbSoundBank:
     def __init__(self, volume=1.0):
         self.volume = volume
+        self.current_music = None
 
     def play(self, name, pan=0.0, volume=1.0):
         pass
@@ -299,6 +300,14 @@ class _FbSoundBank:
 
     def stop_all(self):
         pass
+
+    def play_music(self, name, fade_ms=800):
+        self.current_music = name
+        return True
+
+    def stop_music(self, fade_ms=600):
+        self.current_music = None
+        return True
 
     def set_volume(self, volume):
         self.volume = volume
@@ -1190,6 +1199,10 @@ class Game:
 
         self.state = ST_MAIN
         self.menu = None
+        # Música de abertura/logo: segura o tema de intro por alguns
+        # segundos na abertura (ou até a pergunta de acessibilidade
+        # ser respondida) antes de trocar pelo loop do menu.
+        self._intro_music_until = 0.0
         self.running = True
         self.frame = 0
 
@@ -1730,6 +1743,29 @@ class Game:
         except Exception:
             return False
 
+    def _music(self, name):
+        """Música real de abertura/menu (baixa, com ducking sob a voz).
+
+        Só a chamada: ganho, ducking, volume/mudo (``fx_volume``) e
+        fade são do ``SoundBank.play_music`` em audio.py.
+        """
+        method = getattr(self.sounds, "play_music", None)
+        if callable(method):
+            try:
+                return method(name)
+            except Exception:
+                return False
+        return False
+
+    def _music_stop(self):
+        method = getattr(self.sounds, "stop_music", None)
+        if callable(method):
+            try:
+                return method()
+            except Exception:
+                return False
+        return False
+
     def play_positional(self, name, rel_distance=0.0, rel_lateral=0.0,
                         volume=1.0):
         """Toca ``name`` posicionado (áudio 3D) em relação ao jogador.
@@ -2124,6 +2160,15 @@ class Game:
     def _set_menu(self, state, menu, announce=True):
         self.state = state
         self.menu = menu
+        # Música por tela: intro/logo na pergunta de acessibilidade da
+        # primeira abertura (até ela ser respondida); loop discreto e
+        # mais baixo do menu nas demais telas de menu/pausa/resultado.
+        # Na abertura de quem já respondeu, o intro segura alguns
+        # segundos (ver run/_update) antes de virar música de menu.
+        if state == ST_ACCESSIBILITY:
+            self._music("intro")
+        elif time.monotonic() >= self._intro_music_until:
+            self._music("menu")
         if announce and menu is not None:
             self.speak(self._menu_announcement(menu))
 
@@ -2243,9 +2288,16 @@ class Game:
 
     # -- laço principal --------------------------------------------------------
     def run(self):
+        # Musiquinha real de abertura/logo desde o início; na primeira
+        # abertura ela fica (baixa, duckada sob a fala) até a pergunta
+        # de acessibilidade ser respondida, e aí troca pelo loop do
+        # menu. Quem já respondeu ouve o intro por ~7 s no menu
+        # principal e depois o loop do menu.
+        self._music("intro")
         if self.accessibility_enabled is None:
             self._show_accessibility_question()
         else:
+            self._intro_music_until = time.monotonic() + 7.0
             self._set_menu(ST_MAIN, main_menu(), announce=False)
             self.speak(
                 f"Bem-vindo ao {GAME_NAME}! Corrida de kart feita para você "
@@ -3045,6 +3097,8 @@ class Game:
         except TypeError:
             self.race = Race(track, self.selected_difficulty, laps, 7)
         self.state = ST_RACE
+        self._intro_music_until = 0.0
+        self._music_stop()  # corrida sem música de menu por cima
         self._last_position = getattr(self.race, "position", None)
         self._use_item_pressed = False
         self._reset_race_audio_state()
@@ -3063,6 +3117,7 @@ class Game:
 
     def _resume_race(self):
         self.state = ST_RACE
+        self._music_stop()
         self._engine_start()
         self.speak("Corrida retomada!")
 
@@ -3085,6 +3140,12 @@ class Game:
 
     def _update(self, dt):
         self._flush_pending_speech()
+        if (self._intro_music_until
+                and time.monotonic() >= self._intro_music_until
+                and self.state not in (ST_RACE, ST_ONLINE_RACE,
+                                       ST_ACCESSIBILITY)):
+            self._intro_music_until = 0.0
+            self._music("menu")
         if self.state == ST_RACE and self.race is not None:
             steer, accelerate, brake, use_item = self._read_driving_input()
             try:
@@ -3983,6 +4044,8 @@ class Game:
         if self.state == ST_ONLINE_RACE:
             return
         self.state = ST_ONLINE_RACE
+        self._intro_music_until = 0.0
+        self._music_stop()
         self._online_last_position = None
         self._online_last_lap = None
         self._online_last_countdown = None
@@ -4612,48 +4675,30 @@ class Game:
                                    y + (height - logo_h) // 2))
         return True
 
-    def _draw_logo_panel(self, top=30):
-        """Logo sobre painel escuro opaco; devolve o y logo abaixo.
+    def _draw_logo_panel(self, top=18):
+        """Logo direto sobre o céu da cena hero, sem caixa empilhada.
 
-        Menu principal e primeira tela: nunca logo solto sobre céu,
-        nuvem e sol. Com lockup compacto usa a faixa larga dele; sem,
-        logo completo na proporção desenhada + slogan do cliente a
-        25 px ou mais (omitido se não couber na largura).
+        A cena de fundo já é azul-marinho no topo, então o lockup
+        compacto entra sem painel (``panel=False``), alinhado à
+        esquerda; o estado da acessibilidade ocupa o canto direito
+        e o kart hero, a direita da composição. Devolve o y abaixo
+        do logo. Sem art.py, devolve None (o cliente desenha título).
         """
         if _art_mod is None:
             return None
-        compact = self._compact_logo_fn()
-        if compact is not None:
-            aspect = self._compact_logo_aspect()
-            logo_w = 520
-            logo_h = int(logo_w / aspect) if aspect else 158
-            logo_h = max(120, min(190, logo_h))
-            panel_w = logo_w + 40
-            center_x = self._header_center_x(panel_w)
-            panel = (center_x - panel_w // 2, top, panel_w, logo_h + 28)
-            self._panel(panel, alpha=248)
-            if self._draw_logo((panel[0] + 20, top + 14, logo_w, logo_h),
-                               subtitle=True):
-                return panel[1] + panel[3]
-            return None
-        logo_w, logo_h = 400, int(400 / self._LOGO_ASPECT)  # 400x173
-        slogan_font = self.font_tiny  # >= 25, escalado na baixa visão
-        slogan_w = slogan_font.size(self._SLOGAN)[0]
-        show_slogan = slogan_w <= 476
-        slogan_h = slogan_font.get_height() + 8 if show_slogan else 0
-        center_x = self._header_center_x(500)
-        panel = (center_x - 250, top, 500, logo_h + slogan_h + 24)
-        self._panel(panel, alpha=248)
-        if not self._draw_logo((center_x - logo_w // 2, top + 10,
-                                logo_w, logo_h), subtitle=False):
-            return None
-        if show_slogan:
-            self._text_center(self._SLOGAN, top + 12 + logo_h,
-                              slogan_font,
-                              (255, 255, 255) if self._hc()
-                              else (205, 218, 240), x=center_x,
-                              shadow=False)
-        return panel[1] + panel[3]
+        logo_w, logo_h = 540, 150
+        draw_compact = getattr(_art_mod, "draw_logo_compact", None)
+        if callable(draw_compact):
+            surface = self._art_surface(
+                ("logo_hero", logo_w, logo_h), (logo_w, logo_h),
+                lambda surf: draw_compact(
+                    surf, (0, 0, logo_w, logo_h), subtitle=True,
+                    panel=False))
+            self.screen.blit(surface, (30, top))
+            return top + logo_h
+        if self._draw_logo((30, top, logo_w, logo_h), subtitle=True):
+            return top + logo_h
+        return None
 
     def _checkered_strip(self, rect, rows=2):
         """Faixa quadriculada (art.draw_checkered_strip) com cache."""
@@ -4675,7 +4720,7 @@ class Game:
                     (x + col * square, y + row * square, square, square))
 
     def _panel(self, rect, alpha=248, color=(12, 16, 38), radius=22,
-               border=(255, 210, 60)):
+               border=(72, 122, 172)):
         # B4: painel atrás de texto é opaco (alpha >= 242; 255 no alto
         # contraste) — o fundo não vaza através dele.
         alpha = self._panel_alpha(alpha)
@@ -4750,11 +4795,10 @@ class Game:
         # Sol com brilho.
         sun_x = int(width * 0.78 - parallax * 0.25)
         sun_y = theme["sun_y"]
-        for radius, alpha in ((74, 36), (54, 60), (38, 255)):
-            glow = pygame.Surface((radius * 2, radius * 2), pygame.SRCALPHA)
-            pygame.draw.circle(glow, theme["sun"] + (alpha,),
-                               (radius, radius), radius)
-            self.screen.blit(glow, (sun_x - radius, sun_y - radius))
+        glow = pygame.Surface((150, 150), pygame.SRCALPHA)
+        pygame.draw.circle(glow, theme["sun"] + (52,), (75, 75), 72)
+        self.screen.blit(glow, (sun_x - 75, sun_y - 75))
+        pygame.draw.circle(self.screen, theme["sun"], (sun_x, sun_y), 30)
         # Nuvens (posições determinísticas, com parallax).
         cloud_rng = random.Random(1234)
         for _ in range(9):
@@ -5306,7 +5350,13 @@ class Game:
                 except (TypeError, ValueError):
                     pass
                 result = render(self.screen, view, **kwargs)
-                if result is False:
+                # Contrato do render3d: dict de estatísticas com
+                # "drawn" (False = não desenhou: qualidade off, sem
+                # superfície...). Checar só `is False` deixava um
+                # quadro recusado passar como sucesso, sem fallback.
+                if result is False or (
+                        isinstance(result, dict)
+                        and not result.get("drawn", True)):
                     raise RuntimeError("render3d recusou o quadro")
                 self._render3d_stats = result
                 if show_hud:
@@ -5797,7 +5847,34 @@ class Game:
 
     # -- desenho: telas de menu ------------------------------------------------------
     def _draw_background(self, scroll=None, theme_index=None):
-        """Fundo gráfico das telas: céu, colinas, pista decorativa e karts."""
+        """Cena hero das telas de menu: a corrida integrada ao layout.
+
+        Com art.py, desenha ``art.draw_hero_scene`` (pista, pórtico,
+        karts com piloto, kart do jogador grande à direita) em cache,
+        sem véu escuro e sem faixa quadriculada por cima: a interface
+        ocupa o topo e o terço inferior que a composição reserva.
+        Sem art.py, cai para o fundo decorativo interno, também sem
+        véu nem quadriculado.
+        """
+        if _art_mod is not None and hasattr(_art_mod, "draw_hero_scene"):
+            surface = self._art_surface(
+                ("hero", self._hc()), WINDOW_SIZE,
+                lambda surf: _art_mod.draw_hero_scene(
+                    surf, high_contrast=self._hc()),
+                cache_attr="_bg_cache", cap=2)
+            self.screen.blit(surface, (0, 0))
+            if not self._reduce_motion():
+                # Estrias de velocidade discretas sobre a pista.
+                now = time.monotonic()
+                streaks = pygame.Surface(WINDOW_SIZE, pygame.SRCALPHA)
+                for i in range(5):
+                    y = 356 + i * 22
+                    x = int((now * (260 + i * 60) + i * 240) % 1200) - 180
+                    pygame.draw.line(
+                        streaks, (190, 235, 255, 70), (x, y),
+                        (x + 90, y - 6), 3)
+                self.screen.blit(streaks, (0, 0))
+            return
         if scroll is None:
             scroll = 0.0 if self._reduce_motion() else time.monotonic() * 14.0
         theme = self._theme(theme_index)
@@ -5807,7 +5884,6 @@ class Game:
         self._draw_sky(theme, horizon=horizon,
                        parallax=sway * 60,
                        scroll=scroll * 0.02)
-        # Pista decorativa em perspectiva, com faixas rolando.
         width, height = WINDOW_SIZE
         bend = sway * 130
         strips = []
@@ -5823,17 +5899,12 @@ class Game:
             z0, y0, center0, half0 = strips[i]
             _z1, y1, center1, half1 = strips[i + 1]
             phase = int((scroll + z0) // 12) % 2
-            if _art_mod is None:
-                # Sem art.py, a grama das faixas cobre o chão; com ele,
-                # as faixas de grama/areia do fundo oficial aparecem.
-                pygame.draw.rect(self.screen, theme["grass"][phase],
-                                 (0, y1, width, y0 - y1 + 1))
-            rumble = theme.get("rumble",
-                               ((228, 48, 48), (245, 245, 245)))[phase]
+            pygame.draw.rect(self.screen, theme["grass"][phase],
+                             (0, y1, width, y0 - y1 + 1))
+            rumble = ((0, 186, 255), (245, 245, 245))[phase]
             asphalt = theme.get("asphalt",
                                 ((84, 86, 94), (74, 76, 84)))[phase]
-            for scale, color in ((1.22, theme["dirt"][phase]),
-                                 (1.10, rumble), (1.0, asphalt)):
+            for scale, color in ((1.10, rumble), (1.0, asphalt)):
                 pygame.draw.polygon(self.screen, color, [
                     (center1 - half1 * scale, y1), (center1 + half1 * scale, y1),
                     (center0 + half0 * scale, y0), (center0 - half0 * scale, y0)])
@@ -5841,16 +5912,6 @@ class Game:
                 pygame.draw.polygon(self.screen, (250, 230, 120), [
                     (center1 - half1 * 0.03, y1), (center1 + half1 * 0.03, y1),
                     (center0 + half0 * 0.03, y0), (center0 - half0 * 0.03, y0)])
-        # Enfeites e karts decorativos nas laterais.
-        for variant, (rel, lateral) in enumerate(
-                ((26, -1.7), (58, 1.75), (105, -1.8), (150, 1.85))):
-            factor = self._project_factor(rel)
-            y = horizon + (height - horizon) * factor ** 0.92
-            half = 470.0 * factor ** 0.78
-            center = width / 2 + bend * (1.0 - min(1.0, factor)) ** 1.6
-            self._draw_scenery_item(theme["scenery"],
-                                    center + lateral * half * 0.82, y,
-                                    190.0 * factor ** 0.78, variant + 2)
         for rel, lateral, color_index in ((34, -0.62, 1), (64, 0.55, 4),
                                           (118, -0.3, 3)):
             factor = self._project_factor(rel)
@@ -5860,66 +5921,119 @@ class Game:
             self._draw_kart(center + lateral * half * 0.82, y,
                             172.0 * factor ** 0.78,
                             KART_COLORS[color_index % len(KART_COLORS)])
-        # B4: fundo do menu escurecido — painel e texto mandam na tela.
-        veil = pygame.Surface(WINDOW_SIZE, pygame.SRCALPHA)
-        veil.fill((4, 6, 18, 128 if self._hc() else 82))
-        self.screen.blit(veil, (0, 0))
-        self._checkered_banner()
 
     def _header_center_x(self, panel_w):
         """Centro do cabeçalho sem invadir o badge de acessibilidade."""
         font = self.font_tiny
-        badge_w = 48 + max(font.size("Acessibilidade")[0],
-                           font.size("DESLIGADA (SEM VOZ!)")[0]) + 30
-        badge_left = WINDOW_SIZE[0] - 14 - badge_w
-        return min(512, badge_left - 14 - panel_w // 2)
+        badge_w = 56 + max(font.size("ACESSIBILIDADE")[0],
+                           font.size("ainda não escolhida")[0]) + 28
+        badge_left = WINDOW_SIZE[0] - 24 - badge_w
+        return min(512, badge_left - 16 - panel_w // 2)
 
-    def _draw_title(self, subtitle=None, top=30):
-        """Título sobre painel escuro opaco (B5); devolve o y abaixo."""
+    def _draw_title(self, subtitle=None, top=26):
+        """Título direto sobre o céu azul-marinho da cena, sem caixa."""
         title_font = self.font_title
-        title_w = title_font.size(GAME_NAME.upper())[0]
-        sub_font = self.font_medium
-        sub_w = sub_font.size(str(subtitle))[0] if subtitle else 0
-        panel_w = min(640, max(title_w, sub_w) + 72)
-        title_h = title_font.get_height()
-        sub_h = sub_font.get_height() + 10 if subtitle else 0
-        center_x = self._header_center_x(panel_w)
-        panel = (center_x - panel_w // 2, top, panel_w,
-                 title_h + sub_h + 26)
-        self._panel(panel, alpha=248)
-        self._text_center(GAME_NAME.upper(), top + 8, title_font,
+        center_x = self._header_center_x(640)
+        self._text_center(GAME_NAME.upper(), top, title_font,
                           (255, 255, 0) if self._hc() else (255, 220, 70),
-                          x=center_x, shadow=False)
+                          x=center_x)
+        y = top + title_font.get_linesize()
         if subtitle:
+            sub_font = self._font(32)
             self._text_center(
-                self._fit_text(str(subtitle), sub_font, panel_w - 48),
-                top + 14 + title_h, sub_font, (255, 255, 255),
-                x=center_x, shadow=False)
-        return panel[1] + panel[3]
+                self._fit_text(str(subtitle), sub_font, 620), y, sub_font,
+                (255, 255, 255), x=center_x)
+            y += sub_font.get_linesize()
+        return y + 8
+
+    def _draw_keycap(self, x, y, label, accent=False, height=42):
+        """Tecla desenhada (keycap) com o atalho; devolve a largura.
+
+        F2/F3/F4 e S/N entram como teclas de verdade na interface,
+        não como texto miúdo no rodapé. ``accent`` (dourado) destaca
+        as teclas de acessibilidade; as demais são ciano/branco.
+        """
+        font = self._font(27)
+        text_w = font.size(str(label))[0]
+        width = max(height, text_w + 26)
+        rect = pygame.Rect(int(x), int(y), int(width), int(height))
+        pygame.draw.rect(self.screen, (255, 196, 0) if accent
+                         else (16, 28, 64), rect, border_radius=10)
+        pygame.draw.rect(self.screen, (255, 255, 255) if accent
+                         else (0, 186, 255), rect, width=3,
+                         border_radius=10)
+        pygame.draw.line(self.screen, (0, 0, 0) if accent
+                         else (0, 105, 168),
+                         (rect.x + 6, rect.bottom - 5),
+                         (rect.right - 6, rect.bottom - 5), 3)
+        surface = font.render(str(label), True,
+                              (10, 14, 36) if accent else (255, 255, 255))
+        self.screen.blit(surface, (rect.centerx - surface.get_width() // 2,
+                                   rect.centery - surface.get_height() // 2))
+        return rect.width
+
+    def _draw_command_bar(self, commands, y=None):
+        """Barra de comandos do rodapé: teclas + rótulos grandes.
+
+        ``commands`` é uma lista de (tecla, rótulo, destaque). Fonte
+        de 27-28 px (baixa visão), F2/F3/F4 em keycaps dourados de
+        destaque e nenhum texto simultâneo além do essencial. A
+        barra fica dentro da tela, sem sobrepor painéis/cartões.
+        """
+        label_font = self._font(28, bold=False)
+        gap_key, gap_cmd = 10, 30
+        rough = sum(max(42, self._font(27).size(str(k))[0] + 26) + 10
+                    + label_font.size(l)[0] for k, l, _a in commands)
+        if rough + gap_cmd * (len(commands) - 1) + 56 > 1008:
+            gap_cmd = 16
+            label_font = self._font(25, bold=False)
+        widths = []
+        for key, label, _accent in commands:
+            key_w = max(42, self._font(27).size(str(key))[0] + 26)
+            widths.append(key_w + gap_key + label_font.size(label)[0])
+        total = sum(widths) + gap_cmd * (len(commands) - 1)
+        bar_h = 64
+        if y is None:
+            y = WINDOW_SIZE[1] - 24 - bar_h
+        bar = pygame.Rect(512 - (total + 56) // 2, y, total + 56, bar_h)
+        bg = pygame.Surface(bar.size, pygame.SRCALPHA)
+        pygame.draw.rect(bg, (6, 10, 30, 246), bg.get_rect(),
+                         border_radius=18)
+        pygame.draw.rect(bg, (72, 122, 172, 255), bg.get_rect(), width=2,
+                         border_radius=18)
+        self.screen.blit(bg, bar.topleft)
+        x = bar.x + 28
+        for (key, label, accent), width in zip(commands, widths):
+            key_w = self._draw_keycap(x, y + 11, key, accent=accent)
+            self._draw_text(label, y + 16, label_font, (255, 255, 255),
+                            x=x + key_w + gap_key)
+            x += width + gap_cmd
+        return bar
 
     def _draw_hint(self, text, y=None):
-        """Dica de rodapé legível: pílula opaca, quebra em linhas.
+        """Dica de rodapé legível, sem sobrepor o conteúdo da tela.
 
-        Fonte nunca abaixo de 25 (B6): se não cabe numa linha, quebra
-        em duas em vez de encolher.
+        Fonte de 28 px; se não cabe numa linha, quebra em duas em
+        vez de encolher. Borda ciano discreta (sem dourado genérico)
+        e margem inferior própria, acima da borda da janela.
         """
         font = self._font(28, bold=False)
         lines = self._wrap_lines(str(text), font, 920)[:2]
         line_h = font.get_linesize()
-        height = line_h * len(lines) + 16
+        height = line_h * len(lines) + 18
         if y is None:
-            y = WINDOW_SIZE[1] - 34 - height
-        width = max(font.size(line)[0] for line in lines) + 48
+            y = WINDOW_SIZE[1] - 22 - height
+        width = max(font.size(line)[0] for line in lines) + 52
         pill = (512 - width // 2, y, width, height)
         bg = pygame.Surface((width, height), pygame.SRCALPHA)
         pygame.draw.rect(bg, (0, 0, 0, 255) if self._hc()
-                         else (8, 10, 28, 248), bg.get_rect(),
-                         border_radius=min(24, height // 2))
+                         else (6, 10, 30, 246), bg.get_rect(),
+                         border_radius=min(20, height // 2))
         pygame.draw.rect(bg, (255, 255, 255, 255) if self._hc()
-                         else (255, 210, 60, 255), bg.get_rect(), width=2,
-                         border_radius=min(24, height // 2))
+                         else (72, 122, 172, 255), bg.get_rect(), width=2,
+                         border_radius=min(20, height // 2))
         self.screen.blit(bg, pill[:2])
-        line_y = y + 8
+        line_y = y + 9
         for line in lines:
             self._text_center(line, line_y, font, (255, 255, 255),
                               shadow=False)
@@ -5927,50 +6041,49 @@ class Game:
         return y + height
 
     def _draw_accessibility_badge(self):
-        """Badge em duas linhas no canto, sem sobrepor título/logo (B2).
+        """Estado da acessibilidade em linguagem comum, no canto.
 
-        O texto fica inteiro dentro da pílula (largura calculada a
-        partir do texto + ícone), ancorada no canto superior direito,
-        fora da faixa central do título/logo.
+        "Ainda não escolhida" (primeira abertura), "ativada" ou
+        "desligada" — sem jargão de bastidor, sem faixa de erro e
+        sem depender de verde/vermelho: o ícone muda de forma
+        (ondas sonoras x alto-falante cortado) e o texto diz o
+        estado. A falta de voz neste computador é avisada à parte,
+        como informação secundária na própria tela inicial.
         """
         enabled = self.accessibility_enabled
-        state = ("LIGADA" if enabled is True else
-                 "DESLIGADA" if enabled is False else "A DEFINIR")
-        if not self._speech_available():
-            state += " (SEM VOZ!)"
-        color = (90, 255, 150) if enabled is True else (255, 190, 110)
+        state = ("ativada" if enabled is True else
+                 "desligada" if enabled is False else
+                 "ainda não escolhida")
         font = self.font_tiny
-        line1 = font.render("Acessibilidade", True, (255, 255, 255))
-        line2 = font.render(state, True, color)
+        line1 = font.render("ACESSIBILIDADE", True, (150, 230, 255))
+        line2 = font.render(state, True, (255, 255, 255))
         text_w = max(line1.get_width(), line2.get_width())
-        icon_w = 48
+        icon_w = 52
         pill_w = icon_w + text_w + 30
         pill_h = line1.get_height() + line2.get_height() + 18
-        pill = pygame.Rect(WINDOW_SIZE[0] - 14 - pill_w, 32,
+        pill = pygame.Rect(WINDOW_SIZE[0] - 24 - pill_w, 24,
                            pill_w, pill_h)
         bg = pygame.Surface(pill.size, pygame.SRCALPHA)
         pygame.draw.rect(bg, (0, 0, 0, 255) if self._hc()
-                         else (8, 10, 28, 248), bg.get_rect(),
+                         else (6, 10, 30, 242), bg.get_rect(),
                          border_radius=16)
-        pygame.draw.rect(bg, color + (255,), bg.get_rect(), width=2,
+        pygame.draw.rect(bg, (72, 122, 172, 255), bg.get_rect(), width=2,
                          border_radius=16)
         self.screen.blit(bg, pill.topleft)
-        sx, sy = pill.x + 12, pill.centery
-        pygame.draw.polygon(self.screen, color, [
-            (sx, sy - 5), (sx + 7, sy - 5), (sx + 15, sy - 12),
-            (sx + 15, sy + 12), (sx + 7, sy + 5), (sx, sy + 5)])
-        if enabled is True:
-            for radius in (8, 13):
-                pygame.draw.arc(
-                    self.screen, color,
-                    (sx + 11, sy - radius, radius * 1.4, radius * 2),
-                    math.radians(-55), math.radians(55), 3)
+        sx, sy = pill.x + 14, pill.centery
+        pygame.draw.polygon(self.screen, (255, 255, 255), [
+            (sx, sy - 6), (sx + 8, sy - 6), (sx + 17, sy - 14),
+            (sx + 17, sy + 14), (sx + 8, sy + 6), (sx, sy + 6)])
+        if enabled is False:
+            pygame.draw.line(self.screen, (255, 196, 0),
+                             (sx + 22, sy - 11), (sx + 36, sy + 11), 5)
         else:
-            pygame.draw.line(self.screen, (255, 90, 90),
-                             (sx + 18, sy - 10), (sx + 30, sy + 10), 4)
-            pygame.draw.line(self.screen, (255, 90, 90),
-                             (sx + 30, sy - 10), (sx + 18, sy + 10), 4)
-        text_x = pill.x + icon_w + 8
+            for radius in (9, 15):
+                pygame.draw.arc(
+                    self.screen, (0, 186, 255),
+                    (sx + 13, sy - radius, radius * 1.4, radius * 2),
+                    math.radians(-55), math.radians(55), 4)
+        text_x = pill.x + icon_w + 6
         self.screen.blit(line1, (text_x, pill.y + 7))
         self.screen.blit(line2, (text_x, pill.y + 9 + line1.get_height()))
         return pill
@@ -5980,10 +6093,10 @@ class Game:
             lines = self._wrap_lines(self._notice_text, self.font_small, 820)
             line_h = self.font_small.get_linesize()
             height = 24 + line_h * len(lines)
-            self._panel((72, WINDOW_SIZE[1] - height - 58, 880, height),
-                        alpha=248, color=(110, 26, 26), radius=16,
-                        border=(255, 130, 100))
-            y = WINDOW_SIZE[1] - height - 46
+            self._panel((72, WINDOW_SIZE[1] - height - 104, 880, height),
+                        alpha=248, color=(22, 30, 66), radius=16,
+                        border=(255, 196, 0))
+            y = WINDOW_SIZE[1] - height - 92
             for line in lines:
                 self._text_center(line, y, self.font_small, (255, 255, 255),
                                   shadow=False)
@@ -6008,7 +6121,7 @@ class Game:
         if row_height is None:
             row_height = max(44, font.get_height() + 16)
         row_height = int(row_height)
-        visible = max(1, (h - 28) // row_height)
+        visible = max(1, (h - 20) // row_height)
         visible = min(visible, len(items))
         scroll = int(getattr(self, "_menu_scroll", 0) or 0)
         if current_index < scroll:
@@ -6017,7 +6130,7 @@ class Game:
             scroll = current_index - visible + 1
         scroll = max(0, min(scroll, len(items) - visible))
         self._menu_scroll = scroll
-        item_y = y + 14
+        item_y = y + 10
         for item_index in range(scroll, scroll + visible):
             item = items[item_index]
             self._click_rects.append(
@@ -6025,45 +6138,39 @@ class Game:
                  ("menu_item", item_index)))
             selected = item_index == current_index
             if selected:
-                pygame.draw.rect(
-                    self.screen,
-                    (255, 255, 255) if self._hc() else (255, 196, 45),
-                    (x + 18, item_y, w - 36, row_height - 8),
-                    border_radius=16)
-                if not self._hc():
-                    pygame.draw.rect(
-                        self.screen, (255, 235, 170),
-                        (x + 18, item_y, w - 36, (row_height - 8) // 2),
-                        border_radius=16)
-                for row in range(2):
-                    for col in range(2):
-                        color = (20, 20, 24) if (row + col) % 2 == 0 else \
-                            (250, 250, 250)
-                        pygame.draw.rect(
-                            self.screen, color,
-                            (x + 34 + col * 13,
-                             item_y + (row_height - 8) // 2 - 13 + row * 13,
-                             13, 13))
-                pygame.draw.polygon(self.screen, (0, 0, 0), [
-                    (x + 72, item_y + (row_height - 8) // 2 - 11),
-                    (x + 72, item_y + (row_height - 8) // 2 + 11),
-                    (x + 90, item_y + (row_height - 8) // 2)])
+                # Foco inequívoco sem depender só de cor: fundo elevado,
+                # anel branco grosso, barra ciano à esquerda e seta.
+                row_rect = pygame.Rect(x + 18, item_y, w - 36,
+                                       row_height - 8)
+                pygame.draw.rect(self.screen, (34, 52, 104), row_rect,
+                                 border_radius=16)
+                pygame.draw.rect(self.screen, (255, 255, 255), row_rect,
+                                 width=4, border_radius=16)
+                pygame.draw.rect(self.screen, (0, 186, 255),
+                                 (row_rect.x, row_rect.y + 8, 10,
+                                  row_rect.height - 16),
+                                 border_radius=5)
+                cy = row_rect.centery
+                pygame.draw.polygon(self.screen, (255, 196, 0), [
+                    (x + 44, cy - 13), (x + 44, cy + 13), (x + 66, cy)])
+                pygame.draw.polygon(self.screen, (10, 14, 36), [
+                    (x + 44, cy - 13), (x + 44, cy + 13), (x + 66, cy)], 2)
             label = self._fit_text(str(getattr(item, "label", "")),
-                                   font, w - 150)
+                                   font, w - 130)
             self._draw_text(
                 label,
                 item_y + (row_height - 8) // 2 - font.get_height() // 2 + 2,
                 font,
-                (0, 0, 0) if selected else (255, 255, 255),
-                x=x + 104)
+                (255, 255, 255) if selected else (205, 218, 240),
+                x=x + 84)
             item_y += row_height
         # Indicadores de rolagem (há mais itens fora da janela).
         if scroll > 0:
-            pygame.draw.polygon(self.screen, (255, 220, 70), [
+            pygame.draw.polygon(self.screen, (0, 186, 255), [
                 (x + w - 34, y + 12), (x + w - 18, y + 26),
                 (x + w - 50, y + 26)])
         if scroll + visible < len(items):
-            pygame.draw.polygon(self.screen, (255, 220, 70), [
+            pygame.draw.polygon(self.screen, (0, 186, 255), [
                 (x + w - 34, y + h - 12), (x + w - 18, y + h - 26),
                 (x + w - 50, y + h - 26)])
         if len(items) > visible:
@@ -6096,12 +6203,15 @@ class Game:
             self._click_rects.append(
                 ((x, card_y, card_w, card_h), ("menu_item", index)))
             self._panel((x, card_y, card_w, card_h), alpha=248,
-                        border=(255, 255, 255) if self._hc() and selected
-                        else (255, 210, 60) if selected else (90, 105, 150))
+                        border=(90, 105, 150))
             if selected:
-                pygame.draw.rect(self.screen, (255, 220, 70),
-                                 (x, card_y, card_w, card_h), width=5,
-                                 border_radius=22)
+                # Anel de foco duplo (branco + ciano) fora do cartão.
+                pygame.draw.rect(self.screen, (0, 186, 255),
+                                 (x - 9, card_y - 9, card_w + 18,
+                                  card_h + 18), width=3, border_radius=28)
+                pygame.draw.rect(self.screen, (255, 255, 255),
+                                 (x - 5, card_y - 5, card_w + 10,
+                                  card_h + 10), width=5, border_radius=26)
             value = getattr(item, "value", index)
             if self.state == ST_TRACK:
                 theme = self._theme(index)
@@ -6165,171 +6275,283 @@ class Game:
                 pill = pygame.Rect(
                     x + card_w // 2 - surface.get_width() // 2 - 14,
                     card_y + card_h - 42, surface.get_width() + 28, 34)
-                pygame.draw.rect(self.screen, (90, 255, 150), pill,
+                pygame.draw.rect(self.screen, (255, 196, 0), pill,
                                  border_radius=17)
                 self.screen.blit(
                     surface,
                     (pill.centerx - surface.get_width() // 2,
                      pill.y + 4))
             if selected:
-                pygame.draw.polygon(self.screen, (255, 220, 70), [
-                    (x + card_w // 2 - 16, card_y - 4),
-                    (x + card_w // 2 + 16, card_y - 4),
-                    (x + card_w // 2, card_y + 14)])
+                pygame.draw.polygon(self.screen, (255, 255, 255), [
+                    (x + card_w // 2 - 17, card_y - 26),
+                    (x + card_w // 2 + 17, card_y - 26),
+                    (x + card_w // 2, card_y - 8)])
+                pygame.draw.polygon(self.screen, (10, 14, 36), [
+                    (x + card_w // 2 - 17, card_y - 26),
+                    (x + card_w // 2 + 17, card_y - 26),
+                    (x + card_w // 2, card_y - 8)], 2)
         return card_y + card_h
 
     def _draw_menu_screen(self):
-        # Na escolha de pista, o fundo já é o tema da pista destacada.
-        theme_index = self._menu_index() if self.state == ST_TRACK \
-            else self.selected_track_index
-        self._draw_background(theme_index=theme_index)
+        # Fundo hero integrado; no menu principal o painel fica à
+        # esquerda e o kart do jogador continua visível à direita.
+        self._draw_background()
         menu = self.menu
         title = getattr(menu, "title", "") if menu else ""
         if self.state == ST_MAIN:
-            header_bottom = self._draw_logo_panel(top=30)
+            header_bottom = self._draw_logo_panel(top=18)
             if header_bottom is None:
                 header_bottom = self._draw_title(
-                    "Corrida de kart para todos")
+                    "Corrida de kart para todos", top=18)
         else:
-            header_bottom = self._draw_title(title)
+            header_bottom = self._draw_title(title, top=18)
         self._draw_accessibility_badge()
         items = self._menu_items(menu) if menu else []
         current = getattr(menu, "current", None) if menu else None
         description = getattr(current, "description", "") if current else ""
         if self.state in (ST_TRACK, ST_DIFFICULTY):
             cards_bottom = self._draw_choice_cards(menu, header_bottom)
-            hint = ("Setas ou mouse escolhem • Enter confirma • "
-                    "Escape volta • F3 repete a fala • F4 cala")
-            self._draw_hint(hint, y=max(cards_bottom + 18,
-                                        WINDOW_SIZE[1] - 110))
+            self._draw_command_bar([
+                ("Setas", "Escolher", False), ("Enter", "Confirmar", False),
+                ("Esc", "Voltar", False), ("F3", "Repetir", True),
+                ("F4", "Calar", True)],
+                y=max(cards_bottom + 26, WINDOW_SIZE[1] - 88))
             self._draw_notice()
             return
-        desc_lines = self._wrap_lines(str(description), self.font_tiny,
-                                      780)[:3] if description else []
-        desc_h = 18 + self.font_tiny.get_linesize() * len(desc_lines) \
+        desc_font = self._font(28, bold=False)
+        panel_w = 760 if self.state == ST_SETTINGS else 540
+        panel_x = 512 - panel_w // 2 if self.state == ST_SETTINGS else 48
+        desc_lines = self._wrap_lines(str(description), desc_font,
+                                      panel_w - 44)[:2] \
+            if description else []
+        desc_h = 20 + desc_font.get_linesize() * len(desc_lines) \
             if desc_lines else 0
-        panel_y = header_bottom + 14
-        # Rodapé reservado: descrição + dica nunca são cobertas (B1).
-        available = WINDOW_SIZE[1] - 132 - panel_y - (desc_h + 12 if desc_h
-                                                      else 0)
-        row_height = max(44, self.font_medium.get_height() + 16)
-        needed = 28 + row_height * max(1, len(items))
+        panel_y = header_bottom + 16
+        # Rodapé reservado: descrição + barra de comandos nunca são
+        # cobertas pelo painel (sem sobreposição).
+        available = WINDOW_SIZE[1] - 104 - panel_y - \
+            (desc_h + 12 if desc_h else 0)
+        row_height = max(52, self.font_medium.get_height() + 14)
+        needed = 20 + row_height * max(1, len(items))
         panel_h = max(28 + row_height, min(needed, available))
-        panel_w = 760 if self.state == ST_SETTINGS else 660
-        panel = (512 - panel_w // 2, panel_y, panel_w, panel_h)
+        panel = (panel_x, panel_y, panel_w, panel_h)
         self._panel(panel, alpha=248)
         if menu is not None:
             self._draw_menu_items(menu, panel, row_height=row_height)
             if desc_lines:
-                desc_y = panel_y + panel_h + 10
-                self._panel((512 - 410, desc_y, 820, desc_h), alpha=248,
+                desc_y = panel_y + panel_h + 12
+                self._panel((panel_x, desc_y, panel_w, desc_h), alpha=248,
                             radius=16, border=None)
-                y = desc_y + 9
+                y = desc_y + 10
                 for line in desc_lines:
-                    self._text_center(line, y, self.font_tiny,
-                                      (255, 255, 255), shadow=False)
-                    y += self.font_tiny.get_linesize()
-        hint = ("Setas/W-S ou mouse navegam • Enter confirma • Escape "
-                "volta • F3 repete a fala • F4 cala"
-                if self.state != ST_SETTINGS else
-                "Setas navegam • Esquerda/Direita ajustam • Escape salva "
-                "e volta • F3 repete a fala • F4 cala")
-        self._draw_hint(hint)
+                    self._text_center(line, y, desc_font, (255, 255, 255),
+                                      x=panel_x + panel_w // 2,
+                                      shadow=False)
+                    y += desc_font.get_linesize()
+        if self.state == ST_SETTINGS:
+            commands = [("Setas", "Ajustar", False),
+                        ("Esc", "Salvar e voltar", False),
+                        ("F2", "Acessibilidade", True),
+                        ("F3", "Repetir", True), ("F4", "Calar", True)]
+        else:
+            commands = [("Setas", "Navegar", False),
+                        ("Enter", "Confirmar", False),
+                        ("F2", "Acessibilidade", True),
+                        ("F3", "Repetir", True), ("F4", "Calar", True)]
+        self._draw_command_bar(commands)
         self._draw_notice()
 
+    def _draw_focus_ring(self, rect):
+        """Anel de foco inequívoco: forma, não só cor.
+
+        Anel externo ciano + anel branco grosso deslocados do cartão,
+        cantoneiras douradas nos quatro cantos e uma etiqueta "FOCO"
+        com seta sobre a borda superior. Recomendação e atalho têm
+        sinais próprios (etiqueta interna e tecla), então foco,
+        recomendação e seleção nunca se confundem.
+        """
+        outer = rect.inflate(18, 18)
+        pygame.draw.rect(self.screen, (0, 186, 255), outer, width=3,
+                         border_radius=30)
+        inner = rect.inflate(10, 10)
+        pygame.draw.rect(self.screen, (255, 255, 255), inner, width=6,
+                         border_radius=27)
+        arm, thick = 34, 7
+        for cx, cy, dx, dy in ((outer.x, outer.y, 1, 1),
+                               (outer.right, outer.y, -1, 1),
+                               (outer.x, outer.bottom, 1, -1),
+                               (outer.right, outer.bottom, -1, -1)):
+            pygame.draw.line(self.screen, (255, 196, 0), (cx, cy),
+                             (cx + dx * arm, cy), thick)
+            pygame.draw.line(self.screen, (255, 196, 0), (cx, cy),
+                             (cx, cy + dy * arm), thick)
+        font = self._font(25)
+        label = font.render("FOCO", True, (10, 14, 36))
+        chip = pygame.Rect(rect.centerx + 62 - label.get_width() // 2,
+                           inner.y - 17, label.get_width() + 56, 34)
+        pygame.draw.rect(self.screen, (255, 255, 255), chip,
+                         border_radius=17)
+        pygame.draw.rect(self.screen, (10, 14, 36), chip, width=2,
+                         border_radius=17)
+        pygame.draw.polygon(self.screen, (10, 14, 36), [
+            (chip.x + 14, chip.centery - 7), (chip.x + 30, chip.centery - 7),
+            (chip.x + 22, chip.centery + 8)])
+        self.screen.blit(label, (chip.x + 38,
+                                 chip.centery - label.get_height() // 2))
+
     def _draw_accessibility_screen(self):
+        """Primeira tela: pergunta sobre a cena, cartões no terço inferior.
+
+        Composição integrada (sem caixas empilhadas cobrindo a
+        corrida): logo à esquerda no céu, estado compreensível no
+        canto direito, pergunta em duas linhas pensadas (nunca
+        separando "leitor de / tela"), kart hero visível à direita
+        e dois cartões equilibrados embaixo. Foco, recomendação e
+        atalho S/N são sinais distintos; o NÃO tem o mesmo peso
+        visual do SIM (não parece desabilitado nem erro) e a falta
+        de voz é uma nota secundária, não uma faixa de erro.
+        """
         self._draw_background()
-        header_bottom = self._draw_logo_panel(top=26)
+        header_bottom = self._draw_logo_panel(top=16)
         if header_bottom is None:
-            header_bottom = self._draw_title("Bem-vindo!", top=26)
+            header_bottom = self._draw_title("Bem-vindo!", top=16)
         self._draw_accessibility_badge()
-        panel_y = header_bottom + 12
-        panel_h = WINDOW_SIZE[1] - 92 - panel_y
-        panel = (112, panel_y, 800, panel_h)
-        self._panel(panel, alpha=248)
-        question = ("Você quer ativar as opções de acessibilidade, com "
-                    "leitor de tela, voz e áudio posicional?")
-        y = panel_y + 16
-        for line in self._wrap_lines(question, self.font_medium, 720):
-            self._text_center(line, y, self.font_medium, (255, 255, 255),
-                              shadow=False)
-            y += self.font_medium.get_linesize()
-        warning = None
-        warn_lines = []
-        warn_font = self._font(25, bold=False)
+
+        # Pergunta: quebra manual em frases completas, fonte grande.
+        question_lines = ["Você quer ativar as opções",
+                          "de acessibilidade?"]
+        headline_font = self._font(44)
+        while headline_font.size(question_lines[0])[0] > 620 and \
+                headline_font.get_height() > 34:
+            headline_font = self._font(
+                max(30, int(headline_font.get_height() * 0.9)))
+        y = max(header_bottom + 6, 176)
+        for line in question_lines:
+            self._draw_text(line, y + 3, headline_font, (4, 8, 24), x=51)
+            self._draw_text(line, y, headline_font, (255, 255, 255), x=48)
+            y += headline_font.get_linesize()
+        subtitle_font = self._font(30, bold=False)
+        self._draw_text("Leitor de tela, voz e áudio posicional.",
+                        y + 7, subtitle_font, (4, 8, 24), x=51)
+        self._draw_text("Leitor de tela, voz e áudio posicional.",
+                        y + 4, subtitle_font, (190, 230, 255), x=48)
+        y += subtitle_font.get_linesize() + 14
+
+        # Nota secundária de sem voz (só quando não há voz): uma
+        # linha discreta com ícone, sem faixa vermelha dominante.
         if not self._speech_available():
-            warning = ("Sem voz neste computador: ative o NVDA (Windows) "
-                       "ou o Orca (Linux), ou instale uma voz do sistema, "
-                       "e abra o jogo de novo.")
-            warn_lines = self._wrap_lines(warning, warn_font, 700)
-        warn_h = 16 + len(warn_lines) * warn_font.get_linesize() \
-            if warn_lines else 0
+            note_font = self._font(26, bold=False)
+            note = "Sem voz detectada: ative o NVDA ou o Orca."
+            note_w = note_font.size(note)[0] + 74
+            note_rect = pygame.Rect(48, y, note_w, 46)
+            bg = pygame.Surface(note_rect.size, pygame.SRCALPHA)
+            pygame.draw.rect(bg, (6, 10, 30, 235), bg.get_rect(),
+                             border_radius=23)
+            pygame.draw.rect(bg, (72, 122, 172, 255), bg.get_rect(),
+                             width=2, border_radius=23)
+            self.screen.blit(bg, note_rect.topleft)
+            sx, sy = note_rect.x + 22, note_rect.centery
+            pygame.draw.polygon(self.screen, (255, 255, 255), [
+                (sx, sy - 6), (sx + 8, sy - 6), (sx + 17, sy - 14),
+                (sx + 17, sy + 14), (sx + 8, sy + 6), (sx, sy + 6)])
+            pygame.draw.line(self.screen, (255, 196, 0),
+                             (sx + 23, sy - 11), (sx + 37, sy + 11), 5)
+            self._draw_text(note, y + 8, note_font, (255, 255, 255),
+                            x=note_rect.x + 68)
+
+        # Cartões SIM/NÃO: mesmo tamanho, mesmo fundo, conteúdo
+        # distribuído (ícone, texto e tecla) sem vazio interno.
         items = self._menu_items(self.menu)
         current = getattr(self.menu, "current", None)
-        card_y = y + 14
-        card_h = panel_y + panel_h - card_y - 16 - (warn_h + 10 if warn_h
-                                                   else 0)
-        card_h = max(118, card_h)
+        card_y, card_w, card_h, gap = 464, 444, 148, 40
+        details = {
+            True: ("SIM", "voice",
+                   ["Leitor de tela, voz", "e áudio posicional"]),
+            False: ("NÃO", "screen",
+                    ["Só gráficos e sons", "do jogo, sem voz"]),
+        }
         for index, item in enumerate(items[:2]):
-            selected = item is current
-            card_x = 162 + index * 372
-            card = (card_x, card_y, 348, card_h)
-            self._click_rects.append(
-                (card, ("accessibility",
-                        getattr(item, "action", "") == "accessibility_on")))
             enabled = getattr(item, "action", "") == "accessibility_on"
-            pygame.draw.rect(
-                self.screen,
-                (255, 255, 255) if self._hc() and selected else
-                (255, 196, 45) if selected else (32, 40, 74),
-                card, border_radius=22)
-            pygame.draw.rect(
-                self.screen,
-                (255, 255, 255) if selected else (120, 135, 180),
-                card, width=4 if selected else 2, border_radius=22)
-            cx, cy = card_x + 174, card_y + 44
-            icon = (30, 90, 40) if enabled else (150, 160, 185)
-            if selected and not enabled:
-                icon = (120, 60, 30)
-            pygame.draw.polygon(self.screen, icon, [
-                (cx - 34, cy - 12), (cx - 16, cy - 12), (cx + 6, cy - 30),
-                (cx + 6, cy + 30), (cx - 16, cy + 12), (cx - 34, cy + 12)])
-            if enabled:
-                for radius in (20, 32):
-                    pygame.draw.arc(self.screen, icon,
-                                    (cx + 2, cy - radius, radius * 1.35,
-                                     radius * 2),
-                                    math.radians(-55), math.radians(55), 6)
-            else:
-                pygame.draw.line(self.screen, (225, 60, 60),
-                                 (cx + 16, cy - 26), (cx + 48, cy + 26), 9)
-                pygame.draw.line(self.screen, (225, 60, 60),
-                                 (cx + 48, cy - 26), (cx + 16, cy + 26), 9)
-            label = "SIM" if enabled else "NÃO"
-            self._text_center(label, card_y + 78, self.font_big,
-                              (0, 0, 0) if selected else (255, 255, 255),
-                              x=cx, shadow=False)
-            detail = "leitor de tela + voz + áudio 3D" if enabled else \
-                "só gráficos e sons do jogo"
-            self._text_center(
-                self._fit_text(detail, self.font_tiny, 330),
-                card_y + card_h - 36, self.font_tiny,
-                (0, 0, 0) if selected else (205, 218, 240),
-                x=cx, shadow=False)
-        if warn_lines:
-            warn_y = panel_y + panel_h - warn_h - 8
-            self._panel((142, warn_y, 740, warn_h), alpha=248,
-                        color=(110, 26, 26), radius=16,
-                        border=(255, 130, 100))
-            line_y = warn_y + 8
-            for line in warn_lines:
-                self._text_center(line, line_y, warn_font,
-                                  (255, 255, 255), shadow=False)
-                line_y += warn_font.get_linesize()
-        self._draw_hint(
-            "Setas + Enter, clique, ou S para sim e N para não. "
-            "A escolha fica salva (Configurações/F2). F3 repete, F4 cala.",
-            y=panel_y + panel_h + 10)
+            label, icon_kind, detail_lines = details[enabled]
+            selected = item is current
+            card = pygame.Rect(48 + index * (card_w + gap), card_y,
+                               card_w, card_h)
+            self._click_rects.append(
+                (tuple(card), ("accessibility", enabled)))
+            # Sombra e corpo: os dois cartões com o mesmo peso.
+            shadow = pygame.Surface(card.size, pygame.SRCALPHA)
+            pygame.draw.rect(shadow, (0, 0, 0, 120), shadow.get_rect(),
+                             border_radius=24)
+            self.screen.blit(shadow, (card.x, card.y + 8))
+            body = pygame.Surface(card.size, pygame.SRCALPHA)
+            for row in range(card_h):
+                color = (26, 40, 88) if row < card_h // 2 else (18, 30, 70)
+                pygame.draw.line(body, color + (250,), (0, row),
+                                 (card_w, row))
+            mask = pygame.Surface(card.size, pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(),
+                             border_radius=24)
+            body.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+            self.screen.blit(body, card.topleft)
+            pygame.draw.rect(self.screen, (96, 140, 190), card, width=2,
+                             border_radius=24)
+            # Ícone próprio dentro de um círculo ciano.
+            icon_c = (card.x + 72, card.centery)
+            pygame.draw.circle(self.screen, (10, 24, 58), icon_c, 52)
+            pygame.draw.circle(self.screen, (0, 186, 255), icon_c, 52, 3)
+            if _art_mod is not None and \
+                    hasattr(_art_mod, "draw_choice_icon"):
+                _art_mod.draw_choice_icon(
+                    self.screen,
+                    (icon_c[0] - 47, icon_c[1] - 47, 94, 94), icon_kind)
+            # Texto: SIM/NÃO grande + explicação em duas linhas.
+            text_x = card.x + 142
+            title_font = self._font(52)
+            self._draw_text(label, card.y + 24, title_font,
+                            (255, 255, 255), x=text_x)
+            detail_font = self._font(28, bold=False)
+            detail_y = card.y + 24 + title_font.get_linesize() + 4
+            for line in detail_lines:
+                self._draw_text(
+                    self._fit_text(line, detail_font, 208), detail_y,
+                    detail_font, (205, 228, 248), x=text_x)
+                detail_y += detail_font.get_linesize()
+            # Atalho como tecla de verdade, à direita do cartão.
+            shortcut = getattr(item, "shortcut", "") or \
+                ("S" if enabled else "N")
+            self._draw_keycap(card.right - 92, card.centery - 34,
+                              shortcut, accent=False, height=68)
+            key_font = self._font(25, bold=False)
+            key_label = "tecla"
+            self._draw_text(
+                key_label, card.centery + 40, key_font, (170, 205, 235),
+                x=card.right - 58 - key_font.size(key_label)[0] // 2)
+            # Recomendação: etiqueta interna própria, independente
+            # do foco (continua no SIM mesmo se o foco for ao NÃO).
+            if selected:
+                self._draw_focus_ring(card)
+
+            if getattr(item, "recommended", enabled):
+                tag_font = self._font(25)
+                tag_text = "RECOMENDADO"
+                tag_w = tag_font.size(tag_text)[0] + 28
+                tag = pygame.Rect(card.x + 20, card.y - 17, tag_w, 34)
+                pygame.draw.rect(self.screen, (255, 196, 0), tag,
+                                 border_radius=17)
+                pygame.draw.rect(self.screen, (10, 14, 36), tag, width=2,
+                                 border_radius=17)
+                surface = tag_font.render(tag_text, True, (10, 14, 36))
+                self.screen.blit(
+                    surface,
+                    (tag.centerx - surface.get_width() // 2,
+                     tag.centery - surface.get_height() // 2))
+        # Rodapé de comandos: sem sobrepor os cartões, F2/F3/F4 em
+        # destaque dourado e o essencial em fonte grande.
+        self._draw_command_bar([
+            ("Setas", "Escolher", False), ("Enter", "Confirmar", False),
+            ("F2", "Acessibilidade", True), ("F3", "Repetir", True),
+            ("F4", "Calar", True)], y=632)
+        self._draw_notice()
 
     def _draw_tutorial_screen(self):
         self._draw_background()
@@ -6696,8 +6918,8 @@ class Game:
                 "Backspace apaga • Enter confirma • Escape cancela")
         else:
             self._draw_menu_screen()
-        if self.state not in (ST_RACE, ST_ONLINE_RACE, ST_PAUSE):
-            self._checkered_banner(y=WINDOW_SIZE[1] - 26)
+        # Sem faixa quadriculada genérica emoldurando as telas: a
+        # cena hero e os cartões já carregam a identidade da corrida.
 
 
 def run(smoke=False):

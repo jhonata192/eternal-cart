@@ -115,26 +115,11 @@ def main():
     art.draw_item_box(box, 122, 132, 168)
     _save(box, "caixa-de-item.png", generated)
 
-    # Fundo do menu principal: pista do Vale do Eco + logo + karts.
+    # Fundo do menu principal: a cena hero oficial (pista, pórtico,
+    # karts) com o logo compacto sobre o céu, como na tela inicial.
     menu = pygame.Surface((1024, 720))
-    art.draw_background(menu, art.TRACK_THEMES[0], offset=140)
-    # Estrada simples em perspectiva até o horizonte.
-    horizon = int(720 * 0.37)
-    pygame.draw.polygon(menu, art.TRACK_THEMES[0]["asphalt"][0],
-                        [(392, horizon), (632, horizon),
-                         (1024, 720), (0, 720)])
-    for i in range(6):  # faixa central tracejada
-        t0, t1 = i / 6, (i + 0.55) / 6
-        y0 = horizon + (720 - horizon) * t0 ** 1.6
-        y1 = horizon + (720 - horizon) * t1 ** 1.6
-        w0, w1 = 3 + 16 * t0, 3 + 16 * t1
-        pygame.draw.polygon(menu, art.COLORS["line"],
-                            [(512 - w0, y0), (512 + w0, y0),
-                             (512 + w1, y1), (512 - w1, y1)])
-    art.draw_logo(menu, (112, 26, 800, 330))
-    art.draw_kart(menu, 512, 598, 0.95, art.KART_COLORS[0], turbo=True)
-    art.draw_kart(menu, 238, 648, 0.62, art.KART_COLORS[1])
-    art.draw_kart(menu, 786, 648, 0.62, art.KART_COLORS[3])
+    art.draw_hero_scene(menu)
+    art.draw_logo_compact(menu, (30, 16, 540, 150), panel=False)
     _save(menu, "fundo-menu.png", generated)
 
     # Fundo de cada pista (céu, cenário e chão, sem a estrada).
