@@ -1,0 +1,85 @@
+# Eternal Cart - materiais gerados por codigo
+newmtl cor-00aaff
+Kd 0.0000 0.6667 1.0000
+d 1.000
+
+newmtl cor-00baff
+Kd 0.0000 0.7294 1.0000
+d 1.000
+
+newmtl cor-0a0e24
+Kd 0.0392 0.0549 0.1412
+d 1.000
+
+newmtl cor-182254
+Kd 0.0941 0.1333 0.3294
+d 1.000
+
+newmtl cor-28c85a
+Kd 0.1569 0.7843 0.3529
+d 1.000
+
+newmtl cor-343c5c
+Kd 0.2039 0.2353 0.3608
+d 1.000
+
+newmtl cor-4b4e58
+Kd 0.2941 0.3059 0.3451
+d 1.000
+
+newmtl cor-5c606c
+Kd 0.3608 0.3765 0.4235
+d 1.000
+
+newmtl cor-636774
+Kd 0.3882 0.4039 0.4549
+d 1.000
+
+newmtl cor-8c6040
+Kd 0.5490 0.3765 0.2510
+d 1.000
+
+newmtl cor-969aa8
+Kd 0.5882 0.6039 0.6588
+d 1.000
+
+newmtl cor-9b50e6
+Kd 0.6078 0.3137 0.9020
+d 1.000
+
+newmtl cor-a8acb8
+Kd 0.6588 0.6745 0.7216
+d 1.000
+
+newmtl cor-c48c64
+Kd 0.7686 0.5490 0.3922
+d 1.000
+
+newmtl cor-eb3737
+Kd 0.9216 0.2157 0.2157
+d 1.000
+
+newmtl cor-eeb78c
+Kd 0.9333 0.7176 0.5490
+d 1.000
+
+newmtl cor-f0c8aa
+Kd 0.9412 0.7843 0.6667
+d 1.000
+
+newmtl cor-fafafa
+Kd 0.9804 0.9804 0.9804
+d 1.000
+
+newmtl cor-ff5ab4
+Kd 1.0000 0.3529 0.7059
+d 1.000
+
+newmtl cor-ff8c00
+Kd 1.0000 0.5490 0.0000
+d 1.000
+
+newmtl cor-ffc400
+Kd 1.0000 0.7686 0.0000
+d 1.000
+

@@ -1,0 +1,38 @@
+# Eternal Cart - materiais gerados por codigo
+newmtl cor-080a16
+Kd 0.0314 0.0392 0.0863
+d 0.282
+
+
+newmtl cor-b28900
+Kd 0.6980 0.5373 0.0000
+d 1.000
+
+newmtl cor-cdcdcd
+Kd 0.8039 0.8039 0.8039
+d 1.000
+
+newmtl cor-eb3737
+Kd 0.9216 0.2157 0.2157
+d 1.000
+
+newmtl cor-fafafa
+Kd 0.9804 0.9804 0.9804
+d 1.000
+
+newmtl cor-ffc400
+Kd 1.0000 0.7686 0.0000
+d 1.000
+
+newmtl cor-ffdb00
+Kd 1.0000 0.8588 0.0000
+d 1.000
+
+newmtl cor-ffe68c
+Kd 1.0000 0.9020 0.5490
+d 1.000
+
+newmtl cor-ffffff
+Kd 1.0000 1.0000 1.0000
+d 1.000
+

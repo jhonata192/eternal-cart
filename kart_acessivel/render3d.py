@@ -1,0 +1,2593 @@
+"""Motor 3D real (software) da corrida do Eternal Cart.
+
+Substitui o pseudo-3D de faixas projetadas por geometria 3D de verdade:
+
+* **Mundo 3D**: a pista é uma fita (ribbon) de vértices ``(x, y, z)``
+  construída integrando a curvatura dos segmentos de ``track.py``
+  (``curve`` -1..1 vira curvatura 1/m e o rumo gira ao longo da pista) e
+  um perfil de elevação suave e periódico derivado dos dados da pista
+  (subidas e descidas; ver :func:`track_elevation`). A elevação é só
+  visual: a física de ``race.py`` não muda e nenhum aviso sonoro depende
+  dela.
+* **Câmera atrás do kart**: posição, rumo, pitch e roll reais, com
+  projeção perspectiva (divisão por ``z``), recorte no plano próximo
+  (near-plane clipping), campo de visão que abre um pouco no turbo e
+  câmera que acompanha a lateral do jogador e mira para dentro da curva.
+* **Modelos 3D** gerados por código (nenhum asset de terceiros): kart
+  com carroceria, rodas que giram e esterçam, piloto com capacete e
+  braços, aerofólio, escapamentos e chamas do turbo; caixa de item
+  girando; árvores, pinheiros, palmeiras, postes, placas de curva com
+  seta, pilhas de pneus, pedras, farol e pórtico de largada. Os mesmos
+  modelos podem ser exportados em OBJ/MTL (``tools/generate_models.py``
+  grava ``assets/models/``); o jogo **não** depende dos arquivos.
+* **Sombreamento** flat por face (normal real da face x direção do sol),
+  névoa de profundidade, descarte de faces traseiras (backface culling)
+  nos modelos fechados e ordenação por profundidade (painter's
+  algorithm) de todas as faces da cena.
+* **Desempenho**: orçamento de polígonos por qualidade (``low`` /
+  ``medium`` / ``high`` / ``auto`` adaptativo), LOD por distância,
+  amostragem da pista mais espaçada longe da câmera, caches de malhas,
+  céu e fontes. Sem dependência nova: só a biblioteca padrão e o pygame
+  já usado pelo jogo (importado de forma preguiçosa; a geometria e os
+  construtores de modelo funcionam sem pygame, o que mantém os testes
+  headless simples). O HUD continua 2D e é desenhado por cima pelo
+  chamador, como hoje.
+
+Limitações honestas: é um rasterizador de CPU com faces chapadas (sem
+texturas, sem z-buffer, sem antialiasing nas arestas 3D). Interpenetrações
+raras podem ordenar errado pelo painter's algorithm. Não é OpenGL: foi a
+escolha para não adicionar dependência (PyOpenGL) nem quebrar o
+empacotamento Windows/Linux e o modo headless dos testes.
+
+Integração (frente do ``game.py``)::
+
+    from .render3d import render_race_3d
+
+    def _draw_race(self, show_hud=True):
+        view = self._race_view()          # dict já existente
+        if view is not None:
+            render_race_3d(
+                self.screen, view,
+                steer=self._steer_visual,
+                high_contrast=self._hc(),
+                reduce_motion=self._reduce_motion(),
+            )
+        if show_hud:
+            self._draw_hud(view)          # HUD 2D continua por cima
+            self._draw_race_banners(view)
+
+``view`` é exatamente o dict de ``Game._race_view()`` (offline e online):
+``track``, ``track_index``, ``distance``, ``lateral``, ``speed``,
+``opponents`` (lista de dicts com ``distance``/``lateral``/``color_index``/
+``name``/``shield``/``boost``/``spin``), ``pools``, ``time``,
+``countdown`` e ``race_state``. Também aceita um objeto ``Race`` de
+``race.py`` (``race=...``) ou um snapshot online com ``players``.
+Faltando dado (``view=None``, pista ausente, números inválidos), desenha
+uma pista reta vazia em vez de levantar exceção: o gráfico nunca pode
+derrubar a corrida de quem joga pelo áudio.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from operator import itemgetter
+import time as _time
+from dataclasses import dataclass, field
+
+try:  # Paleta/temas oficiais; sem art.py, valem os fallbacks abaixo.
+    from . import art as _art
+except Exception:  # pragma: no cover - art.py ausente/quebrado
+    _art = None
+
+__all__ = [
+    "Mesh",
+    "Face",
+    "Camera",
+    "Renderer3D",
+    "render_race_3d",
+    "clear_caches",
+    "track_elevation",
+    "track_slope",
+    "sample_centerline",
+    "build_kart_mesh",
+    "build_wheel_mesh",
+    "build_item_box_mesh",
+    "build_scenery_mesh",
+    "MODEL_BUILDERS",
+    "merge_meshes",
+    "mesh_to_obj",
+    "write_obj",
+    "ROAD_HALF_WIDTH",
+    "QUALITY_LEVELS",
+]
+
+# ---------------------------------------------------------------------------
+# Constantes do mundo
+# ---------------------------------------------------------------------------
+
+#: Metade da largura do asfalto, em metros. ``lateral`` 1.0 da física
+#: (borda da pista) corresponde a este deslocamento do centro.
+ROAD_HALF_WIDTH = 7.0
+
+#: Curvatura (1/m) de uma curva ``curve=1``. Raio de ~278 m na curva
+#: máxima; uma curva 0,8 ao longo de 180 m gira o rumo ~30 graus, que é
+#: o quanto a pista dobra na tela sem sair do campo de visão.
+_CURVATURE = 0.0036
+
+_NEAR = 0.35  # plano próximo da câmera, em metros
+_SUN_DIR = (-0.45, 0.82, 0.35)  # direção PARA o sol (normalizada adiante)
+
+_FALLBACK_KART_COLORS = [
+    (0, 170, 255), (235, 55, 55), (255, 140, 0), (155, 80, 230),
+    (40, 200, 90), (255, 90, 180), (250, 210, 40), (0, 200, 190),
+    (240, 240, 240), (120, 200, 60),
+]
+_FALLBACK_THEME = {
+    "name": "Vale do Eco",
+    "sky_top": (52, 130, 215), "sky_bottom": (175, 225, 250),
+    "sun": (255, 235, 130), "sun_y": 86,
+    "mountain": (86, 135, 110), "hill": (58, 150, 76),
+    "grass": ((76, 172, 76), (60, 150, 64)),
+    "dirt": ((152, 112, 72), (138, 100, 64)),
+    "asphalt": ((62, 64, 74), (50, 52, 62)),
+    "rumble": ((235, 55, 55), (245, 245, 245)),
+    "accent": (255, 196, 0), "fog": (175, 225, 250),
+    "scenery": "tree", "sea": None,
+}
+
+#: Níveis de qualidade: distância de desenho, passo da fita da pista,
+#: espaçamento do cenário, distância do LOD completo dos karts e teto de
+#: objetos de cenário por quadro.
+QUALITY_LEVELS = {
+    "low": {"draw_distance": 175.0, "step": 4.0, "scenery_spacing": 42.0,
+            "kart_detail": 24.0, "max_scenery": 14, "label_distance": 55.0,
+            "render_scale": 0.62},
+    "medium": {"draw_distance": 245.0, "step": 3.2, "scenery_spacing": 34.0,
+               "kart_detail": 32.0, "max_scenery": 22,
+               "label_distance": 70.0, "render_scale": 0.8},
+    "high": {"draw_distance": 330.0, "step": 2.6, "scenery_spacing": 30.0,
+             "kart_detail": 40.0, "max_scenery": 30,
+             "label_distance": 85.0, "render_scale": 1.0},
+}
+_QUALITY_ALIASES = {
+    "low": "low", "baixa": "low", "baixo": "low",
+    "medium": "medium", "media": "medium", "média": "medium",
+    "medio": "medium", "médio": "medium",
+    "high": "high", "alta": "high", "alto": "high",
+    "auto": "auto", "automatica": "auto", "automática": "auto",
+}
+
+
+_KART_COLORS_CACHE = None
+
+
+def _kart_colors():
+    global _KART_COLORS_CACHE
+    if _KART_COLORS_CACHE is None:
+        colors = None
+        if _art is not None:
+            try:
+                colors = [tuple(c[:3]) for c in _art.KART_COLORS]
+            except Exception:
+                colors = None
+        _KART_COLORS_CACHE = colors or list(_FALLBACK_KART_COLORS)
+    return _KART_COLORS_CACHE
+
+
+def _resolve_theme(theme, track, track_index):
+    """Tema (dict de art.py) a partir de dict/índice/nome/pista."""
+    if isinstance(theme, dict) and "sky_top" in theme:
+        merged = dict(_FALLBACK_THEME)
+        merged.update(theme)
+        return merged
+    if _art is not None:
+        try:
+            if theme is not None:
+                return _art.theme_for(theme)
+            if track_index is not None:
+                return _art.theme_for(track_index)
+            name = getattr(track, "name", None)
+            if name:
+                return _art.theme_for(str(name))
+        except Exception:
+            pass
+    return dict(_FALLBACK_THEME)
+
+
+# ---------------------------------------------------------------------------
+# Vetores 3D (tuplas, sem dependência)
+# ---------------------------------------------------------------------------
+
+def _add(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _sub(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _scale(a, k):
+    return (a[0] * k, a[1] * k, a[2] * k)
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def _norm(a):
+    length = math.sqrt(_dot(a, a))
+    if length <= 1e-12:
+        return (0.0, 0.0, 0.0)
+    return (a[0] / length, a[1] / length, a[2] / length)
+
+
+def _clamp(value, low, high):
+    return low if value < low else high if value > high else value
+
+
+def _finite(value, default=0.0):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _shade(color, factor):
+    return (max(0, min(255, int(color[0] * factor))),
+            max(0, min(255, int(color[1] * factor))),
+            max(0, min(255, int(color[2] * factor))))
+
+
+def _blend(color, target, ratio):
+    ratio = _clamp(ratio, 0.0, 1.0)
+    return tuple(int(color[i] + (target[i] - color[i]) * ratio)
+                 for i in range(3))
+
+
+# ---------------------------------------------------------------------------
+# Malhas (modelos 3D)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Face:
+    """Uma face poligonal: índices de vértices, cor RGB e material."""
+
+    indices: tuple
+    color: tuple
+    material: str = "material"
+
+
+@dataclass
+class Mesh:
+    """Modelo 3D: vértices ``(x, y, z)`` e faces com cor própria.
+
+    Convenção local: ``x`` para a direita, ``y`` para cima, ``z`` para a
+    frente do modelo (o kart anda para ``+z``), origem no chão sob o
+    centro do modelo. Faces de modelos fechados têm enrolamento
+    (winding) para fora, o que permite backface culling e volume com
+    sinal positivo.
+    """
+
+    vertices: list = field(default_factory=list)
+    faces: list = field(default_factory=list)
+    name: str = "modelo"
+
+    @property
+    def polygon_count(self):
+        return len(self.faces)
+
+    def bounds(self):
+        """(min, max) por eixo; ``None`` se a malha estiver vazia."""
+        if not self.vertices:
+            return None
+        mins = tuple(min(v[i] for v in self.vertices) for i in range(3))
+        maxs = tuple(max(v[i] for v in self.vertices) for i in range(3))
+        return mins, maxs
+
+    def signed_volume(self):
+        """Volume com sinal (positivo = faces viradas para fora)."""
+        total = 0.0
+        verts = self.vertices
+        for face in self.faces:
+            idx = face.indices
+            a = verts[idx[0]]
+            for i in range(1, len(idx) - 1):
+                total += _dot(a, _cross(verts[idx[i]], verts[idx[i + 1]]))
+        return total / 6.0
+
+
+def _rotation(yaw=0.0, pitch=0.0, roll=0.0):
+    """Matriz de rotação (linhas) yaw(y) * pitch(x) * roll(z), radianos."""
+    cy, sy = math.cos(yaw), math.sin(yaw)
+    cp, sp = math.cos(pitch), math.sin(pitch)
+    cr, sr = math.cos(roll), math.sin(roll)
+    # R = Ry * Rx * Rz
+    return (
+        (cy * cr + sy * sp * sr, -cy * sr + sy * sp * cr, sy * cp),
+        (cp * sr, cp * cr, -sp),
+        (-sy * cr + cy * sp * sr, sy * sr + cy * sp * cr, cy * cp),
+    )
+
+
+def _apply(matrix, point, offset=(0.0, 0.0, 0.0)):
+    x, y, z = point
+    return (matrix[0][0] * x + matrix[0][1] * y + matrix[0][2] * z + offset[0],
+            matrix[1][0] * x + matrix[1][1] * y + matrix[1][2] * z + offset[1],
+            matrix[2][0] * x + matrix[2][1] * y + matrix[2][2] * z + offset[2])
+
+
+class _Builder:
+    """Acumula primitivas (caixa, cilindro, cone, esfera...) numa malha."""
+
+    def __init__(self, name):
+        self.mesh = Mesh(name=name)
+
+    def _push(self, points, faces):
+        base = len(self.mesh.vertices)
+        self.mesh.vertices.extend(points)
+        for indices, color, material in faces:
+            self.mesh.faces.append(Face(
+                tuple(base + i for i in indices), tuple(color[:3]), material))
+
+    def box(self, center, size, color, material="caixa",
+            yaw=0.0, pitch=0.0, roll=0.0):
+        hx, hy, hz = size[0] / 2, size[1] / 2, size[2] / 2
+        corners = [(-hx, -hy, -hz), (hx, -hy, -hz), (hx, hy, -hz),
+                   (-hx, hy, -hz), (-hx, -hy, hz), (hx, -hy, hz),
+                   (hx, hy, hz), (-hx, hy, hz)]
+        matrix = _rotation(yaw, pitch, roll)
+        points = [_apply(matrix, c, center) for c in corners]
+        faces = [((0, 3, 2, 1), color, material),
+                 ((4, 5, 6, 7), color, material),
+                 ((0, 4, 7, 3), color, material),
+                 ((1, 2, 6, 5), color, material),
+                 ((0, 1, 5, 4), color, material),
+                 ((3, 7, 6, 2), color, material)]
+        self._push(points, faces)
+        return self
+
+    def tapered_box(self, center, size_bottom, size_top, height, color,
+                    material="caixa", yaw=0.0, pitch=0.0, roll=0.0):
+        """Caixa afunilada (base e topo com tamanhos diferentes)."""
+        bx, bz = size_bottom[0] / 2, size_bottom[1] / 2
+        tx, tz = size_top[0] / 2, size_top[1] / 2
+        hy = height / 2
+        corners = [(-bx, -hy, -bz), (bx, -hy, -bz), (tx, hy, -tz),
+                   (-tx, hy, -tz), (-bx, -hy, bz), (bx, -hy, bz),
+                   (tx, hy, tz), (-tx, hy, tz)]
+        matrix = _rotation(yaw, pitch, roll)
+        points = [_apply(matrix, c, center) for c in corners]
+        faces = [((0, 3, 2, 1), color, material),
+                 ((4, 5, 6, 7), color, material),
+                 ((0, 4, 7, 3), color, material),
+                 ((1, 2, 6, 5), color, material),
+                 ((0, 1, 5, 4), color, material),
+                 ((3, 7, 6, 2), color, material)]
+        self._push(points, faces)
+        return self
+
+    def _basis(self, axis):
+        axis = _norm(axis)
+        helper = (0.0, 1.0, 0.0) if abs(axis[1]) < 0.9 else (1.0, 0.0, 0.0)
+        u = _norm(_cross(helper, axis))
+        v = _cross(axis, u)  # u x v = axis
+        return axis, u, v
+
+    def cylinder(self, center, radius, height, color, material="cilindro",
+                 axis=(0.0, 1.0, 0.0), segments=10, cap_color=None,
+                 radius_top=None, phase=0.0):
+        axis, u, v = self._basis(axis)
+        r_top = radius if radius_top is None else radius_top
+        half = height / 2
+        points = []
+        for ring, (dist, rad) in enumerate(((-half, radius), (half, r_top))):
+            for i in range(segments):
+                angle = phase + math.tau * i / segments
+                offset = _add(_scale(u, math.cos(angle) * rad),
+                              _scale(v, math.sin(angle) * rad))
+                points.append(_add(_add(center, _scale(axis, dist)), offset))
+        cap = cap_color if cap_color is not None else color
+        faces = []
+        for i in range(segments):
+            nxt = (i + 1) % segments
+            faces.append(((i, nxt, segments + nxt, segments + i),
+                          color, material))
+        faces.append((tuple(reversed(range(segments))), cap, material))
+        faces.append((tuple(range(segments, 2 * segments)), cap, material))
+        self._push(points, faces)
+        return self
+
+    def cone(self, center, radius, height, color, material="cone",
+             axis=(0.0, 1.0, 0.0), segments=9):
+        axis, u, v = self._basis(axis)
+        base_center = _add(center, _scale(axis, -height / 2))
+        apex = _add(center, _scale(axis, height / 2))
+        points = []
+        for i in range(segments):
+            angle = math.tau * i / segments
+            offset = _add(_scale(u, math.cos(angle) * radius),
+                          _scale(v, math.sin(angle) * radius))
+            points.append(_add(base_center, offset))
+        points.append(apex)
+        faces = []
+        for i in range(segments):
+            nxt = (i + 1) % segments
+            faces.append(((i, nxt, segments), color, material))
+        faces.append((tuple(reversed(range(segments))), color, material))
+        self._push(points, faces)
+        return self
+
+    def sphere(self, center, radius, color, material="esfera",
+               segments=10, rings=6, scale=(1.0, 1.0, 1.0)):
+        points = [(center[0], center[1] - radius * scale[1], center[2])]
+        for ring in range(1, rings):
+            phi = -math.pi / 2 + math.pi * ring / rings
+            y = math.sin(phi) * radius
+            rad = math.cos(phi) * radius
+            for i in range(segments):
+                angle = math.tau * i / segments
+                points.append((center[0] + math.cos(angle) * rad * scale[0],
+                               center[1] + y * scale[1],
+                               center[2] + math.sin(angle) * rad * scale[2]))
+        top = len(points)
+        points.append((center[0], center[1] + radius * scale[1], center[2]))
+        faces = []
+        for i in range(segments):  # leque do polo inferior
+            nxt = (i + 1) % segments
+            faces.append(((0, 1 + nxt, 1 + i), color, material))
+        for ring in range(rings - 2):
+            a0 = 1 + ring * segments
+            b0 = a0 + segments
+            for i in range(segments):
+                nxt = (i + 1) % segments
+                faces.append(((a0 + i, a0 + nxt, b0 + nxt, b0 + i),
+                              color, material))
+        last = 1 + (rings - 2) * segments
+        for i in range(segments):  # leque do polo superior
+            nxt = (i + 1) % segments
+            faces.append(((last + i, last + nxt, top), color, material))
+        self._push(points, faces)
+        return self
+
+    def icosahedron(self, center, radius, color, material="pedra",
+                    scale=(1.0, 1.0, 1.0), yaw=0.0):
+        t = (1.0 + math.sqrt(5.0)) / 2.0
+        raw = [(-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0),
+               (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t),
+               (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1)]
+        matrix = _rotation(yaw=yaw)
+        points = []
+        for p in raw:
+            unit = _norm((float(p[0]), float(p[1]), float(p[2])))
+            local = (unit[0] * radius * scale[0], unit[1] * radius * scale[1],
+                     unit[2] * radius * scale[2])
+            points.append(_apply(matrix, local, center))
+        tris = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11),
+                (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+                (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9),
+                (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+        self._push(points, [(tri, color, material) for tri in tris])
+        return self
+
+    def torus(self, center, ring_radius, tube_radius, color,
+              material="anel", axis=(0.0, 0.0, 1.0), segments=10,
+              tube_segments=5):
+        axis, u, v = self._basis(axis)
+        points = []
+        for i in range(segments):
+            angle = math.tau * i / segments
+            ring_dir = _add(_scale(u, math.cos(angle)),
+                            _scale(v, math.sin(angle)))
+            ring_center = _add(center, _scale(ring_dir, ring_radius))
+            for j in range(tube_segments):
+                phi = math.tau * j / tube_segments
+                offset = _add(_scale(ring_dir, math.cos(phi) * tube_radius),
+                              _scale(axis, math.sin(phi) * tube_radius))
+                points.append(_add(ring_center, offset))
+        faces = []
+        for i in range(segments):
+            nxt = (i + 1) % segments
+            for j in range(tube_segments):
+                jn = (j + 1) % tube_segments
+                faces.append(((i * tube_segments + j,
+                               nxt * tube_segments + j,
+                               nxt * tube_segments + jn,
+                               i * tube_segments + jn), color, material))
+        self._push(points, faces)
+        return self
+
+    def octahedron(self, center, radius, color, material="fruta"):
+        cx, cy, cz = center
+        points = [(cx, cy + radius, cz), (cx, cy - radius, cz),
+                  (cx + radius, cy, cz), (cx - radius, cy, cz),
+                  (cx, cy, cz + radius), (cx, cy, cz - radius)]
+        faces = [((0, 4, 2), color, material), ((0, 3, 4), color, material),
+                 ((0, 5, 3), color, material), ((0, 2, 5), color, material),
+                 ((1, 2, 4), color, material), ((1, 4, 3), color, material),
+                 ((1, 3, 5), color, material), ((1, 5, 2), color, material)]
+        self._push(points, faces)
+        return self
+
+    def quad(self, points, color, material="quad"):
+        """Face plana única (sem espessura), enrolamento do chamador."""
+        self._push(list(points), [((0, 1, 2, 3), color, material)])
+        return self
+
+    def prism(self, points, faces):
+        """Poliedro arbitrário: pontos locais + (índices, cor, material)."""
+        self._push(list(points), list(faces))
+        return self
+
+
+def merge_meshes(parts, name="modelo"):
+    """Junta malhas ``(mesh, offset, yaw)`` numa só (para exportar OBJ)."""
+    builder = _Builder(name)
+    for mesh, offset, yaw in parts:
+        matrix = _rotation(yaw=yaw)
+        points = [_apply(matrix, v, offset) for v in mesh.vertices]
+        builder._push(points, [(f.indices, f.color, f.material)
+                               for f in mesh.faces])
+    return builder.mesh
+
+
+# ---------------------------------------------------------------------------
+# Modelos do jogo (gerados por código; exportáveis em OBJ)
+# ---------------------------------------------------------------------------
+
+_DARK = (24, 26, 36)
+_TIRE = (18, 18, 22)
+_METAL = (120, 128, 140)
+_WHITE = (245, 245, 248)
+_GOLD = (255, 196, 0)
+_SKIN = (232, 184, 148)
+
+
+def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True):
+    """Roda com pneu, calota e raios (origem no eixo, eixo = x local).
+
+    Os raios tornam a rotação visível; o renderizador gira a roda por
+    ``distância / raio`` e esterça as dianteiras com o volante.
+    """
+    b = _Builder("roda")
+    segments = 10 if detail else 8
+    # Fase para um vértice tocar o chão (roda poligonal não flutua).
+    phase = (-math.pi / 2) % (math.tau / segments)
+    b.cylinder((0, 0, 0), radius, width, _TIRE, "pneu",
+               axis=(1, 0, 0), segments=segments, cap_color=(38, 38, 46),
+               phase=phase)
+    b.cylinder((0, 0, 0), radius * 0.52, width + 0.03, _METAL, "calota",
+               axis=(1, 0, 0), segments=segments, cap_color=accent,
+               phase=phase)
+    if detail:
+        for side in (-1, 1):
+            x = side * (width / 2 + 0.02)
+            # Raio como face plana (barato e a rotação continua visível).
+            points = [(x, -radius * 0.72, -radius * 0.13),
+                      (x, radius * 0.72, -radius * 0.13),
+                      (x, radius * 0.72, radius * 0.13),
+                      (x, -radius * 0.72, radius * 0.13)]
+            if side < 0:
+                points.reverse()
+            b.quad(points, _DARK, "raio")
+    return b.mesh
+
+
+def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
+                    include_wheels=False):
+    """Kart completo com piloto, sem as rodas (instanciadas à parte).
+
+    ``color`` é a cor da carroceria (ver ``art.KART_COLORS``);
+    ``color_index`` varia a faixa decorativa para os pilotos se
+    distinguirem também pelo desenho, não só pela cor. Com
+    ``include_wheels=True`` as quatro rodas entram na malha (exportação
+    OBJ); no jogo elas são instâncias separadas para girar/esterçar.
+    """
+    body = tuple(color[:3])
+    body_dark = _shade(body, 0.62)
+    accent = _GOLD if color_index % len(_kart_colors()) == 0 else _WHITE
+    suit = _blend(body, _WHITE, 0.25)
+    b = _Builder("kart")
+
+    # Chassi e carroceria.
+    b.box((0, 0.26, 0), (1.12, 0.16, 2.25), _DARK, "chassi")
+    b.tapered_box((0, 0.46, 0.78), (0.86, 1.05), (0.62, 0.8), 0.34,
+                  body, "carroceria", pitch=math.radians(5))
+    b.box((0, 0.24, 1.28), (1.3, 0.1, 0.3), body_dark, "spoiler-dianteiro")
+    for side in (-1, 1):  # caixas laterais (side pods)
+        b.tapered_box((side * 0.6, 0.44, -0.08), (0.44, 1.25),
+                      (0.36, 1.05), 0.4, body, "carroceria")
+        if detail:
+            b.box((side * 0.6, 0.66, -0.08), (0.38, 0.05, 1.0),
+                  accent, "faixa")
+            b.box((side * 0.84, 0.4, -0.08), (0.04, 0.2, 0.9),
+                  body_dark, "entrada-ar")
+    # Faixa central decorativa (varia com o piloto).
+    stripe_x = (0.0, -0.18, 0.18, 0.0, -0.26)[color_index % 5]
+    b.box((stripe_x, 0.65, 0.78), (0.2, 0.04, 0.95), accent, "faixa",
+          pitch=math.radians(5))
+    # Cockpit, banco e motor.
+    b.box((0, 0.52, -0.38), (0.88, 0.44, 1.05), (16, 20, 44), "cockpit")
+    b.box((0, 0.82, -0.8), (0.74, 0.8, 0.16), _DARK, "banco",
+          pitch=math.radians(14))
+    b.tapered_box((0, 0.58, -1.05), (1.02, 0.5), (0.86, 0.42), 0.48,
+                  body, "carroceria")
+    b.box((0, 0.74, -1.32), (0.54, 0.42, 0.05), _WHITE, "placa-numero")
+    b.box((0, 0.74, -1.35), (0.54, 0.12, 0.02), body, "faixa")
+    for side in (-1, 1):  # escapamentos
+        b.cylinder((side * 0.3, 0.46, -1.34), 0.075, 0.3, _METAL,
+                   "escapamento", axis=(0, 0, 1), segments=8,
+                   cap_color=_DARK)
+    # Aerofólio traseiro.
+    for side in (-1, 1):
+        b.box((side * 0.4, 0.92, -1.2), (0.08, 0.42, 0.1),
+              _DARK, "suporte-aerofolio")
+        b.box((side * 0.74, 1.1, -1.22), (0.06, 0.36, 0.52),
+              body_dark, "aerofolio")
+    b.box((0, 1.18, -1.22), (1.5, 0.08, 0.44), body, "aerofolio",
+          pitch=math.radians(-10))
+    b.box((0, 1.24, -1.22), (1.5, 0.03, 0.16), accent, "faixa",
+          pitch=math.radians(-10))
+
+    # Piloto: pernas, tronco, braços, capacete.
+    for side in (-1, 1):
+        b.box((side * 0.22, 0.56, 0.28), (0.2, 0.18, 0.85),
+              _shade(suit, 0.7), "macacao", pitch=math.radians(-6))
+        b.box((side * 0.36, 0.98, -0.14), (0.16, 0.16, 0.66),
+              suit, "macacao", pitch=math.radians(-24),
+              yaw=math.radians(-side * 14))
+        b.octahedron((side * 0.25, 0.9, 0.14), 0.11, _DARK, "luva")
+    b.tapered_box((0, 0.96, -0.5), (0.6, 0.38), (0.52, 0.34), 0.66,
+                  suit, "macacao", pitch=math.radians(10))
+    b.box((0, 1.02, -0.28), (0.4, 0.44, 0.05), accent, "faixa",
+          pitch=math.radians(10))
+    # Volante (anel de verdade no detalhe alto; disco no baixo).
+    if detail:
+        b.torus((0, 0.9, 0.12), 0.24, 0.04, _DARK, "volante",
+                axis=(0, 0.42, 0.91), segments=8, tube_segments=4)
+    else:
+        b.cylinder((0, 0.9, 0.12), 0.24, 0.05, _DARK, "volante",
+                   axis=(0, 0.42, 0.91), segments=10)
+    b.cylinder((0, 0.84, -0.02), 0.045, 0.34, _METAL, "coluna-direcao",
+               axis=(0, 0.42, 0.91), segments=6)
+    # Capacete com viseira e faixa.
+    b.sphere((0, 1.42, -0.56), 0.35, body, "capacete",
+             segments=9 if detail else 8, rings=5 if detail else 4,
+             scale=(0.94, 1.02, 1.05))
+    b.box((0, 1.46, -0.2), (0.42, 0.18, 0.12), (14, 22, 40), "viseira",
+          pitch=math.radians(-8))
+    b.box((0, 1.76, -0.56), (0.18, 0.07, 0.6), accent, "faixa")
+
+    if include_wheels:
+        rear = build_wheel_mesh(0.42, 0.34, accent, detail)
+        front = build_wheel_mesh(0.34, 0.28, accent, detail)
+        return merge_meshes([
+            (b.mesh, (0, 0, 0), 0.0),
+            (rear, (-0.8, 0.42, -0.84), 0.0),
+            (rear, (0.8, 0.42, -0.84), 0.0),
+            (front, (-0.74, 0.34, 0.84), 0.0),
+            (front, (0.74, 0.34, 0.84), 0.0),
+        ], name="kart")
+    return b.mesh
+
+
+#: Posições (x, y, z), raio e largura das rodas no kart.
+WHEEL_LAYOUT = (
+    # (x, y, z, raio, largura, dianteira?)
+    (-0.8, 0.42, -0.84, 0.42, 0.34, False),
+    (0.8, 0.42, -0.84, 0.42, 0.34, False),
+    (-0.74, 0.34, 0.84, 0.34, 0.28, True),
+    (0.74, 0.34, 0.84, 0.34, 0.28, True),
+)
+
+
+def build_item_box_mesh(detail=True):
+    """Caixa de item: cubo dourado com moldura e núcleo brilhante.
+
+    ``detail=False`` é a versão de longe (sem as 12 vigas da moldura).
+    """
+    b = _Builder("caixa-de-item")
+    b.box((0, 0, 0), (0.95, 0.95, 0.95), _GOLD, "caixa")
+    if not detail:
+        b.box((0, 0, 0), (0.7, 0.7, 0.7), (0, 186, 255), "nucleo",
+              yaw=math.radians(45), pitch=math.radians(20))
+        return b.mesh
+    frame = (255, 240, 190)
+    edge = 0.5
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            b.box((sx * edge, sy * edge, 0), (0.12, 0.12, 1.06),
+                  frame, "moldura")
+            b.box((sx * edge, 0, sy * edge), (0.12, 1.06, 0.12),
+                  frame, "moldura")
+            b.box((0, sx * edge, sy * edge), (1.06, 0.12, 0.12),
+                  frame, "moldura")
+    b.box((0, 0, 0), (0.62, 0.62, 0.62), (0, 186, 255), "nucleo",
+          yaw=math.radians(45), pitch=math.radians(20))
+    return b.mesh
+
+
+def _tree(b, detail):
+    b.cylinder((0, 1.1, 0), 0.27, 2.2, (105, 72, 42), "tronco",
+               segments=7 if detail else 5, radius_top=0.15)
+    greens = [(44, 140, 62), (56, 162, 72), (38, 124, 56)]
+    if detail:
+        b.icosahedron((0, 3.5, 0), 1.75, greens[0], "copa",
+                      scale=(1.12, 1.0, 1.12))
+        b.icosahedron((-1.05, 2.75, 0.3), 1.15, greens[1], "copa")
+        b.icosahedron((1.05, 2.85, -0.3), 1.2, greens[2], "copa")
+        for dx, dy, dz in ((-0.7, 3.6, 1.35), (0.85, 3.15, 1.25)):
+            b.octahedron((dx, dy, dz), 0.19, (235, 70, 70), "fruta")
+    else:
+        b.icosahedron((0, 3.4, 0), 1.85, greens[0], "copa",
+                      scale=(1.1, 1.02, 1.1))
+
+
+def _pine(b, detail):
+    b.cylinder((0, 0.9, 0), 0.2, 1.8, (90, 62, 40), "tronco",
+               segments=6 if detail else 5, radius_top=0.13)
+    layers = ((2.0, 2.2, 2.4), (1.55, 3.6, 2.2), (1.05, 4.9, 2.0)) \
+        if detail else ((1.9, 3.2, 4.6),)
+    for i, (radius, y, height) in enumerate(layers):
+        b.cone((0, y, 0), radius, height, _shade((34, 110, 58),
+               1.0 + i * 0.16), "copa", segments=9 if detail else 7)
+
+
+def _palm(b, detail):
+    lean = 0.55
+    steps = 4 if detail else 2
+    for i in range(steps):
+        t0, t1 = i / steps, (i + 1) / steps
+        center = (lean * (t0 + t1) / 2 * 1.6, 4.6 * (t0 + t1) / 2, 0)
+        b.cylinder(center, 0.17 - 0.05 * t0, 4.6 / steps + 0.15,
+                   (130, 96, 58), "tronco",
+                   axis=(lean * 0.35, 1, 0), segments=6 if detail else 5)
+    top = (lean * 1.6, 4.7, 0)
+    fronds = 7 if detail else 5
+    for i in range(fronds):
+        angle = math.tau * i / fronds
+        direction = (math.cos(angle), -0.52, math.sin(angle))
+        center = _add(top, _scale(_norm(direction), 1.2))
+        b.cone(center, 0.5, 2.6, (42, 160, 78), "folha",
+               axis=direction, segments=5)
+    b.octahedron(_add(top, (0, -0.25, 0)), 0.32, (130, 90, 45), "coco")
+
+
+def _lamp(b, detail):
+    b.cylinder((0, 0.25, 0), 0.3, 0.5, (70, 74, 84), "base", segments=8)
+    b.cylinder((0, 2.6, 0), 0.11, 4.8, (70, 74, 84), "poste",
+               segments=7 if detail else 5)
+    b.box((0.55, 5.0, 0), (1.25, 0.12, 0.12), (70, 74, 84), "braco")
+    b.sphere((1.15, 4.85, 0), 0.3, (255, 240, 170), "luminaria",
+             segments=7 if detail else 6, rings=4)
+    b.cone((1.15, 5.22, 0), 0.42, 0.3, (50, 54, 64), "chapeu",
+           segments=8)
+
+
+def _sign(b, detail, direction=1):
+    b.cylinder((0, 1.4, 0), 0.09, 2.8, (90, 90, 95), "poste", segments=6)
+    b.box((0, 3.1, 0), (1.9, 1.05, 0.1), (245, 200, 40), "placa")
+    b.box((0, 3.1, -0.06), (2.0, 1.15, 0.04), (30, 30, 30), "moldura")
+    # Seta extrudada na face voltada para quem vem (z- local; o
+    # renderizador gira a placa para encarar o tráfego).
+    d = 1 if direction >= 0 else -1
+    z = -0.13
+    pts = [(-0.62 * d, 2.98, z), (0.18 * d, 2.98, z), (0.18 * d, 2.82, z),
+           (0.68 * d, 3.1, z), (0.18 * d, 3.38, z), (0.18 * d, 3.22, z),
+           (-0.62 * d, 3.22, z)]
+    back = [(x, y, z + 0.07) for x, y, _ in pts]
+    faces = [(tuple(range(7)), (25, 25, 25), "seta"),
+             (tuple(reversed(range(7, 14))), (25, 25, 25), "seta")]
+    for i in range(7):
+        nxt = (i + 1) % 7
+        faces.append(((i, nxt, 7 + nxt, 7 + i), (25, 25, 25), "seta"))
+    if d < 0:  # espelhar inverte o enrolamento; corrige
+        faces = [(tuple(reversed(idx)), color, mat)
+                 for idx, color, mat in faces]
+    b.prism(pts + back, faces)
+
+
+def _rock(b, detail):
+    b.icosahedron((0, 0.55, 0), 1.05, (128, 132, 140), "pedra",
+                  scale=(1.25, 0.72, 1.0), yaw=0.6)
+    if detail:
+        b.icosahedron((0.95, 0.35, 0.4), 0.6, (110, 114, 122), "pedra",
+                      scale=(1.1, 0.7, 0.9), yaw=1.7)
+
+
+def _bush(b, detail):
+    b.icosahedron((0, 0.6, 0), 0.95, (52, 150, 70), "arbusto",
+                  scale=(1.25, 0.75, 1.05))
+    if detail:
+        b.icosahedron((0.8, 0.45, 0.3), 0.62, (64, 168, 80), "arbusto",
+                      scale=(1.1, 0.75, 1.0))
+
+
+def _tires(b, detail):
+    colors = [(235, 55, 55), _WHITE, (235, 55, 55)]
+    for i, color in enumerate(colors):
+        # Pneus pintados (vermelho/branco), como nas zebras de kartódromo.
+        b.cylinder((0, 0.24 + i * 0.46, 0), 0.52, 0.44,
+                   _shade(color, 0.8), "pneu",
+                   segments=10 if detail else 8, cap_color=(30, 30, 36))
+
+
+def _lighthouse(b, detail):
+    stripes = [(240, 240, 240), (235, 55, 55)] * 2
+    y = 0.0
+    for i, color in enumerate(stripes):
+        height = 3.0
+        radius = 1.7 - i * 0.14
+        b.cylinder((0, y + height / 2, 0), radius, height, color,
+                   "torre", segments=12 if detail else 9,
+                   radius_top=radius - 0.14)
+        y += height
+    b.cylinder((0, y + 0.25, 0), 1.15, 0.5, (50, 54, 64), "galeria",
+               segments=12 if detail else 9)
+    b.cylinder((0, y + 1.05, 0), 0.78, 1.1, (255, 240, 170), "lampada",
+               segments=10 if detail else 8)
+    b.cone((0, y + 2.05, 0), 1.05, 1.0, (200, 45, 45), "telhado",
+           segments=10 if detail else 8)
+
+
+def _gantry(b, detail):
+    """Pórtico de largada/chegada sobre a pista (largura da pista)."""
+    for side in (-1, 1):
+        b.box((side * (ROAD_HALF_WIDTH + 1.2), 3.4, 0), (0.55, 6.8, 0.55),
+              (40, 46, 66), "torre")
+        b.box((side * (ROAD_HALF_WIDTH + 1.2), 0.4, 0), (1.3, 0.8, 1.3),
+              (60, 66, 86), "base")
+    b.box((0, 6.9, 0), (2 * ROAD_HALF_WIDTH + 3.4, 0.7, 0.6),
+          (40, 46, 66), "viga")
+    b.box((0, 6.05, -0.1), (9.6, 1.05, 0.18), _WHITE, "faixa")
+    squares = 12
+    for i in range(squares):
+        for row in range(2):
+            if (i + row) % 2:
+                continue
+            x = -4.4 + i * 0.8
+            y = 5.8 + row * 0.5
+            b.quad([(x - 0.39, y - 0.24, -0.22), (x - 0.39, y + 0.24, -0.22),
+                    (x + 0.39, y + 0.24, -0.22), (x + 0.39, y - 0.24, -0.22)],
+                   (18, 18, 24), "quadriculado")
+
+
+_SCENERY_BUILDERS = {
+    "tree": _tree, "pine": _pine, "palm": _palm, "lamp": _lamp,
+    "rock": _rock, "bush": _bush, "tires": _tires,
+    "lighthouse": _lighthouse, "gantry": _gantry,
+}
+
+
+def build_scenery_mesh(kind, detail=True, direction=1):
+    """Modelo de cenário por tipo: tree/pine/palm/lamp/sign/rock/bush/
+    tires/lighthouse/gantry. Tipo desconhecido vira árvore."""
+    b = _Builder(str(kind))
+    if kind == "sign":
+        _sign(b, detail, direction)
+    else:
+        _SCENERY_BUILDERS.get(kind, _tree)(b, detail)
+    return b.mesh
+
+
+#: Construtores exportáveis (nome do arquivo -> função sem argumentos).
+MODEL_BUILDERS = {
+    "kart": lambda: build_kart_mesh(include_wheels=True),
+    "roda": lambda: build_wheel_mesh(),
+    "caixa-de-item": build_item_box_mesh,
+    "arvore": lambda: build_scenery_mesh("tree"),
+    "pinheiro": lambda: build_scenery_mesh("pine"),
+    "palmeira": lambda: build_scenery_mesh("palm"),
+    "poste": lambda: build_scenery_mesh("lamp"),
+    "placa-direita": lambda: build_scenery_mesh("sign", direction=1),
+    "placa-esquerda": lambda: build_scenery_mesh("sign", direction=-1),
+    "pedra": lambda: build_scenery_mesh("rock"),
+    "arbusto": lambda: build_scenery_mesh("bush"),
+    "pilha-de-pneus": lambda: build_scenery_mesh("tires"),
+    "farol": lambda: build_scenery_mesh("lighthouse"),
+    "portico-largada": lambda: build_scenery_mesh("gantry"),
+}
+
+
+# ---------------------------------------------------------------------------
+# Exportação OBJ/MTL (modelos gerados por código, sem terceiros)
+# ---------------------------------------------------------------------------
+
+def _material_name(face):
+    safe = "".join(c if c.isalnum() or c in "-_" else "-"
+                   for c in str(face.material))
+    return "%s-%02x%02x%02x" % (safe, *face.color)
+
+
+def mesh_to_obj(mesh, name=None):
+    """Retorna ``(texto_obj, texto_mtl)`` do modelo, com materiais."""
+    name = name or mesh.name or "modelo"
+    materials = {}
+    for face in mesh.faces:
+        materials.setdefault(_material_name(face), face.color)
+    mtl_lines = ["# Eternal Cart - materiais gerados por codigo"]
+    for mat, color in sorted(materials.items()):
+        mtl_lines += [
+            "newmtl %s" % mat,
+            "Kd %.4f %.4f %.4f" % tuple(c / 255.0 for c in color),
+            "Ka %.4f %.4f %.4f" % tuple(c / 255.0 * 0.35 for c in color),
+            "Ks 0.1800 0.1800 0.1800",
+            "Ns 24.0",
+            "d 1.0",
+            "",
+        ]
+    obj_lines = [
+        "# Eternal Cart - modelo 3D gerado por codigo (render3d.py)",
+        "# Nenhum asset de terceiros; redistribuivel com o jogo.",
+        "mtllib %s.mtl" % name,
+        "o %s" % name,
+    ]
+    for vertex in mesh.vertices:
+        obj_lines.append("v %.5f %.5f %.5f" % vertex)
+    current = None
+    for face in mesh.faces:
+        mat = _material_name(face)
+        if mat != current:
+            obj_lines.append("usemtl %s" % mat)
+            current = mat
+        obj_lines.append("f " + " ".join(str(i + 1) for i in face.indices))
+    return "\n".join(obj_lines) + "\n", "\n".join(mtl_lines) + "\n"
+
+
+def write_obj(mesh, path, name=None):
+    """Grava ``path`` (.obj) e o .mtl ao lado; retorna os dois caminhos."""
+    import os
+
+    name = name or os.path.splitext(os.path.basename(path))[0]
+    obj_text, mtl_text = mesh_to_obj(mesh, name)
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(obj_text)
+    mtl_path = os.path.splitext(path)[0] + ".mtl"
+    with open(mtl_path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(mtl_text)
+    return path, mtl_path
+
+
+# ---------------------------------------------------------------------------
+# Geometria da pista: elevação derivada + linha central 3D
+# ---------------------------------------------------------------------------
+
+class _TrackAdapter:
+    """Pista mínima a partir de segmentos crus (fallback sem track.py)."""
+
+    def __init__(self, name="Pista", segments=None):
+        self.name = name
+        self.segments = []
+        for seg in segments or [(1000.0, 0.0)]:
+            if isinstance(seg, dict):
+                length = _finite(seg.get("length"), 100.0)
+                curve = _finite(seg.get("curve"), 0.0)
+            elif isinstance(seg, (list, tuple)) and len(seg) >= 2:
+                length, curve = _finite(seg[0], 100.0), _finite(seg[1], 0.0)
+            else:
+                length = _finite(getattr(seg, "length", 100.0), 100.0)
+                curve = _finite(getattr(seg, "curve", 0.0), 0.0)
+            self.segments.append((max(1.0, length), _clamp(curve, -1, 1)))
+        self.lap_length = sum(length for length, _ in self.segments)
+
+    def curve_at(self, distance):
+        position = distance % self.lap_length
+        accumulated = 0.0
+        for length, curve in self.segments:
+            accumulated += length
+            if position < accumulated:
+                return curve
+        return self.segments[-1][1]
+
+
+def _as_track(track):
+    """Garante ``curve_at``/``lap_length``/``name`` ou devolve fallback."""
+    if track is not None and callable(getattr(track, "curve_at", None)) \
+            and _finite(getattr(track, "lap_length", 0)) > 0:
+        return track
+    if isinstance(track, dict):
+        return _TrackAdapter(str(track.get("name") or "Pista"),
+                             track.get("segments"))
+    segments = getattr(track, "segments", None)
+    if segments:
+        return _TrackAdapter(str(getattr(track, "name", "Pista")), segments)
+    return _TrackAdapter("Pista reta", [(1200.0, 0.0)])
+
+
+_SEED_CACHE = {}
+
+
+def _track_seed(track):
+    cache_key = id(track)
+    cached = _SEED_CACHE.get(cache_key)
+    name = str(getattr(track, "name", "pista"))
+    lap = _finite(getattr(track, "lap_length", 0.0))
+    if cached is not None and cached[0] == name and cached[1] == lap:
+        return cached[2]
+    seed = _compute_track_seed(track)
+    if len(_SEED_CACHE) > 32:
+        _SEED_CACHE.clear()
+    _SEED_CACHE[cache_key] = (name, lap, seed)
+    return seed
+
+
+def _compute_track_seed(track):
+    seed = 2166136261
+    text = str(getattr(track, "name", "pista"))
+    for char in text:
+        seed = ((seed ^ ord(char)) * 16777619) & 0xFFFFFFFF
+    for segment in getattr(track, "segments", []) or []:
+        length = _finite(getattr(segment, "length", None)
+                         if not isinstance(segment, (list, tuple))
+                         else segment[0], 0.0)
+        curve = _finite(getattr(segment, "curve", None)
+                        if not isinstance(segment, (list, tuple))
+                        else segment[1], 0.0)
+        seed = ((seed ^ int(length * 10) ^ (int(curve * 1000) & 0xFFFF))
+                * 16777619) & 0xFFFFFFFF
+    return seed
+
+
+_ELEVATION_CACHE = {}
+
+
+def _elevation_profile(track):
+    """Coeficientes de Fourier da elevação, derivados dos dados da pista.
+
+    ``track.py`` não tem altura: as subidas são geradas de forma
+    determinística a partir do nome e dos segmentos (mesma pista, mesmo
+    relevo, em qualquer máquina), periódicas na volta (a linha de
+    chegada emenda sem degrau) e com inclinação máxima limitada para a
+    câmera não enjoar. Serra sobe mais, Farol é quase plano.
+    """
+    key = (str(getattr(track, "name", "")), round(_finite(
+        getattr(track, "lap_length", 0.0)), 3), _track_seed(track))
+    cached = _ELEVATION_CACHE.get(key)
+    if cached is not None:
+        return cached
+    lap = max(50.0, _finite(getattr(track, "lap_length", 1000.0), 1000.0))
+    name = str(getattr(track, "name", "")).lower()
+    if "serra" in name or "neblina" in name:
+        amplitude, max_grade = 8.5, 0.085
+    elif "farol" in name or "mar" in name:
+        amplitude, max_grade = 2.0, 0.035
+    elif "vale" in name:
+        amplitude, max_grade = 5.0, 0.06
+    else:
+        curves = [abs(_finite(getattr(s, "curve", 0.0)))
+                  for s in getattr(track, "segments", []) or []]
+        mean_curve = sum(curves) / len(curves) if curves else 0.3
+        amplitude = 2.5 + 7.0 * mean_curve
+        max_grade = 0.04 + 0.05 * mean_curve
+    rng = random.Random(_track_seed(track))
+    harmonics = []
+    for k in (1, 2, 3, 4):
+        amp = amplitude / (k ** 1.35) * rng.uniform(0.55, 1.0)
+        harmonics.append((k, amp, rng.uniform(0, math.tau)))
+    # Limita a inclinação máxima teórica: soma A_k * (2*pi*k/L).
+    grade_bound = sum(amp * math.tau * k / lap for k, amp, _ in harmonics)
+    if grade_bound > max_grade:
+        factor = max_grade / grade_bound
+        harmonics = [(k, amp * factor, phase) for k, amp, phase in harmonics]
+    base = sum(amp * math.sin(phase) for _k, amp, phase in harmonics)
+    profile = (lap, tuple(harmonics), base)
+    if len(_ELEVATION_CACHE) > 16:
+        _ELEVATION_CACHE.clear()
+    _ELEVATION_CACHE[key] = profile
+    return profile
+
+
+def track_elevation(track, distance):
+    """Altura visual da pista (m) numa distância; periódica na volta.
+
+    Zero na linha de largada, suave (derivável) em todo o percurso.
+    """
+    lap, harmonics, base = _elevation_profile(_as_track(track))
+    angle = math.tau * (distance % lap) / lap
+    return sum(amp * math.sin(k * angle + phase)
+               for k, amp, phase in harmonics) - base
+
+
+def track_slope(track, distance):
+    """Inclinação dy/ds da pista numa distância (derivada analítica)."""
+    lap, harmonics, _base = _elevation_profile(_as_track(track))
+    angle = math.tau * (distance % lap) / lap
+    return sum(amp * (math.tau * k / lap) * math.cos(k * angle + phase)
+               for k, amp, phase in harmonics)
+
+
+@dataclass
+class Frame:
+    """Referencial da pista num ponto: posição e eixos right/up/forward."""
+
+    distance: float          # distância absoluta na corrida (m)
+    offset: float            # distância relativa ao jogador (m)
+    position: tuple          # centro da pista no mundo
+    heading: float           # rumo horizontal (rad; 0 = +z, + = direita)
+    pitch: float             # inclinação da subida (rad)
+    roll: float              # inclinação lateral/banking (rad)
+    curve: float
+    right: tuple = (1.0, 0.0, 0.0)
+    up: tuple = (0.0, 1.0, 0.0)
+    forward: tuple = (0.0, 0.0, 1.0)
+
+    def point(self, lateral_m=0.0, height=0.0, ahead=0.0):
+        """Ponto do mundo a partir de lateral/altura/avanço locais."""
+        px, py, pz = self.position
+        rx, ry, rz = self.right
+        ux, uy, uz = self.up
+        fx, fy, fz = self.forward
+        return (px + rx * lateral_m + ux * height + fx * ahead,
+                py + ry * lateral_m + uy * height + fy * ahead,
+                pz + rz * lateral_m + uz * height + fz * ahead)
+
+
+def _make_frame(distance, offset, position, heading, pitch, roll, curve):
+    forward_h = (math.sin(heading), 0.0, math.cos(heading))
+    right_h = (math.cos(heading), 0.0, -math.sin(heading))
+    forward = _add(_scale(forward_h, math.cos(pitch)),
+                   (0.0, math.sin(pitch), 0.0))
+    up = _add(_scale(forward_h, -math.sin(pitch)),
+              (0.0, math.cos(pitch), 0.0))
+    # Banking: gira right/up em torno do forward.
+    right = _add(_scale(right_h, math.cos(roll)), _scale(up, math.sin(roll)))
+    up = _add(_scale(up, math.cos(roll)), _scale(right_h, -math.sin(roll)))
+    return Frame(distance, offset, position, heading, pitch, roll, curve,
+                 _norm(right), _norm(up), _norm(forward))
+
+
+_CURVE_TABLE_CACHE = {}
+
+
+def _curve_table(track):
+    """(volta, [(fim_acumulado, curva), ...]) em cache por pista."""
+    key = id(track)
+    cached = _CURVE_TABLE_CACHE.get(key)
+    name = str(getattr(track, "name", ""))
+    if cached is not None and cached[0] == name:
+        return cached[1], cached[2]
+    table = []
+    accumulated = 0.0
+    for segment in getattr(track, "segments", []) or []:
+        if isinstance(segment, (list, tuple)):
+            length, curve = segment[0], segment[1]
+        elif isinstance(segment, dict):
+            length, curve = segment.get("length"), segment.get("curve")
+        else:
+            length = getattr(segment, "length", None)
+            curve = getattr(segment, "curve", None)
+        accumulated += max(0.001, _finite(length, 100.0))
+        table.append((accumulated, _clamp(_finite(curve), -1.0, 1.0)))
+    if not table:
+        table = [(1200.0, 0.0)]
+        accumulated = 1200.0
+    if len(_CURVE_TABLE_CACHE) > 32:
+        _CURVE_TABLE_CACHE.clear()
+    _CURVE_TABLE_CACHE[key] = (name, accumulated, tuple(table))
+    return accumulated, tuple(table)
+
+
+def _curve_of(track, distance):
+    lap, table = _curve_table(track)
+    position = distance % lap
+    for end, curve in table:
+        if position < end:
+            return curve
+    return table[-1][1]
+
+
+def _smoothed_curve(track, distance):
+    return (0.25 * _curve_of(track, distance - 18.0)
+            + 0.5 * _curve_of(track, distance)
+            + 0.25 * _curve_of(track, distance + 18.0))
+
+
+def sample_centerline(track, center_distance, offsets):
+    """Integra a linha central 3D em torno de ``center_distance``.
+
+    ``offsets`` são distâncias relativas crescentes (m, pode incluir
+    negativos atrás do jogador). O rumo gira com a curvatura real dos
+    segmentos e a altura segue :func:`track_elevation`; o jogador fica
+    na origem com rumo zero, então a geometria é local e estável mesmo
+    a pista lógica não fechando um circuito euclidiano perfeito.
+    Retorna uma lista de :class:`Frame`, na ordem dos offsets.
+    """
+    track = _as_track(track)
+    offsets = sorted(float(o) for o in offsets)
+    if not offsets:
+        return []
+    # Integra a partir do offset mais próximo de zero, nos dois sentidos.
+    start = min(range(len(offsets)), key=lambda i: abs(offsets[i]))
+    positions = [None] * len(offsets)
+    headings = [0.0] * len(offsets)
+    # Posição/rumo exatos no offset inicial, integrando desde o jogador.
+    pos, heading = _integrate(track, center_distance, 0.0, offsets[start])
+    positions[start] = pos
+    headings[start] = heading
+    for i in range(start + 1, len(offsets)):
+        pos, heading = _integrate(track, center_distance, offsets[i - 1],
+                                  offsets[i], pos, heading)
+        positions[i] = pos
+        headings[i] = heading
+    pos, heading = positions[start], headings[start]
+    for i in range(start - 1, -1, -1):
+        pos, heading = _integrate(track, center_distance, offsets[i + 1],
+                                  offsets[i], pos, heading)
+        positions[i] = pos
+        headings[i] = heading
+    lap, harmonics, base = _elevation_profile(track)
+    frames = []
+    for offset, position, heading in zip(offsets, positions, headings):
+        distance = center_distance + offset
+        angle = math.tau * (distance % lap) / lap
+        y = -base
+        slope = 0.0
+        for k, amp, phase in harmonics:
+            y += amp * math.sin(k * angle + phase)
+            slope += amp * (math.tau * k / lap) * math.cos(k * angle + phase)
+        curve = _smoothed_curve(track, distance)
+        pitch = math.atan(slope)
+        roll = -curve * 0.055  # banking leve para dentro da curva
+        frames.append(_make_frame(
+            distance, offset, (position[0], y, position[1]),
+            heading, pitch, roll, curve))
+    return frames
+
+
+def _integrate(track, center_distance, from_offset, to_offset,
+               pos=(0.0, 0.0), heading=0.0):
+    """Integra (x, z, rumo) entre dois offsets em passos de até 4 m."""
+    span = to_offset - from_offset
+    if abs(span) < 1e-9:
+        return pos, heading
+    steps = max(1, int(math.ceil(abs(span) / 6.0)))
+    step = span / steps
+    x, z = pos
+    for i in range(steps):
+        mid = from_offset + step * (i + 0.5)
+        curve = _smoothed_curve(track, center_distance + mid)
+        heading_mid = heading + curve * _CURVATURE * step / 2.0
+        x += math.sin(heading_mid) * step
+        z += math.cos(heading_mid) * step
+        heading += curve * _CURVATURE * step
+    return (x, z), heading
+
+
+class _Centerline:
+    """Frames amostrados + interpolação de frame em qualquer offset."""
+
+    def __init__(self, track, center_distance, offsets):
+        self.track = track
+        self.center_distance = center_distance
+        self.frames = sample_centerline(track, center_distance, offsets)
+        self.offsets = [f.offset for f in self.frames]
+
+    def frame_at(self, offset):
+        frames = self.frames
+        if offset <= self.offsets[0]:
+            return frames[0]
+        if offset >= self.offsets[-1]:
+            return frames[-1]
+        lo, hi = 0, len(self.offsets) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if self.offsets[mid] <= offset:
+                lo = mid
+            else:
+                hi = mid
+        a, b = frames[lo], frames[hi]
+        span = b.offset - a.offset or 1.0
+        t = (offset - a.offset) / span
+        position = tuple(a.position[i] + (b.position[i] - a.position[i]) * t
+                         for i in range(3))
+        return _make_frame(
+            self.center_distance + offset, offset, position,
+            a.heading + (b.heading - a.heading) * t,
+            a.pitch + (b.pitch - a.pitch) * t,
+            a.roll + (b.roll - a.roll) * t,
+            a.curve + (b.curve - a.curve) * t)
+
+
+# ---------------------------------------------------------------------------
+# Câmera e projeção perspectiva
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Camera:
+    """Câmera perspectiva: posição, eixos e distância focal em pixels."""
+
+    position: tuple
+    right: tuple
+    up: tuple
+    forward: tuple
+    focal: float
+    center: tuple  # (cx, cy) do centro de projeção em pixels
+    near: float = _NEAR
+
+    @classmethod
+    def look_at(cls, position, target, size, fov_degrees=63.0, roll=0.0):
+        forward = _norm(_sub(target, position))
+        if forward == (0.0, 0.0, 0.0):
+            forward = (0.0, 0.0, 1.0)
+        right = _norm(_cross((0.0, 1.0, 0.0), forward))
+        if right == (0.0, 0.0, 0.0):
+            right = (1.0, 0.0, 0.0)
+        # right x up = forward  =>  up = forward x right
+        up = _cross(forward, right)
+        if roll:
+            cos_r, sin_r = math.cos(roll), math.sin(roll)
+            right, up = (_add(_scale(right, cos_r), _scale(up, sin_r)),
+                         _add(_scale(up, cos_r), _scale(right, -sin_r)))
+        focal = (size[1] / 2.0) / math.tan(math.radians(fov_degrees) / 2.0)
+        return cls(position, _norm(right), _norm(up), forward, focal,
+                   (size[0] / 2.0, size[1] / 2.0))
+
+    def to_camera(self, point):
+        rel = _sub(point, self.position)
+        return (_dot(rel, self.right), _dot(rel, self.up),
+                _dot(rel, self.forward))
+
+    def project(self, point):
+        """``(x, y, profundidade)`` em pixels, ou ``None`` atrás da câmera."""
+        x, y, z = self.to_camera(point)
+        if z <= self.near:
+            return None
+        return (self.center[0] + self.focal * x / z,
+                self.center[1] - self.focal * y / z, z)
+
+    @property
+    def horizon_y(self):
+        """Linha do horizonte em pixels para o pitch atual da câmera."""
+        pitch_down = -math.asin(_clamp(self.forward[1], -1.0, 1.0))
+        return self.center[1] - self.focal * math.tan(pitch_down)
+
+
+# ---------------------------------------------------------------------------
+# Normalização do estado da corrida (view do game.py / Race / snapshot)
+# ---------------------------------------------------------------------------
+
+def _get(obj, key, default=None):
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _kart_entry(raw, index, is_player=False):
+    shield = _finite(_get(raw, "shield", _get(raw, "shield_time", 0.0)))
+    boost = _finite(_get(raw, "boost", _get(raw, "boost_time", 0.0)))
+    spin = _finite(_get(raw, "spin", _get(raw, "spin_time", 0.0)))
+    color_index = _get(raw, "color_index")
+    if not isinstance(color_index, int) or isinstance(color_index, bool):
+        color_index = 0 if is_player else index + 1
+    return {
+        "name": str(_get(raw, "name") or ("Você" if is_player else "Piloto")),
+        "distance": _finite(_get(raw, "distance", 0.0)),
+        "lateral": _clamp(_finite(_get(raw, "lateral", 0.0)), -1.6, 1.6),
+        "speed": _clamp(_finite(_get(raw, "speed", 0.0)), -20.0, 80.0),
+        "color_index": color_index,
+        "shield": shield, "boost": boost, "spin": spin,
+        "item": _get(raw, "item"),
+        "finished": bool(_get(raw, "finished", False)),
+        "is_player": is_player,
+    }
+
+
+def _normalize_view(view, race, track, track_index, player_id):
+    """Estado interno único; nunca levanta por dado faltando/inválido."""
+    fallback = False
+    source = view if view is not None else race
+    if source is None:
+        fallback = True
+        source = {}
+    resolved_track = track or _get(source, "track")
+    if resolved_track is None:
+        fallback = True
+    resolved_track = _as_track(resolved_track)
+    if track_index is None:
+        track_index = _get(source, "track_index")
+
+    player = None
+    opponents = []
+    pools = []
+    if _get(source, "player") is not None:  # objeto Race de race.py
+        player = _kart_entry(_get(source, "player"), 0, is_player=True)
+        opponents = [_kart_entry(o, i) for i, o in
+                     enumerate(_get(source, "opponents") or [])]
+        raw_pools = (_get(source, "_pools") or _get(source, "pools")
+                     or _get(source, "oil_pools") or [])
+    elif _get(source, "players") is not None:  # snapshot online
+        players = list(_get(source, "players") or [])
+        me = None
+        for entry in players:
+            if player_id is not None and _get(entry, "id") == player_id:
+                me = entry
+            elif _get(entry, "is_player"):
+                me = entry
+        if me is None and players:
+            me = players[0]
+            fallback = True
+        if me is not None:
+            player = _kart_entry(me, 0, is_player=True)
+            opponents = [_kart_entry(p, i) for i, p in enumerate(players)
+                         if p is not me]
+        raw_pools = (_get(source, "oil_pools") or _get(source, "pools")
+                     or _get(source, "oil") or [])
+    else:  # dict de Game._race_view() (ou vazio)
+        if _get(source, "distance") is None and view is not None \
+                and race is None:
+            fallback = True
+        player = _kart_entry(source, 0, is_player=True)
+        opponents = [_kart_entry(o, i) for i, o in
+                     enumerate(_get(source, "opponents") or [])]
+        raw_pools = _get(source, "pools") or []
+    if player is None:
+        player = _kart_entry({}, 0, is_player=True)
+        fallback = True
+    for pool in raw_pools or []:
+        pools.append({"distance": _finite(_get(pool, "distance", 0.0)),
+                      "lateral": _clamp(
+                          _finite(_get(pool, "lateral", 0.0)), -1.6, 1.6)})
+    return {
+        "track": resolved_track,
+        "track_index": track_index,
+        "player": player,
+        "opponents": opponents,
+        "pools": pools,
+        "time": _finite(_get(source, "time", 0.0)),
+        "countdown": _get(source, "countdown"),
+        "race_state": str(_get(source, "race_state")
+                          or _get(source, "state") or "racing"),
+        "fallback": fallback,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pipeline de faces: transformar, recortar, sombrear, ordenar, desenhar
+# ---------------------------------------------------------------------------
+
+class _FaceBatch:
+    """Coleta faces em espaço de câmera e desenha ordenadas por fundo.
+
+    Caminho quente do quadro: nada de ``sum`` com gerador, chamada por
+    vértice ou alocação desnecessária — normal por produto vetorial dos
+    três primeiros vértices, recorte só quando algum vértice cruza o
+    plano próximo e cor final com cache por (cor, luz, névoa).
+    """
+
+    def __init__(self, camera, size, fog_color, draw_distance,
+                 high_contrast=False, color_cache=None):
+        self.camera = camera
+        self.width, self.height = size
+        self.fog_color = fog_color
+        self.draw_distance = draw_distance
+        self.high_contrast = high_contrast
+        self.light_cam = (_dot(_SUN_DIR, camera.right),
+                          _dot(_SUN_DIR, camera.up),
+                          _dot(_SUN_DIR, camera.forward))
+        self.faces = []          # (profundidade, pontos2d, cor)
+        self.faces_processed = 0
+        self.vertices_transformed = 0
+        # Cache de cores compartilhado entre quadros (Renderer): a
+        # maioria das combinações cor/luz/névoa se repete.
+        self._color_cache = color_cache if color_cache is not None else {}
+        self._fog_key = (fog_color, high_contrast)
+
+    def add_polygon_cam(self, points_cam, color, cull=True, emissive=False,
+                        depth_bias=0.0):
+        """Adiciona um polígono já em espaço de câmera (x dir., y cima)."""
+        self.faces_processed += 1
+        count = len(points_cam)
+        if count < 3:
+            return
+        ax, ay, az = points_cam[0]
+        bx, by, bz = points_cam[1]
+        cx, cy, cz = points_cam[2]
+        ux, uy, uz = bx - ax, by - ay, bz - az
+        vx, vy, vz = cx - ax, cy - ay, cz - az
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        length2 = nx * nx + ny * ny + nz * nz
+        if length2 <= 1e-18:
+            return
+        inv = 1.0 / math.sqrt(length2)
+        nx, ny, nz = nx * inv, ny * inv, nz * inv
+        # n . x é constante no plano da face: o sinal diz se ela encara
+        # a câmera, sem precisar do centroide.
+        if cull and nx * ax + ny * ay + nz * az >= 0:
+            return  # face virada para longe da câmera
+        near = self.camera.near
+        if az < near or bz < near or cz < near or (
+                count > 3 and points_cam[3][2] < near) or (
+                count > 4 and any(p[2] < near for p in points_cam[4:])):
+            points_cam = _clip_near(points_cam, self.camera.near)
+            if len(points_cam) < 3:
+                return
+        camera = self.camera
+        focal = camera.focal
+        cx0, cy0 = camera.center
+        points2d = []
+        depth = 0.0
+        min_x = min_y = 1e18
+        max_x = max_y = -1e18
+        for x, y, z in points_cam:
+            sx = cx0 + focal * x / z
+            sy = cy0 - focal * y / z
+            points2d.append((sx, sy))
+            depth += z
+            if sx < min_x:
+                min_x = sx
+            if sx > max_x:
+                max_x = sx
+            if sy < min_y:
+                min_y = sy
+            if sy > max_y:
+                max_y = sy
+        if max_x < -40 or min_x > self.width + 40 \
+                or max_y < -40 or min_y > self.height + 40:
+            return
+        if max_x - min_x < 0.8 and max_y - min_y < 0.8:
+            return  # menor que um pixel: não paga o desenho
+        if min_x < -80 or max_x > self.width + 80 or min_y < -80 \
+                or max_y > self.height + 80:
+            # Polígono gigante (terreno perto da câmera): recorta na
+            # tela para o SDL não varrer uma caixa enorme.
+            points2d = _clip_screen(points2d, self.width, self.height)
+            if len(points2d) < 3:
+                return
+        depth = depth / len(points_cam)
+        # Cor final: luz difusa da normal + névoa de profundidade.
+        if emissive:
+            intensity = 1.0
+        else:
+            lx, ly, lz = self.light_cam
+            diffuse = nx * lx + ny * ly + nz * lz
+            if diffuse < 0.0:
+                diffuse = 0.0
+            intensity = (0.66 + 0.5 * diffuse) if self.high_contrast \
+                else (0.58 + 0.52 * diffuse)
+        if depth > 75.0:
+            fog = ((depth - 75.0)
+                   / max(1.0, self.draw_distance - 75.0)) ** 1.5 * 0.94
+            if fog > 0.88:
+                fog = 0.88
+            if self.high_contrast:
+                fog *= 0.55
+        else:
+            fog = 0.0
+        key = (self._fog_key, color,
+               int(intensity * 12) * 16 + int(fog * 10))
+        final = self._color_cache.get(key)
+        if final is None:
+            final = _blend(_shade(color, intensity), self.fog_color, fog)
+            self._color_cache[key] = final
+        self.faces.append((depth + depth_bias, points2d, final))
+
+    def add_mesh(self, mesh, matrix, translation, cull=True,
+                 emissive=False):
+        """Instancia uma malha: ``cam = matrix * local + translation``.
+
+        ``matrix`` (3 linhas) já combina orientação do objeto e câmera,
+        então cada vértice custa 9 multiplicações, uma vez só, mesmo
+        compartilhado por várias faces.
+        """
+        (a, b, c), (d, e, f), (g, h, i) = matrix
+        tx, ty, tz = translation
+        cam_vertices = [(a * x + b * y + c * z + tx,
+                         d * x + e * y + f * z + ty,
+                         g * x + h * y + i * z + tz)
+                        for x, y, z in mesh.vertices]
+        self.vertices_transformed += len(cam_vertices)
+        add = self.add_polygon_cam
+        face_tuples = getattr(mesh, "_face_tuples", None)
+        if face_tuples is None:
+            face_tuples = [(face.indices, face.color)
+                           for face in mesh.faces]
+            mesh._face_tuples = face_tuples
+        for indices, color in face_tuples:
+            add([cam_vertices[index] for index in indices],
+                color, cull=cull, emissive=emissive)
+
+    def add_world_polygon(self, points_world, color, cull=False,
+                          emissive=False, depth_bias=0.0):
+        camera = self.camera
+        px, py, pz = camera.position
+        rx, ry, rz = camera.right
+        ux, uy, uz = camera.up
+        fx, fy, fz = camera.forward
+        points_cam = []
+        for x, y, z in points_world:
+            dx, dy, dz = x - px, y - py, z - pz
+            points_cam.append((dx * rx + dy * ry + dz * rz,
+                               dx * ux + dy * uy + dz * uz,
+                               dx * fx + dy * fy + dz * fz))
+        self.vertices_transformed += len(points_world)
+        self.add_polygon_cam(points_cam, color, cull=cull,
+                             emissive=emissive, depth_bias=depth_bias)
+
+    def draw(self, pygame, surface):
+        self.faces.sort(key=itemgetter(0), reverse=True)
+        draw_polygon = pygame.draw.polygon
+        for _depth, points, color in self.faces:
+            draw_polygon(surface, color, points)
+        return len(self.faces)
+
+
+def _clip_screen(points, width, height):
+    """Sutherland-Hodgman contra o retângulo da tela (com margem)."""
+    margin = 4.0
+    for axis, limit, keep_below in ((0, -margin, False),
+                                    (0, width + margin, True),
+                                    (1, -margin, False),
+                                    (1, height + margin, True)):
+        clipped = []
+        count = len(points)
+        for i in range(count):
+            current = points[i]
+            previous = points[i - 1]
+            current_in = current[axis] <= limit if keep_below \
+                else current[axis] >= limit
+            previous_in = previous[axis] <= limit if keep_below \
+                else previous[axis] >= limit
+            if current_in != previous_in:
+                t = (limit - previous[axis]) \
+                    / (current[axis] - previous[axis])
+                clipped.append((previous[0]
+                                + (current[0] - previous[0]) * t,
+                                previous[1]
+                                + (current[1] - previous[1]) * t))
+            if current_in:
+                clipped.append(current)
+        points = clipped
+        if len(points) < 3:
+            break
+    return points
+
+
+def _clip_near(points, near):
+    """Sutherland-Hodgman contra o plano ``z >= near``."""
+    if all(p[2] >= near for p in points):
+        return points
+    clipped = []
+    count = len(points)
+    for i in range(count):
+        current = points[i]
+        previous = points[i - 1]
+        current_in = current[2] >= near
+        previous_in = previous[2] >= near
+        if current_in != previous_in:
+            t = (near - previous[2]) / (current[2] - previous[2])
+            clipped.append(tuple(previous[k]
+                                 + (current[k] - previous[k]) * t
+                                 for k in range(3)))
+        if current_in:
+            clipped.append(current)
+    return clipped
+
+
+def _instance_matrix(camera, right, up, forward, origin):
+    """Matriz local->câmera de um objeto com eixos right/up/forward."""
+    basis = (right, up, forward)
+    cam_basis = (camera.right, camera.up, camera.forward)
+    matrix = tuple(tuple(_dot(cam_basis[row], basis[col])
+                         for col in range(3)) for row in range(3))
+    return matrix, camera.to_camera(origin)
+
+
+def _yaw_basis(frame, yaw):
+    """Eixos do objeto sobre a pista, girados ``yaw`` em torno do up."""
+    cos_y, sin_y = math.cos(yaw), math.sin(yaw)
+    right = _add(_scale(frame.right, cos_y), _scale(frame.forward, -sin_y))
+    forward = _add(_scale(frame.forward, cos_y), _scale(frame.right, sin_y))
+    return _norm(right), frame.up, _norm(forward)
+
+
+def _basis_from_rotation(frame, yaw=0.0, pitch=0.0, roll=0.0, scale=1.0):
+    """Eixos (right, up, forward) do objeto sobre o referencial da pista."""
+    matrix = _rotation(yaw, pitch, roll)
+    basis = []
+    for col in range(3):
+        vector = _add(_scale(frame.right, matrix[0][col]),
+                      _add(_scale(frame.up, matrix[1][col]),
+                           _scale(frame.forward, matrix[2][col])))
+        basis.append(_scale(_norm(vector), scale))
+    return tuple(basis)
+
+
+def _offsets_for(draw_distance, step):
+    """Offsets da fita: densos perto da câmera, espaçados no fundo."""
+    offsets = []
+    offset = -14.0
+    while offset < draw_distance:
+        offsets.append(offset)
+        offset += step + max(0.0, offset) * 0.05
+        if offset > draw_distance:
+            offsets.append(draw_distance)
+            break
+    return offsets
+
+
+# Perfil transversal da pista: (lateral em m, material da faixa seguinte)
+_PROFILE = (-58.0, -8.6, -7.55, -7.0, -6.78, 6.78, 7.0, 7.55, 8.6, 58.0)
+_PROFILE_MATERIALS = ("grass", "dirt", "rumble", "line", "asphalt",
+                      "line", "rumble", "dirt", "grass")
+
+
+def _hill_height(theme, distance, side):
+    name = str(theme.get("name", "")).lower()
+    if "serra" in name:
+        amplitude = 13.0
+    elif "farol" in name:
+        amplitude = 3.5
+    else:
+        amplitude = 8.0
+    wave = 0.72 + 0.42 * math.sin(distance * 0.009 + side * 1.7)
+    return amplitude * max(0.12, wave) - 0.4
+
+
+def _terrain_height(theme, distance, lateral_m):
+    """Altura do terreno (relativa ao asfalto) numa lateral em metros."""
+    dist = abs(lateral_m)
+    if dist <= ROAD_HALF_WIDTH:
+        return 0.0
+    side = 1 if lateral_m >= 0 else -1
+    if theme.get("sea") and side < 0 and dist > 8.6:
+        # Lado do mar (Circuito do Farol): água abaixo da pista.
+        return -0.12 - min(2.4, (dist - 8.6) * 0.08)
+    if dist <= 7.55:
+        return -0.04 * (dist - 7.0) / 0.55
+    if dist <= 8.6:
+        return -0.04 - 0.08 * (dist - 7.55) / 1.05
+    hill = _hill_height(theme, distance, side)
+    if dist >= 58.0:
+        return hill
+    return -0.12 + (hill + 0.12) * (dist - 8.6) / 49.4
+
+
+_cloud_rng = random.Random(1234)
+_CLOUDS = tuple((_cloud_rng.random(), _cloud_rng.uniform(0.2, 0.44),
+                 _cloud_rng.uniform(0.6, 1.5)) for _ in range(9))
+_star_rng = random.Random(7101)
+_STARS = tuple((_star_rng.random(), _star_rng.random()) for _ in range(70))
+
+
+class Renderer3D:
+    """Renderizador 3D com caches (malhas, céu, fontes) e qualidade auto.
+
+    Um único renderizador reutilizado entre quadros é o caminho rápido;
+    :func:`render_race_3d` usa uma instância global. Criar instâncias
+    próprias serve para testes e para telas com qualidade fixa.
+    """
+
+    def __init__(self):
+        self._mesh_cache = {}
+        self._sky_cache = {}
+        self._font_cache = {}
+        self._color_cache = {}
+        self._buffer_cache = {}
+        self._quit_registered = False
+        self._auto_level = 1  # começa em medium; sobe/desce pelo quadro
+        self._frame_ema_ms = None
+        self._frames_since_change = 0
+        self.last_stats = None
+
+    def clear_caches(self):
+        self._mesh_cache.clear()
+        self._sky_cache.clear()
+        self._font_cache.clear()
+        self._color_cache.clear()
+        self._buffer_cache.clear()
+
+    # -- caches -------------------------------------------------------------
+    def _mesh(self, key, builder):
+        mesh = self._mesh_cache.get(key)
+        if mesh is None:
+            if len(self._mesh_cache) > 96:
+                self._mesh_cache.clear()
+            mesh = builder()
+            self._mesh_cache[key] = mesh
+        return mesh
+
+    def _kart_mesh(self, color_index, detail, colors=None):
+        colors = colors or _kart_colors()
+        index = color_index % len(colors)
+        color = tuple(colors[index][:3])
+        return self._mesh(
+            ("kart", index, detail, color),
+            lambda: build_kart_mesh(color, index, detail))
+
+    def _wheel_mesh(self, radius, width, accent, detail):
+        return self._mesh(
+            ("wheel", round(radius, 2), accent, detail),
+            lambda: build_wheel_mesh(radius, width, accent, detail))
+
+    def _scenery_mesh(self, kind, detail, direction=1):
+        return self._mesh(
+            ("scenery", kind, detail, direction),
+            lambda: build_scenery_mesh(kind, detail, direction))
+
+    def _font(self, pygame, size):
+        font = self._font_cache.get(size)
+        if font is None:
+            try:
+                if not pygame.font.get_init():
+                    pygame.font.init()
+                font = pygame.font.Font(None, size)
+            except Exception:
+                return None
+            self._font_cache[size] = font
+        return font
+
+    # -- céu ------------------------------------------------------------------
+    def _draw_sky(self, pygame, surface, theme, camera, heading, now,
+                  reduce_motion, high_contrast):
+        width, height = surface.get_size()
+        key = (width, height, theme.get("name"), high_contrast)
+        gradient = self._sky_cache.get(key)
+        if gradient is None:
+            if len(self._sky_cache) > 6:
+                self._sky_cache.clear()
+            gradient = pygame.Surface((width, height))
+            top, bottom = theme["sky_top"], theme["sky_bottom"]
+            if high_contrast:
+                top = _shade(top, 0.72)
+            bands = 48
+            for i in range(bands):
+                ratio = i / (bands - 1)
+                color = _blend(top, bottom, ratio ** 1.25)
+                y0 = int(height * i / bands)
+                y1 = int(height * (i + 1) / bands) + 1
+                pygame.draw.rect(gradient, color, (0, y0, width, y1 - y0))
+            self._sky_cache[key] = gradient
+        surface.blit(gradient, (0, 0))
+
+        horizon = camera.horizon_y
+        parallax = heading * camera.focal * 0.55
+        # Sol com brilho (posição do tema, com paralaxe do rumo).
+        sun_x = width * 0.78 - parallax * 0.35
+        sun_x = ((sun_x + width * 0.3) % (width * 1.6)) - width * 0.3
+        sun_y = horizon - height * 0.34 + _finite(theme.get("sun_y"), 90) \
+            * height / 720.0
+        for radius, alpha in ((86, 34), (60, 58)):
+            glow_key = ("glow", radius, tuple(theme["sun"]))
+            glow = self._sky_cache.get(glow_key)
+            if glow is None:
+                glow = pygame.Surface((radius * 2, radius * 2),
+                                      pygame.SRCALPHA)
+                pygame.draw.circle(glow, tuple(theme["sun"]) + (alpha,),
+                                   (radius, radius), radius)
+                self._sky_cache[glow_key] = glow
+            surface.blit(glow, (sun_x - radius, sun_y - radius))
+        pygame.draw.circle(surface, theme["sun"],
+                           (int(sun_x), int(sun_y)), max(14, height // 20))
+        # Estrelas no entardecer (Serra da Neblina).
+        if _finite(theme.get("sun_y"), 0) > 195:
+            for frac_x, frac_y in _STARS:
+                x = (frac_x * (width + 200) - parallax * 0.2) \
+                    % (width + 200) - 100
+                y = frac_y * max(30.0, horizon - height * 0.22)
+                pygame.draw.circle(surface, (235, 238, 255),
+                                   (int(x), int(y)), 1)
+        # Nuvens com paralaxe e deriva lenta.
+        drift = 0.0 if reduce_motion else now * 3.0
+        cloud_color = (255, 255, 255) if _finite(theme.get("sun_y")) < 170 \
+            else (255, 222, 200)
+        for frac_x, frac_y, cloud_scale in _CLOUDS:
+            base_x = frac_x * (width + 320)
+            cloud_y = horizon - height * frac_y
+            scale = cloud_scale * height / 720.0
+            x = (base_x - drift - parallax * 0.45) % (width + 320) - 160
+            for dx, dy, radius in ((0, 0, 34), (38, 7, 27), (-38, 9, 24),
+                                   (13, -14, 26)):
+                pygame.draw.ellipse(
+                    surface, cloud_color,
+                    (x + (dx - radius) * scale, cloud_y + (dy - radius * 0.55)
+                     * scale, radius * 2 * scale, radius * 1.1 * scale))
+        # Mar no horizonte (Farol), atrás do terreno 3D.
+        if theme.get("sea"):
+            pygame.draw.rect(surface, theme["sea"],
+                             (0, int(horizon - height * 0.015), width,
+                              int(height * 0.05)))
+        # Montanhas/colinas distantes em silhueta, duas camadas.
+        for color_key, amp, freq, phase, shift in (
+                ("mountain", 0.16, 0.0042, 1.7, 0.5),
+                ("hill", 0.085, 0.0072, 4.2, 0.75)):
+            points = [(-20, horizon + height * 0.03)]
+            x = -20.0
+            while x <= width + 20:
+                wave = math.sin((x + parallax * shift) * freq + phase) \
+                    + 0.55 * math.sin((x + parallax * shift) * freq * 2.7
+                                      + phase * 2.0)
+                points.append((x, horizon - height * amp
+                               * (0.55 + 0.4 * wave)))
+                x += 42.0
+            points.append((width + 20, horizon + height * 0.03))
+            pygame.draw.polygon(surface, theme[color_key], points)
+
+    # -- pista ------------------------------------------------------------------
+    def _add_road(self, batch, centerline, theme, high_contrast):
+        frames = centerline.frames
+        grass = theme["grass"]
+        dirt = theme["dirt"]
+        asphalt = theme.get("asphalt", ((62, 64, 74), (50, 52, 62)))
+        rumble = theme.get("rumble", ((235, 55, 55), (245, 245, 245)))
+        if high_contrast:
+            asphalt = tuple(_shade(c, 0.62) for c in asphalt)
+            rumble = ((255, 40, 40), (255, 255, 255))
+        line_color = (255, 255, 255) if high_contrast else (242, 244, 248)
+        sea_color = theme.get("sea")
+        # Vértices do perfil por frame, já em espaço de câmera e
+        # compartilhados entre intervalos vizinhos (metade das
+        # transformações de transformar cada quad isolado).
+        camera = batch.camera
+        fixed_heights = {-8.6: -0.12, -7.55: -0.04, -7.0: 0.0,
+                         -6.78: 0.0, 6.78: 0.0, 7.0: 0.0, 7.55: -0.04,
+                         8.6: -0.12}
+        profile_points = []
+        for frame in frames:
+            row = []
+            for lateral in _PROFILE:
+                height = fixed_heights.get(lateral)
+                if height is None:  # bordas distantes: colina ou mar
+                    height = _terrain_height(theme, frame.distance,
+                                             lateral)
+                row.append(camera.to_camera(frame.point(lateral, height)))
+            profile_points.append(row)
+        batch.vertices_transformed += sum(len(r) for r in profile_points)
+        for i in range(len(frames) - 1):
+            frame = frames[i]
+            phase = int(frame.distance // 12) % 2
+            colors = {
+                "grass": _blend(_blend(grass[phase], grass[0], 0.35),
+                                theme.get("hill", grass[phase]), 0.4),
+                "dirt": _blend(dirt[phase], dirt[0], 0.35),
+                "asphalt": _blend(asphalt[phase], asphalt[0], 0.45),
+                "rumble": rumble[phase],
+                "line": line_color,
+            }
+            near, far = profile_points[i], profile_points[i + 1]
+            if frame.offset > 140.0:
+                # Fundo: só grama/asfalto/grama (o resto é subpixel).
+                strips = ((0, 3, "grass"), (3, 6, "asphalt"),
+                          (6, 9, "grass"))
+            else:
+                strips = tuple((strip, strip + 1, material) for strip,
+                               material in enumerate(_PROFILE_MATERIALS))
+            for strip, strip_next, material in strips:
+                color = colors[material]
+                if material == "grass" and sea_color \
+                        and _PROFILE[strip] < -8.6:
+                    color = sea_color
+                batch.add_polygon_cam(
+                    [near[strip], far[strip],
+                     far[strip_next], near[strip_next]], color,
+                    cull=False)
+            # Faixas tracejadas (só onde ainda têm tamanho na tela).
+            if -6.0 < frame.offset < 130.0 \
+                    and int(frame.distance // 9) % 2 == 0:
+                dash_color = (255, 214, 64) if high_contrast \
+                    else (250, 230, 120)
+                for lateral in (-3.15, 0.0, 3.15):
+                    batch.add_world_polygon([
+                        frames[i].point(lateral - 0.11, 0.015),
+                        frames[i + 1].point(lateral - 0.11, 0.015),
+                        frames[i + 1].point(lateral + 0.11, 0.015),
+                        frames[i].point(lateral + 0.11, 0.015)],
+                        dash_color, depth_bias=-0.4)
+        self._add_start_line(batch, centerline)
+
+    def _add_start_line(self, batch, centerline):
+        """Faixa quadriculada + pórtico na linha de largada/chegada."""
+        track = centerline.track
+        lap = max(1.0, _finite(getattr(track, "lap_length", 1.0), 1.0))
+        player_distance = centerline.center_distance
+        next_line = math.ceil((player_distance + 0.01) / lap) * lap
+        for line_distance in (next_line, next_line - lap):
+            rel = line_distance - player_distance
+            if rel < -16.0 or rel > centerline.offsets[-1]:
+                continue
+            frame = centerline.frame_at(rel)
+            squares = 10
+            for row in range(2):
+                for i in range(squares):
+                    left = -ROAD_HALF_WIDTH + 2 * ROAD_HALF_WIDTH * i / squares
+                    right = left + 2 * ROAD_HALF_WIDTH / squares
+                    color = (18, 18, 24) if (i + row) % 2 == 0 \
+                        else (245, 245, 245)
+                    ahead0 = -1.2 + row * 1.2
+                    batch.add_world_polygon([
+                        frame.point(left, 0.02, ahead0),
+                        frame.point(left, 0.02, ahead0 + 1.2),
+                        frame.point(right, 0.02, ahead0 + 1.2),
+                        frame.point(right, 0.02, ahead0)],
+                        color, depth_bias=-0.5)
+            if rel > -10.0:
+                mesh = self._scenery_mesh("gantry", True)
+                basis = _basis_from_rotation(frame)
+                matrix, translation = _instance_matrix(
+                    batch.camera, *basis, frame.point(0.0, 0.0))
+                batch.add_mesh(mesh, matrix, translation)
+
+
+    # -- cenário, caixas, óleo --------------------------------------------------
+    def _add_scenery(self, batch, centerline, theme, quality, seed):
+        track = centerline.track
+        spacing = quality["scenery_spacing"]
+        draw_distance = quality["draw_distance"]
+        player_distance = centerline.center_distance
+        theme_kind = theme.get("scenery") or "tree"
+        placements = []  # (rel, kind, lateral_m, yaw, scale, direction)
+
+        def sign_needed(world):
+            ahead = _curve_of(track, world + 62.0)
+            return (abs(ahead) >= 0.35
+                    and abs(_curve_of(track, world + 36.0)) < 0.35
+                    and abs(_curve_of(track, world)) < 0.35), ahead
+
+        first_slot = int((player_distance - 14.0) // spacing)
+        last_slot = int((player_distance + draw_distance) // spacing) + 1
+        for slot in range(first_slot, last_slot + 1):
+            world = slot * spacing
+            rel = world - player_distance
+            if rel < -14.0 or rel > draw_distance:
+                continue
+            rng = random.Random((slot * 2654435761 ^ seed) & 0xFFFFFFFF)
+            side = 1 if rng.random() < 0.5 else -1
+            roll = rng.random()
+            if roll < 0.58:
+                kind = theme_kind
+            elif roll < 0.72:
+                kind = "lamp"
+            elif roll < 0.84:
+                kind = "bush"
+            elif roll < 0.93:
+                kind = "rock"
+            else:
+                kind = theme_kind
+            if kind == "lamp":
+                lateral = side * 9.9
+                yaw = math.pi if side > 0 else 0.0
+            else:
+                lateral = side * (12.0 + rng.uniform(0, 5.0))
+                yaw = rng.uniform(0, math.tau)
+            placements.append((rel, kind, lateral, yaw,
+                               rng.uniform(0.85, 1.3), 1))
+            # Segundo objeto, do outro lado, em slots alternados.
+            if slot % 2 == 0:
+                placements.append((rel + spacing * 0.5, theme_kind,
+                                   -side * (13.0 + rng.uniform(0, 6.0)),
+                                   rng.uniform(0, math.tau),
+                                   rng.uniform(0.9, 1.35), 1))
+            # Placa de curva: só antes de curva de verdade, apontando
+            # para o lado dela, no lado de fora (como no pseudo-3D).
+            needed, ahead = sign_needed(world)
+            if needed and not sign_needed(world - spacing)[0]:
+                direction = 1 if ahead > 0 else -1
+                placements.append((rel, "sign", -direction * 10.6, 0.0,
+                                   1.0, direction))
+            # Pilha de pneus do lado de fora das curvas fortes.
+            curve_here = _curve_of(track, world + 15.0)
+            if abs(curve_here) >= 0.55 and slot % 2 == 1:
+                placements.append((rel, "tires",
+                                   -math.copysign(9.8, curve_here), 0.0,
+                                   1.0, 1))
+            # Farol à beira-mar, um a cada ~720 m do lado do mar.
+            if theme.get("sea") and world % 720.0 < spacing:
+                placements.append((rel, "lighthouse", -30.0, 0.4, 1.5, 1))
+
+        placements.sort(key=lambda item: item[0])
+        placed = 0
+        for rel, kind, lateral, yaw, scale, direction in placements:
+            if placed >= quality["max_scenery"]:
+                break
+            if rel > 210.0 and kind in ("bush", "rock", "lamp", "tires"):
+                continue  # detalhe pequeno demais no fundo
+            frame = centerline.frame_at(rel)
+            height = _terrain_height(theme, frame.distance, lateral)
+            origin = frame.point(lateral, height - 0.05)
+            detail = rel < 45.0
+            mesh = self._scenery_mesh(kind, detail, direction)
+            basis = _basis_from_rotation(frame, yaw=yaw, scale=scale)
+            matrix, translation = _instance_matrix(
+                batch.camera, *basis, origin)
+            if translation[2] < -6.0:
+                continue
+            batch.add_mesh(mesh, matrix, translation)
+            placed += 1
+        return placed
+
+    def _add_item_boxes(self, batch, centerline, now, reduce_motion):
+        """Caixas de item nas posições reais da física (400 + 800k m)."""
+        player_distance = centerline.center_distance
+        draw_distance = centerline.offsets[-1]
+        first = 400.0
+        if player_distance > first:
+            first += 800.0 * math.ceil((player_distance - 12.0 - first)
+                                       / 800.0)
+        mesh_detail = self._mesh("item-box", build_item_box_mesh)
+        mesh_far = self._mesh("item-box-far",
+                              lambda: build_item_box_mesh(detail=False))
+        centers = []
+        box_distance = first
+        while box_distance - player_distance <= draw_distance:
+            rel = box_distance - player_distance
+            if rel > -12.0:
+                frame = centerline.frame_at(rel)
+                for lateral in (-0.55, 0.0, 0.55):
+                    bob = 0.0 if reduce_motion else \
+                        math.sin(now * 2.4 + lateral * 3.0) * 0.13
+                    origin = frame.point(lateral * ROAD_HALF_WIDTH,
+                                         1.05 + bob)
+                    yaw = 0.6 if reduce_motion else now * 1.9 + lateral
+                    pitch = 0.3 if reduce_motion else \
+                        math.sin(now * 1.7 + lateral * 2.0) * 0.35
+                    basis = _basis_from_rotation(frame, yaw=yaw,
+                                                 pitch=pitch)
+                    matrix, translation = _instance_matrix(
+                        batch.camera, *basis, origin)
+                    batch.add_mesh(mesh_detail if rel < 95.0 else mesh_far,
+                                   matrix, translation)
+                    centers.append(origin)
+            box_distance += 800.0
+        return centers
+
+    def _add_oil(self, batch, centerline, pools, player_distance):
+        for pool in pools:
+            rel = pool["distance"] - player_distance
+            if rel < -10.0 or rel > centerline.offsets[-1]:
+                continue
+            frame = centerline.frame_at(rel)
+            center_lat = pool["lateral"] * ROAD_HALF_WIDTH
+            rng = random.Random(int(pool["distance"] * 10) + 77)
+            points = []
+            for step in range(12):
+                angle = -step / 12 * math.tau
+                radius = rng.uniform(0.7, 1.1)
+                points.append(frame.point(
+                    center_lat + math.cos(angle) * 1.55 * radius, 0.025,
+                    math.sin(angle) * 1.9 * radius))
+            batch.add_world_polygon(points, (150, 130, 255),
+                                    depth_bias=-0.55)
+            inner = [frame.point(
+                center_lat + (math.cos(step / 12 * math.tau) * 1.32),
+                0.035, -math.sin(step / 12 * math.tau) * 1.6)
+                for step in range(12)]
+            batch.add_world_polygon(inner, (26, 22, 48), depth_bias=-0.6)
+
+    # -- karts ------------------------------------------------------------------
+    def _add_kart(self, batch, centerline, kart, player_distance, now,
+                  quality, steer=0.0, reduce_motion=False,
+                  kart_colors=None):
+        rel = kart["distance"] - player_distance
+        frame = centerline.frame_at(rel)
+        detail = kart["is_player"] or abs(rel) < quality["kart_detail"]
+        colors = kart_colors or _kart_colors()
+        color_index = kart["color_index"] % len(colors)
+        accent = _GOLD if color_index == 0 else _WHITE
+        speed = kart["speed"]
+        bob = 0.0
+        if not reduce_motion and abs(speed) > 2.0:
+            rough = 0.045 if abs(kart["lateral"]) > 1.0 else 0.018
+            bob = abs(math.sin(now * 17.0 + kart["distance"] * 0.4)) \
+                * rough * min(1.0, abs(speed) / 30.0)
+        origin = frame.point(kart["lateral"] * ROAD_HALF_WIDTH, 0.02 + bob)
+        # Rumos: curva + volante (jogador) ou giro do óleo.
+        yaw = frame.curve * 0.16
+        if kart["is_player"]:
+            yaw += _clamp(steer, -1.0, 1.0) * 0.17
+        if kart["spin"] > 0:
+            yaw += (1.15 - min(1.15, kart["spin"])) * math.tau * 1.6
+        roll = -_clamp(steer, -1.0, 1.0) * 0.045 if kart["is_player"] \
+            else -frame.curve * 0.05
+        basis = _basis_from_rotation(frame, yaw=yaw, roll=roll)
+        right, up, forward = basis
+        # Sombra de contato (disco achatado sobre o asfalto).
+        shadow = []
+        for step in range(10):
+            angle = -step / 10 * math.tau
+            shadow.append(frame.point(
+                kart["lateral"] * ROAD_HALF_WIDTH + math.cos(angle) * 1.05,
+                0.03, math.sin(angle) * 1.5))
+        batch.add_world_polygon(shadow, (30, 32, 40), depth_bias=-0.7)
+        mesh = self._kart_mesh(color_index, detail, colors)
+        matrix, translation = _instance_matrix(batch.camera, *basis, origin)
+        batch.add_mesh(mesh, matrix, translation)
+        # Rodas: giram com a distância; dianteiras esterçam.
+        wheel_steer = _clamp(steer, -1.0, 1.0) * 0.42 \
+            if kart["is_player"] else frame.curve * 0.3
+        for wx, wy, wz, radius, width, is_front in WHEEL_LAYOUT:
+            wheel_origin = _add(origin, _add(_scale(right, wx),
+                                             _add(_scale(up, wy),
+                                                  _scale(forward, wz))))
+            wheel_basis = _basis_from_rotation(
+                frame, yaw=yaw + (wheel_steer if is_front else 0.0),
+                pitch=kart["distance"] / radius)
+            wheel_mesh = self._wheel_mesh(radius, width, accent, detail)
+            matrix, translation = _instance_matrix(
+                batch.camera, *wheel_basis, wheel_origin)
+            batch.add_mesh(wheel_mesh, matrix, translation)
+        # Chamas do turbo nos escapamentos.
+        if kart["boost"] > 0:
+            flame = self._mesh("flame", lambda: _Builder("chama").cone(
+                (0, 0, -0.45), 0.17, 0.95, (255, 122, 26), "chama",
+                axis=(0, 0, -1), segments=8).mesh)
+            core = self._mesh("flame-core", lambda: _Builder("chama").cone(
+                (0, 0, -0.32), 0.1, 0.65, (255, 214, 64), "chama",
+                axis=(0, 0, -1), segments=8).mesh)
+            for side in (-1, 1):
+                flicker = 1.0 if reduce_motion else \
+                    0.85 + 0.35 * abs(math.sin(now * 39.0 + side * 2.0))
+                flame_origin = _add(origin, _add(
+                    _scale(right, side * 0.3),
+                    _add(_scale(up, 0.46), _scale(forward, -1.5))))
+                flame_basis = _basis_from_rotation(
+                    frame, yaw=yaw, scale=flicker)
+                for flame_mesh in (flame, core):
+                    matrix, translation = _instance_matrix(
+                        batch.camera, *flame_basis, flame_origin)
+                    batch.add_mesh(flame_mesh, matrix, translation,
+                                   cull=False, emissive=True)
+        return {"frame": frame, "origin": origin, "rel": rel,
+                "kart": kart}
+
+    # -- sobreposições 2D (nomes, escudo, marcador) ------------------------------
+    def _draw_overlays(self, pygame, surface, camera, placed_karts,
+                       item_centers, quality, show_names, now,
+                       reduce_motion):
+        width, height = surface.get_size()
+        # "?" das caixas de item próximas.
+        for origin in item_centers:
+            projected = camera.project(origin)
+            if projected is None:
+                continue
+            x, y, depth = projected
+            size = int(_clamp(camera.focal * 0.62 / depth, 0, 54))
+            if size < 17 or not (-40 < x < width + 40 and -40 < y < height):
+                continue
+            font = self._font(pygame, size)
+            if font is None:
+                continue
+            text = font.render("?", True, (255, 255, 255))
+            shadow = font.render("?", True, (90, 55, 0))
+            surface.blit(shadow, (x - text.get_width() / 2 + 2,
+                                  y - text.get_height() / 2 + 2))
+            surface.blit(text, (x - text.get_width() / 2,
+                                y - text.get_height() / 2))
+        for placed in placed_karts:
+            kart = placed["kart"]
+            frame = placed["frame"]
+            head = _add(placed["origin"], _scale(frame.up, 2.15))
+            projected = camera.project(head)
+            if projected is None:
+                continue
+            x, y, depth = projected
+            if not (-80 < x < width + 80 and -60 < y < height + 40):
+                continue
+            # Bolha do escudo.
+            if kart["shield"] > 0:
+                radius = int(_clamp(camera.focal * 1.3 / depth, 4, 420))
+                bubble = pygame.Surface((radius * 2, radius * 2),
+                                        pygame.SRCALPHA)
+                pygame.draw.circle(bubble, (0, 186, 255, 52),
+                                   (radius, radius), radius)
+                pygame.draw.circle(bubble, (150, 230, 255, 190),
+                                   (radius, radius), radius,
+                                   width=max(2, radius // 16))
+                pygame.draw.ellipse(
+                    bubble, (220, 248, 255, 160),
+                    (radius * 0.45, radius * 0.3, radius * 0.7,
+                     radius * 0.4), width=max(1, radius // 24))
+                surface.blit(bubble, (x - radius,
+                                      y + radius * 0.28 - radius))
+            if kart["is_player"]:
+                # Marcador dourado logo acima do capacete do jogador.
+                anchor = camera.project(
+                    _add(placed["origin"], _scale(frame.up, 1.98)))
+                if anchor is not None:
+                    x, y, depth = anchor
+                bob = 0.0 if reduce_motion else math.sin(now * 4.0) * 3.0
+                size = _clamp(camera.focal * 0.26 / depth, 8, 22)
+                pygame.draw.polygon(surface, _GOLD, [
+                    (x - size, y - size * 1.5 + bob),
+                    (x + size, y - size * 1.5 + bob),
+                    (x, y - size * 0.35 + bob)])
+                pygame.draw.polygon(surface, (90, 55, 0), [
+                    (x - size, y - size * 1.5 + bob),
+                    (x + size, y - size * 1.5 + bob),
+                    (x, y - size * 0.35 + bob)], width=2)
+            elif show_names and placed["rel"] < quality["label_distance"] \
+                    and placed["rel"] > -6.0:
+                font_size = int(_clamp(camera.focal * 0.42 / depth, 13, 24))
+                font = self._font(pygame, font_size)
+                if font is None:
+                    continue
+                label_key = (kart["name"][:18], font_size)
+                label = self._font_cache.get(label_key)
+                if label is None:
+                    if len(self._font_cache) > 64:
+                        self._font_cache.clear()
+                    label = font.render(label_key[0], True,
+                                        (255, 255, 255))
+                    self._font_cache[label_key] = label
+                pad_x, pad_y = 7, 3
+                rect = pygame.Rect(
+                    x - label.get_width() / 2 - pad_x,
+                    y - label.get_height() - pad_y * 2 - 4,
+                    label.get_width() + pad_x * 2,
+                    label.get_height() + pad_y * 2)
+                panel = pygame.Surface(rect.size, pygame.SRCALPHA)
+                panel.fill((10, 14, 36, 205))
+                surface.blit(panel, rect.topleft)
+                pygame.draw.rect(surface, _GOLD, rect, width=1,
+                                 border_radius=6)
+                surface.blit(label, (rect.x + pad_x, rect.y + pad_y))
+
+
+    # -- quadro completo ---------------------------------------------------------
+    def render(self, screen, view=None, *, race=None, track=None,
+               track_index=None, theme=None, time=None, steer=0.0,
+               quality="auto", draw_distance=None, show_names=True,
+               high_contrast=False, reduce_motion=False, player_id=None,
+               kart_colors=None):
+        """Desenha um quadro da corrida em ``screen``; retorna estatísticas.
+
+        Ver :func:`render_race_3d` para a descrição completa dos
+        parâmetros. O retorno é um dict com ``drawn``, ``polygons``
+        (faces efetivamente desenhadas), ``faces_processed``,
+        ``vertices``, ``objects``, ``karts``, ``quality`` resolvida,
+        ``draw_distance``, ``frame_ms``, ``fallback`` e dados da câmera.
+        """
+        # ``time`` é o relógio de animação; o cronômetro do quadro é o
+        # módulo ``_time`` para não colidir com o parâmetro.
+        frame_started = _time.perf_counter()
+        if screen is None:
+            return {"drawn": False, "reason": "sem superficie",
+                    "polygons": 0, "fallback": True}
+        try:
+            import pygame
+        except Exception:  # pragma: no cover - sem pygame não há tela
+            return {"drawn": False, "reason": "pygame indisponivel",
+                    "polygons": 0, "fallback": True}
+        if not self._quit_registered:
+            try:
+                pygame.register_quit(self.clear_caches)
+                self._quit_registered = True
+            except Exception:
+                pass
+
+        state = _normalize_view(view, race, track, track_index, player_id)
+        track_obj = state["track"]
+        theme_obj = _resolve_theme(theme, track_obj, state["track_index"])
+        player = state["player"]
+        now = _finite(time, state["time"]) if time is not None \
+            else state["time"]
+
+        if str(quality).lower() in ("off", "desligado", "desligada",
+                                     "none"):
+            return {"drawn": False, "reason": "qualidade desligada",
+                    "polygons": 0, "fallback": False}
+        requested = _QUALITY_ALIASES.get(str(quality).lower(), "auto")
+        if requested == "auto":
+            resolved = ("low", "medium", "high")[self._auto_level]
+        else:
+            resolved = requested
+        quality_cfg = dict(QUALITY_LEVELS[resolved])
+        if draw_distance is not None:
+            quality_cfg["draw_distance"] = _clamp(
+                _finite(draw_distance, quality_cfg["draw_distance"]),
+                60.0, 520.0)
+        draw_dist = quality_cfg["draw_distance"]
+
+        size = screen.get_size()
+        centerline = _Centerline(
+            track_obj, player["distance"],
+            _offsets_for(draw_dist, quality_cfg["step"]))
+        player_frame = centerline.frame_at(0.0)
+        lateral_m = player["lateral"] * ROAD_HALF_WIDTH
+
+        # Câmera atrás e acima do kart, mirando à frente e para a curva.
+        cam_frame = centerline.frame_at(-6.1)
+        camera_pos = cam_frame.point(lateral_m * 0.78, 2.85)
+        target_frame = centerline.frame_at(16.0)
+        target = target_frame.point(lateral_m * 0.5, 1.05)
+        speed_ratio = _clamp(abs(player["speed"]) / 42.0, 0.0, 1.35)
+        fov = 63.0
+        if not reduce_motion:
+            fov += speed_ratio * 3.0 + (5.0 if player["boost"] > 0 else 0.0)
+        cam_roll = player_frame.roll * 0.55
+        if not reduce_motion and abs(player["lateral"]) > 1.0 \
+                and abs(player["speed"]) > 3.0:
+            cam_roll += math.sin(now * 29.0) * 0.005
+        camera = Camera.look_at(camera_pos, target, size, fov,
+                                roll=cam_roll)
+
+        # Qualidade baixa/média desenha a cena numa superfície menor e
+        # amplia (o HUD do chamador continua em resolução cheia, por
+        # cima). É o corte mais barato no preenchimento de polígonos.
+        render_scale = quality_cfg.get("render_scale", 1.0)
+        if render_scale < 0.999 and size[0] >= 640:
+            buffer_size = (max(320, int(size[0] * render_scale)),
+                           max(240, int(size[1] * render_scale)))
+            draw_surface = self._buffer_cache.get(buffer_size)
+            if draw_surface is None:
+                if len(self._buffer_cache) > 4:
+                    self._buffer_cache.clear()
+                draw_surface = pygame.Surface(buffer_size)
+                self._buffer_cache[buffer_size] = draw_surface
+            scale_x = buffer_size[0] / size[0]
+            scale_y = buffer_size[1] / size[1]
+            draw_camera = Camera(
+                camera.position, camera.right, camera.up, camera.forward,
+                camera.focal * scale_y,
+                (camera.center[0] * scale_x, camera.center[1] * scale_y),
+                near=camera.near)
+        else:
+            buffer_size = size
+            draw_surface = screen
+            draw_camera = camera
+        self._draw_sky(pygame, draw_surface, theme_obj, draw_camera,
+                       player_frame.heading
+                       + math.atan2(target[0] - camera_pos[0],
+                                    target[2] - camera_pos[2]),
+                       now, reduce_motion, high_contrast)
+        fog_color = theme_obj.get("fog", theme_obj["sky_bottom"])
+        if len(self._color_cache) > 8192:
+            self._color_cache.clear()
+        batch = _FaceBatch(draw_camera, buffer_size, fog_color, draw_dist,
+                           high_contrast, color_cache=self._color_cache)
+        self._add_road(batch, centerline, theme_obj, high_contrast)
+        objects = self._add_scenery(batch, centerline, theme_obj,
+                                    quality_cfg, _track_seed(track_obj))
+        item_centers = self._add_item_boxes(batch, centerline, now,
+                                            reduce_motion)
+        self._add_oil(batch, centerline, state["pools"],
+                      player["distance"])
+        placed_karts = []
+        # Oponentes visíveis (perto demais, no máximo 5, sem parede de
+        # karts tapando a pista na largada — mesma regra do pseudo-3D).
+        opponents = []
+        near_count = 0
+        for opponent in sorted(
+                state["opponents"],
+                key=lambda o: abs(o["distance"] - player["distance"])):
+            rel = opponent["distance"] - player["distance"]
+            if rel < -7.5 or rel > draw_dist:
+                continue
+            if abs(rel) < 14.0:
+                near_count += 1
+                if near_count > 5:
+                    continue
+            opponents.append(opponent)
+        for opponent in opponents:
+            placed_karts.append(self._add_kart(
+                batch, centerline, opponent, player["distance"], now,
+                quality_cfg, reduce_motion=reduce_motion,
+                kart_colors=kart_colors))
+        placed_karts.append(self._add_kart(
+            batch, centerline, player, player["distance"], now,
+            quality_cfg, steer=steer, reduce_motion=reduce_motion,
+            kart_colors=kart_colors))
+        polygons = batch.draw(pygame, draw_surface)
+        if draw_surface is not screen:
+            pygame.transform.scale(draw_surface, size, screen)
+        self._draw_overlays(pygame, screen, camera, placed_karts,
+                            item_centers, quality_cfg, show_names, now,
+                            reduce_motion)
+
+        frame_ms = (_time.perf_counter() - frame_started) * 1000.0
+        if requested == "auto":
+            self._adapt(frame_ms)
+        stats = {
+            "drawn": True,
+            "polygons": polygons,
+            "faces_processed": batch.faces_processed,
+            "vertices": batch.vertices_transformed,
+            "objects": objects + len(item_centers),
+            "karts": len(placed_karts),
+            "quality": resolved,
+            "requested_quality": requested,
+            "draw_distance": draw_dist,
+            "render_scale": buffer_size[0] / size[0] if size[0] else 1.0,
+            "frame_ms": frame_ms,
+            "fallback": state["fallback"],
+            "track_name": str(getattr(track_obj, "name", "")),
+            "elevation": track_elevation(track_obj, player["distance"]),
+            "camera": {
+                "position": camera.position,
+                "heading": player_frame.heading,
+                "fov": fov,
+                "horizon_y": camera.horizon_y,
+            },
+        }
+        self.last_stats = stats
+        return stats
+
+    def _adapt(self, frame_ms):
+        """Qualidade automática com histerese (não oscila a cada quadro)."""
+        if self._frame_ema_ms is None:
+            self._frame_ema_ms = frame_ms
+        else:
+            self._frame_ema_ms = self._frame_ema_ms * 0.9 + frame_ms * 0.1
+        self._frames_since_change += 1
+        if self._frames_since_change < 40:
+            return
+        self._frames_since_change = 0
+        if self._frame_ema_ms > 13.0 and self._auto_level > 0:
+            self._auto_level -= 1
+        elif self._frame_ema_ms < 7.0 and self._auto_level < 2:
+            self._auto_level += 1
+
+
+_DEFAULT_RENDERER = Renderer3D()
+
+
+def clear_caches():
+    """Limpa caches do renderizador padrão (malhas, céu, fontes)."""
+    _DEFAULT_RENDERER.clear_caches()
+    _ELEVATION_CACHE.clear()
+
+
+def render_race_3d(screen, view=None, *, race=None, track=None,
+                   track_index=None, theme=None, time=None, steer=0.0,
+                   quality="auto", draw_distance=None, show_names=True,
+                   high_contrast=False, reduce_motion=False,
+                   player_id=None, kart_colors=None):
+    """Desenha a corrida em 3D real sobre ``screen`` (HUD fica por cima).
+
+    Parâmetros:
+
+    * ``screen``: ``pygame.Surface`` de destino (qualquer tamanho; o
+      jogo usa 1024x720). ``None`` não desenha e retorna
+      ``{"drawn": False, ...}``.
+    * ``view``: dict de ``Game._race_view()`` — ``track``,
+      ``track_index``, ``distance``, ``lateral``, ``speed``,
+      ``opponents`` (dicts com ``distance``, ``lateral``,
+      ``color_index``, ``name``, ``shield``, ``boost``, ``spin``),
+      ``pools``, ``time``, ``countdown``, ``race_state``. Campos
+      faltando ganham valores seguros; nada aqui levanta exceção por
+      dado inválido.
+    * ``race``: alternativa ao ``view`` — objeto ``Race`` de
+      ``race.py`` (lê ``player``/``opponents``/``track``) ou snapshot
+      online com ``players`` (use ``player_id`` para dizer quem é o
+      jogador local; sem ele, vale ``is_player`` ou o primeiro).
+    * ``track``/``track_index``/``theme``: sobrescrevem pista e tema
+      visual (tema é dict de ``art.TRACK_THEMES``, índice ou nome).
+    * ``time``: relógio de animação em segundos (caixas girando, chamas,
+      nuvens). Sem ele, usa ``view["time"]``.
+    * ``steer``: volante atual -1..1 (esterça as rodas dianteiras e
+      inclina o kart do jogador; ``Game._steer_visual``).
+    * ``quality``: ``"low"``/``"medium"``/``"high"`` (ou
+      baixa/media/alta) ou ``"auto"`` (padrão: começa em medium e
+      ajusta pela média de tempo de quadro, com histerese). Low/medium também
+      desenham a cena em resolução interna menor (0,62x/0,8x) e ampliam;
+      nomes, escudo e marcador continuam em resolução cheia.
+    * ``draw_distance``: metros de pista desenhados (60..520);
+      padrão conforme a qualidade (175/245/330).
+    * ``show_names``: plaquinhas com o nome dos oponentes próximos.
+    * ``high_contrast``/``reduce_motion``: os ajustes visuais já
+      existentes do jogo (contraste reforçado; sem balanço, tremor de
+      câmera, deriva de nuvem nem abertura de FOV).
+    * ``kart_colors``: paleta de cores dos karts (lista RGB, índice 0 =
+      jogador); padrão ``art.KART_COLORS``. ``quality="off"`` não
+      desenha nada e retorna ``drawn=False`` (o chamador pode cair no
+      desenho antigo).
+
+    Retorna dict de estatísticas do quadro (polígonos desenhados,
+    qualidade resolvida, ``frame_ms``, ``fallback`` etc.), útil para
+    testes e para um eventual medidor de desempenho no HUD de depuração.
+    """
+    return _DEFAULT_RENDERER.render(
+        screen, view, race=race, track=track, track_index=track_index,
+        theme=theme, time=time, steer=steer, quality=quality,
+        draw_distance=draw_distance, show_names=show_names,
+        high_contrast=high_contrast, reduce_motion=reduce_motion,
+        player_id=player_id, kart_colors=kart_colors)

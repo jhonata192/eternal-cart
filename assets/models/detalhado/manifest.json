@@ -1,0 +1,1151 @@
+{
+  "generator": "tools/generate_models.py",
+  "source": "kart_acessivel/models3d.py (modelos procedurais detalhados, sem assets de terceiros)",
+  "units": "metros",
+  "axes": "+X direita, +Y cima, -Z frente",
+  "lod": 0,
+  "models": [
+    {
+      "name": "kart-azul",
+      "file": "kart-azul.obj",
+      "description": "Kart do piloto 1 (faixa-central), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 9932,
+      "dimensions_m": [
+        1.25,
+        1.127,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.127,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-vermelho",
+      "file": "kart-vermelho.obj",
+      "description": "Kart do piloto 2 (diagonal), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 9648,
+      "dimensions_m": [
+        1.25,
+        1.125,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.125,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-laranja",
+      "file": "kart-laranja.obj",
+      "description": "Kart do piloto 3 (quadriculado), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 10884,
+      "dimensions_m": [
+        1.25,
+        1.125,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.125,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-roxo",
+      "file": "kart-roxo.obj",
+      "description": "Kart do piloto 4 (bolinhas), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 10764,
+      "dimensions_m": [
+        1.25,
+        1.125,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.125,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-verde",
+      "file": "kart-verde.obj",
+      "description": "Kart do piloto 5 (faixas-duplas), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 10144,
+      "dimensions_m": [
+        1.25,
+        1.127,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.127,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-rosa",
+      "file": "kart-rosa.obj",
+      "description": "Kart do piloto 6 (ziguezague), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 9960,
+      "dimensions_m": [
+        1.25,
+        1.125,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.125,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-amarelo",
+      "file": "kart-amarelo.obj",
+      "description": "Kart do piloto 7 (metade), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 9586,
+      "dimensions_m": [
+        1.25,
+        1.127,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.127,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-turquesa",
+      "file": "kart-turquesa.obj",
+      "description": "Kart do piloto 8 (faixas-horizontais), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 10104,
+      "dimensions_m": [
+        1.25,
+        1.125,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.125,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-branco",
+      "file": "kart-branco.obj",
+      "description": "Kart do piloto 9 (contorno), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 10016,
+      "dimensions_m": [
+        1.25,
+        1.127,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.127,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "kart-verde-limao",
+      "file": "kart-verde-limao.obj",
+      "description": "Kart do piloto 10 (chamas), LOD 0. Rodas móveis nos pivôs de model.pivots.",
+      "parts": [
+        "body",
+        "wheel_fl",
+        "wheel_fr",
+        "wheel_rl",
+        "wheel_rr"
+      ],
+      "pivots": {
+        "wheel_fl": [
+          -0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_fr": [
+          0.47,
+          0.165,
+          -0.62
+        ],
+        "wheel_rl": [
+          -0.5,
+          0.205,
+          0.58
+        ],
+        "wheel_rr": [
+          0.5,
+          0.205,
+          0.58
+        ]
+      },
+      "triangles": 9668,
+      "dimensions_m": [
+        1.25,
+        1.125,
+        2.07
+      ],
+      "bounding_box_m": [
+        [
+          -0.625,
+          0.0,
+          -1.05
+        ],
+        [
+          0.625,
+          1.125,
+          1.02
+        ]
+      ]
+    },
+    {
+      "name": "caixa-de-item",
+      "file": "caixa-de-item.obj",
+      "description": "Caixa de item dourada flutuante; gire a peça box em Y e oscile o pivô para o efeito de flutuação.",
+      "parts": [
+        "box",
+        "shadow"
+      ],
+      "pivots": {
+        "box": [
+          0,
+          0.85,
+          0
+        ]
+      },
+      "triangles": 1848,
+      "dimensions_m": [
+        1.1,
+        1.318,
+        1.1
+      ],
+      "bounding_box_m": [
+        [
+          -0.55,
+          0.012,
+          -0.55
+        ],
+        [
+          0.55,
+          1.33,
+          0.55
+        ]
+      ]
+    },
+    {
+      "name": "item-turbo",
+      "file": "item-turbo.obj",
+      "description": "Item turbo flutuante; gire a peça item em Y.",
+      "parts": [
+        "item",
+        "shadow"
+      ],
+      "pivots": {
+        "item": [
+          0,
+          0.7,
+          0
+        ]
+      },
+      "triangles": 416,
+      "dimensions_m": [
+        0.905,
+        1.123,
+        0.84
+      ],
+      "bounding_box_m": [
+        [
+          -0.47,
+          0.012,
+          -0.42
+        ],
+        [
+          0.435,
+          1.135,
+          0.42
+        ]
+      ]
+    },
+    {
+      "name": "item-escudo",
+      "file": "item-escudo.obj",
+      "description": "Item escudo flutuante; gire a peça item em Y.",
+      "parts": [
+        "item",
+        "shadow"
+      ],
+      "pivots": {
+        "item": [
+          0,
+          0.7,
+          0
+        ]
+      },
+      "triangles": 432,
+      "dimensions_m": [
+        0.95,
+        1.163,
+        0.84
+      ],
+      "bounding_box_m": [
+        [
+          -0.475,
+          0.012,
+          -0.42
+        ],
+        [
+          0.475,
+          1.175,
+          0.42
+        ]
+      ]
+    },
+    {
+      "name": "item-oleo",
+      "file": "item-oleo.obj",
+      "description": "Item oleo flutuante; gire a peça item em Y.",
+      "parts": [
+        "item",
+        "shadow"
+      ],
+      "pivots": {
+        "item": [
+          0,
+          0.7,
+          0
+        ]
+      },
+      "triangles": 304,
+      "dimensions_m": [
+        0.84,
+        1.108,
+        0.84
+      ],
+      "bounding_box_m": [
+        [
+          -0.42,
+          0.012,
+          -0.42
+        ],
+        [
+          0.42,
+          1.12,
+          0.42
+        ]
+      ]
+    },
+    {
+      "name": "poca-de-oleo",
+      "file": "poca-de-oleo.obj",
+      "description": "Poça de óleo plana; varie seed por poça.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 128,
+      "dimensions_m": [
+        2.726,
+        0.025,
+        1.967
+      ],
+      "bounding_box_m": [
+        [
+          -1.516,
+          0.015,
+          -1.006
+        ],
+        [
+          1.209,
+          0.04,
+          0.961
+        ]
+      ]
+    },
+    {
+      "name": "arvore",
+      "file": "arvore.obj",
+      "description": "Árvore do Vale do Eco; varie seed/height.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 1680,
+      "dimensions_m": [
+        4.604,
+        4.516,
+        4.056
+      ],
+      "bounding_box_m": [
+        [
+          -2.547,
+          -0.008,
+          -2.152
+        ],
+        [
+          2.057,
+          4.508,
+          1.904
+        ]
+      ]
+    },
+    {
+      "name": "pinheiro",
+      "file": "pinheiro.obj",
+      "description": "Pinheiro da Serra da Neblina.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 326,
+      "dimensions_m": [
+        3.777,
+        6.104,
+        3.874
+      ],
+      "bounding_box_m": [
+        [
+          -1.888,
+          0.0,
+          -1.937
+        ],
+        [
+          1.888,
+          6.104,
+          1.937
+        ]
+      ]
+    },
+    {
+      "name": "palmeira",
+      "file": "palmeira.obj",
+      "description": "Palmeira inclinada do Circuito do Farol.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 648,
+      "dimensions_m": [
+        4.266,
+        5.383,
+        3.967
+      ],
+      "bounding_box_m": [
+        [
+          -1.613,
+          -0.003,
+          -1.936
+        ],
+        [
+          2.653,
+          5.381,
+          2.031
+        ]
+      ]
+    },
+    {
+      "name": "arbusto",
+      "file": "arbusto.obj",
+      "description": "Arbusto de beira de pista.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 770,
+      "dimensions_m": [
+        1.677,
+        0.834,
+        1.729
+      ],
+      "bounding_box_m": [
+        [
+          -0.863,
+          0.0,
+          -0.926
+        ],
+        [
+          0.814,
+          0.834,
+          0.803
+        ]
+      ]
+    },
+    {
+      "name": "pedra",
+      "file": "pedra.obj",
+      "description": "Pedra facetada; varie seed/radius.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 120,
+      "dimensions_m": [
+        1.499,
+        1.036,
+        1.749
+      ],
+      "bounding_box_m": [
+        [
+          -0.727,
+          0.02,
+          -0.877
+        ],
+        [
+          0.772,
+          1.056,
+          0.872
+        ]
+      ]
+    },
+    {
+      "name": "farol",
+      "file": "farol.obj",
+      "description": "Farol listrado com lanterna acesa.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 1492,
+      "dimensions_m": [
+        3.9,
+        13.19,
+        3.9
+      ],
+      "bounding_box_m": [
+        [
+          -1.95,
+          0.0,
+          -1.95
+        ],
+        [
+          1.95,
+          13.19,
+          1.95
+        ]
+      ]
+    },
+    {
+      "name": "montanha",
+      "file": "montanha.obj",
+      "description": "Montanha de fundo; varie seed/height.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 198,
+      "dimensions_m": [
+        68.673,
+        27.04,
+        62.876
+      ],
+      "bounding_box_m": [
+        [
+          -33.713,
+          0.0,
+          -33.172
+        ],
+        [
+          34.96,
+          27.04,
+          29.704
+        ]
+      ]
+    },
+    {
+      "name": "arquibancada",
+      "file": "arquibancada.obj",
+      "description": "Arquibancada com torcida; encara +Z.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 3480,
+      "dimensions_m": [
+        27.6,
+        8.449,
+        9.2
+      ],
+      "bounding_box_m": [
+        [
+          -13.8,
+          0.0,
+          -8.325
+        ],
+        [
+          13.8,
+          8.449,
+          0.875
+        ]
+      ]
+    },
+    {
+      "name": "cone",
+      "file": "cone.obj",
+      "description": "Cone de trânsito.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 188,
+      "dimensions_m": [
+        0.42,
+        0.765,
+        0.42
+      ],
+      "bounding_box_m": [
+        [
+          -0.21,
+          0.0,
+          -0.21
+        ],
+        [
+          0.21,
+          0.765,
+          0.21
+        ]
+      ]
+    },
+    {
+      "name": "pilha-de-pneus",
+      "file": "pilha-de-pneus.obj",
+      "description": "Pilha de pneus de proteção de curva.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 1200,
+      "dimensions_m": [
+        0.97,
+        1.072,
+        0.97
+      ],
+      "bounding_box_m": [
+        [
+          -0.485,
+          0.014,
+          -0.485
+        ],
+        [
+          0.485,
+          1.086,
+          0.485
+        ]
+      ]
+    },
+    {
+      "name": "barreira",
+      "file": "barreira.obj",
+      "description": "Barreira de blocos vermelho/branco.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 160,
+      "dimensions_m": [
+        2.97,
+        0.665,
+        0.55
+      ],
+      "bounding_box_m": [
+        [
+          -1.485,
+          0.0,
+          -0.275
+        ],
+        [
+          1.485,
+          0.665,
+          0.275
+        ]
+      ]
+    },
+    {
+      "name": "portico-de-largada",
+      "file": "portico-de-largada.obj",
+      "description": "Pórtico de largada com semáforo; encara +Z.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 2696,
+      "dimensions_m": [
+        13.9,
+        7.167,
+        1.295
+      ],
+      "bounding_box_m": [
+        [
+          -6.95,
+          -0.022,
+          -0.6
+        ],
+        [
+          6.95,
+          7.145,
+          0.695
+        ]
+      ]
+    },
+    {
+      "name": "poste",
+      "file": "poste.obj",
+      "description": "Poste de iluminação; braço para +X.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 284,
+      "dimensions_m": [
+        2.107,
+        5.59,
+        0.52
+      ],
+      "bounding_box_m": [
+        [
+          -0.247,
+          0.0,
+          -0.26
+        ],
+        [
+          1.86,
+          5.59,
+          0.26
+        ]
+      ]
+    },
+    {
+      "name": "mastro-bandeira",
+      "file": "mastro-bandeira.obj",
+      "description": "Mastro com bandeira quadriculada para +X.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 472,
+      "dimensions_m": [
+        1.923,
+        6.15,
+        0.48
+      ],
+      "bounding_box_m": [
+        [
+          -0.228,
+          0.0,
+          -0.24
+        ],
+        [
+          1.695,
+          6.15,
+          0.24
+        ]
+      ]
+    },
+    {
+      "name": "placa-curve_right",
+      "file": "placa-curve_right.obj",
+      "description": "Placa de curva; encara +Z.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 256,
+      "dimensions_m": [
+        2.3,
+        2.425,
+        0.28
+      ],
+      "bounding_box_m": [
+        [
+          -1.15,
+          0.0,
+          -0.14
+        ],
+        [
+          1.15,
+          2.425,
+          0.14
+        ]
+      ]
+    },
+    {
+      "name": "placa-curve_left",
+      "file": "placa-curve_left.obj",
+      "description": "Placa de curva; encara +Z.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 256,
+      "dimensions_m": [
+        2.3,
+        2.425,
+        0.28
+      ],
+      "bounding_box_m": [
+        [
+          -1.15,
+          0.0,
+          -0.14
+        ],
+        [
+          1.15,
+          2.425,
+          0.14
+        ]
+      ]
+    },
+    {
+      "name": "placa-straight",
+      "file": "placa-straight.obj",
+      "description": "Placa de curva; encara +Z.",
+      "parts": [
+        "body"
+      ],
+      "pivots": {},
+      "triangles": 220,
+      "dimensions_m": [
+        2.3,
+        2.425,
+        0.28
+      ],
+      "bounding_box_m": [
+        [
+          -1.15,
+          0.0,
+          -0.14
+        ],
+        [
+          1.15,
+          2.425,
+          0.14
+        ]
+      ]
+    }
+  ]
+}

@@ -1,8 +1,11 @@
 """Eternal Cart — corrida de kart para videntes e para pessoas cegas.
 
 Para quem enxerga, é um jogo gráfico de verdade, desenhado só com
-formas e cores do pygame (sem nenhum asset externo): corrida pseudo-3D
-em perspectiva com céu, cenário, pista que curva de verdade, zebras,
+formas e cores do pygame (sem nenhum asset externo): corrida 3D de
+verdade (geometria, câmera perspectiva atrás do kart, iluminação e
+névoa; ver render3d.py), com o desenho pseudo-3D antigo de reserva
+se o 3D estiver desligado nas Configurações ou falhar. Céu, cenário,
+pista que curva de verdade, zebras,
 grama/terra, karts desenhados com piloto e cores próprias, caixas de
 item, poças de óleo, HUD completo, minimapa de progresso, menus,
 tutorial, lobby e tela de resultado com fundo gráfico.
@@ -75,6 +78,10 @@ _net_mod = _import_sibling("net_client")
 _art_mod = _import_sibling("art")
 #: Módulo de arte do designer (ou ``None``: desenho interno de reserva).
 art = _art_mod
+#: Renderizador 3D real (ou ``None``/falha: desenho pseudo-3D antigo).
+#: Nunca é caminho de acessibilidade: se ele faltar ou quebrar, a
+#: corrida continua igual por áudio, menus e HUD.
+_render3d_mod = _import_sibling("render3d")
 
 MAX_SPEED = getattr(_race_mod, "MAX_SPEED", 42.0) if _race_mod else 42.0
 
@@ -585,6 +592,34 @@ VISUAL_SETTING_KEYS = ("ui_scale", "large_font", "high_contrast",
                        "reduce_motion")
 _UI_SCALES = (1.0, 1.15, 1.3)
 
+#: Qualidade dos gráficos 3D (render3d.py): ligada por padrão no modo
+#: automático (adapta o detalhe ao desempenho da máquina); "off" volta
+#: ao desenho pseudo-3D antigo. Fica no config.json, como a baixa
+#: visão, sem depender de config.Settings conhecer a chave.
+RENDER3D_QUALITIES = ("auto", "high", "medium", "low", "off")
+RENDER3D_QUALITY_LABELS = {
+    "auto": "Automática", "high": "Alta", "medium": "Média",
+    "low": "Baixa", "off": "Desligado",
+}
+_RENDER3D_ALIASES = {
+    "auto": "auto", "automatica": "auto", "automática": "auto",
+    "high": "high", "alta": "high", "alto": "high", "on": "high",
+    "ligado": "high", "ligada": "high", "true": "high", "1": "high",
+    "medium": "medium", "media": "medium", "média": "medium",
+    "medio": "medium", "médio": "medium",
+    "low": "low", "baixa": "low", "baixo": "low",
+    "off": "off", "desligado": "off", "desligada": "off",
+    "false": "off", "0": "off", "pseudo": "off",
+}
+
+
+def _normalize_render3d_quality(value, default="auto"):
+    if isinstance(value, bool):
+        return "auto" if value else "off"
+    if value is None:
+        return default
+    return _RENDER3D_ALIASES.get(str(value).strip().lower(), default)
+
 
 def _config_file_path():
     getter = getattr(_config_mod, "default_config_path", None)
@@ -643,6 +678,23 @@ def _load_visual_settings(settings):
                     raw.setdefault(key, stored.get(key))
         except Exception:
             pass
+    render3d = getattr(settings, "render3d_quality", None)
+    if render3d is None:
+        try:
+            with open(_config_file_path(), encoding="utf-8") as handle:
+                stored = json.load(handle)
+            if isinstance(stored, dict):
+                render3d = stored.get("render3d_quality")
+        except Exception:
+            pass
+    env_render3d = os.environ.get("ETERNAL_CART_RENDER3D_QUALITY") or \
+        os.environ.get("ETERNAL_CART_RENDER3D")
+    if env_render3d:
+        render3d = env_render3d
+    try:
+        settings.render3d_quality = _normalize_render3d_quality(render3d)
+    except Exception:
+        pass
     env = {
         "ui_scale": os.environ.get("ETERNAL_CART_UI_SCALE"),
         "large_font": os.environ.get("ETERNAL_CART_LARGE_FONT"),
@@ -659,9 +711,12 @@ def _persist_visual_settings(settings):
     """Mescla as chaves de baixa visão no config.json (sem apagar o resto)."""
     values = {key: getattr(settings, key, None)
               for key in VISUAL_SETTING_KEYS}
-    if all(value is None for value in values.values()):
+    render3d = getattr(settings, "render3d_quality", None)
+    if all(value is None for value in values.values()) and render3d is None:
         return
     values = _normalize_visual_settings(values)
+    if render3d is not None:
+        values["render3d_quality"] = _normalize_render3d_quality(render3d)
     path = _config_file_path()
     try:
         with open(path, encoding="utf-8") as handle:
@@ -1026,6 +1081,13 @@ class Game:
                 setattr(self.settings, key, value)
             except Exception:
                 pass
+        # Gráficos 3D reais (render3d.py), ligados por padrão no
+        # automático; qualquer falha desliga só nesta sessão e o
+        # desenho pseudo-3D antigo assume, sem tocar no áudio/menus.
+        self.render3d_quality = _normalize_render3d_quality(
+            getattr(self.settings, "render3d_quality", None))
+        self._render3d_failed = False
+        self._render3d_stats = None
         self._font_cache = {}
         self.tracks = list(get_tracks()) or _fb_get_tracks()
 
@@ -1386,6 +1448,15 @@ class Game:
                 "settings_reduce_motion", self.reduce_motion,
                 "Para animações e piscadas dos menus e avisos: fundo "
                 "parado, sem confete e sem banner piscando."),
+            MenuItem(
+                "Gráficos 3D: "
+                + RENDER3D_QUALITY_LABELS[self.render3d_quality],
+                "settings_render3d_quality", self.render3d_quality,
+                "Corrida em 3D de verdade, com câmera atrás do kart. "
+                "Automática adapta o detalhe ao desempenho do "
+                "computador; Alta, Média e Baixa fixam o detalhe; "
+                "Desligado volta ao desenho antigo. Não muda o áudio, "
+                "a voz nem os menus. Setas laterais mudam; fica salvo."),
         ]
         missing = [item for item in visual_items
                    if item.action not in visual_actions]
@@ -2802,6 +2873,33 @@ class Game:
                     except Exception:
                         pass
                 self.play("menu_select")
+            return
+        if action == "settings_render3d_quality":
+            # Qualidade 3D: aplica e salva na hora, mantendo o foco.
+            self.render3d_quality = cycle(list(RENDER3D_QUALITIES),
+                                          self.render3d_quality)
+            self._render3d_failed = False
+            try:
+                self.settings.render3d_quality = self.render3d_quality
+            except Exception:
+                pass
+            _save_settings(self.settings)
+            index = self._menu_index()
+            self.menu = self._make_settings_menu()
+            items = self._menu_items(self.menu)
+            if items:
+                try:
+                    self.menu.index = min(index, len(items) - 1)
+                except Exception:
+                    pass
+            self.play("menu_move")
+            label = RENDER3D_QUALITY_LABELS[self.render3d_quality]
+            if self.render3d_quality == "off":
+                self.speak("Gráficos 3D: desligado. A corrida volta ao "
+                           "desenho antigo. O áudio não muda.")
+            else:
+                self.speak(f"Gráficos 3D: {label}. A corrida usa o "
+                           "renderizador 3D. O áudio não muda.")
             return
         if action in ("settings_ui_scale", "settings_large_font",
                       "settings_high_contrast", "settings_reduce_motion"):
@@ -5174,6 +5272,53 @@ class Game:
         return center + lateral * half * 0.82, y, factor, half
 
     def _draw_race(self, show_hud=True):
+        """Corrida 3D real (render3d.py) com HUD 2D por cima.
+
+        Qualidade desligada, módulo ausente ou qualquer exceção do
+        renderizador caem no desenho pseudo-3D antigo
+        (``_draw_race_pseudo``), que redesenha a tela inteira — o
+        gráfico nunca derruba a corrida, o áudio nem os menus.
+        """
+        view = self._race_view()
+        if (view is not None and _render3d_mod is not None
+                and not self._render3d_failed
+                and self.render3d_quality != "off"):
+            try:
+                render = getattr(_render3d_mod, "render_race_3d", None)
+                if not callable(render):
+                    raise RuntimeError("render3d sem render_race_3d")
+                kwargs = {
+                    "quality": self.render3d_quality,
+                    "steer": self._steer_visual,
+                    "high_contrast": self._hc(),
+                    "reduce_motion": self._reduce_motion(),
+                    "theme": self._theme(view["track_index"]),
+                    "kart_colors": KART_COLORS,
+                }
+                # Só passa o que a assinatura aceita (o módulo pode
+                # evoluir sem quebrar esta integração).
+                try:
+                    params = inspect.signature(render).parameters
+                    if not any(p.kind == inspect.Parameter.VAR_KEYWORD
+                               for p in params.values()):
+                        kwargs = {k: v for k, v in kwargs.items()
+                                  if k in params}
+                except (TypeError, ValueError):
+                    pass
+                result = render(self.screen, view, **kwargs)
+                if result is False:
+                    raise RuntimeError("render3d recusou o quadro")
+                self._render3d_stats = result
+                if show_hud:
+                    self._draw_hud(view)
+                    self._draw_race_banners(view)
+                return
+            except Exception:
+                # Desliga só nesta sessão; o pseudo redesenha tudo.
+                self._render3d_failed = True
+        self._draw_race_pseudo(show_hud=show_hud)
+
+    def _draw_race_pseudo(self, show_hud=True):
         view = self._race_view()
         if view is None:
             self._draw_background()

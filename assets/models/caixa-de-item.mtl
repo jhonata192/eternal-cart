@@ -1,0 +1,22 @@
+# Eternal Cart - materiais gerados por codigo
+newmtl caixa-ffc400
+Kd 1.0000 0.7686 0.0000
+Ka 0.3500 0.2690 0.0000
+Ks 0.1800 0.1800 0.1800
+Ns 24.0
+d 1.0
+
+newmtl moldura-fff0be
+Kd 1.0000 0.9412 0.7451
+Ka 0.3500 0.3294 0.2608
+Ks 0.1800 0.1800 0.1800
+Ns 24.0
+d 1.0
+
+newmtl nucleo-00baff
+Kd 0.0000 0.7294 1.0000
+Ka 0.0000 0.2553 0.3500
+Ks 0.1800 0.1800 0.1800
+Ns 24.0
+d 1.0
+
