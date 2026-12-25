@@ -75,6 +75,7 @@ __all__ = [
     "build_rock", "build_bush", "build_flag_pole",
     "build_model", "list_models", "catalog",
     "to_render3d_mesh", "kart_for_render3d", "lod_for_distance",
+    "build_runtime_kart", "RUNTIME_KART_TRIANGLE_BUDGETS",
     "RENDER3D_KART_SCALE", "KART_WHEEL_PIVOTS",
     "mat_identity", "mat_translation", "mat_rotation_x",
     "mat_rotation_y", "mat_rotation_z", "mat_scale", "mat_mul",
@@ -2371,3 +2372,187 @@ def kart_for_render3d(pilot_index=0, lod=1):
         "scale": scale,
         "model": model,
     }
+
+
+# ---------------------------------------------------------------------------
+# Kart de runtime barato (orçamento fechado de triângulos)
+# ---------------------------------------------------------------------------
+# O kart detalhado acima é peça de catálogo/exportação: mesmo o LOD2
+# tem 5536 triângulos e NÃO deve ser plugado no renderizador por
+# software. Este construtor é a versão de runtime, com identidade
+# (número de sete segmentos, padrão de pintura, desenho de capacete e
+# contorno) em geometria barata e teto garantido por LOD:
+# jogador <= 600, perto <= 350, longe <= 120 triângulos (corpo+rodas).
+# O render3d.py tem o porte equivalente na convenção dele; este aqui
+# mantém o models3d utilizável sem arrastar o modelo pesado.
+
+RUNTIME_KART_TRIANGLE_BUDGETS = (600, 350, 120)
+
+
+def _runtime_digit(b, digit, cx, cy, z, width, height, color):
+    """Dígito de sete segmentos em quads planos encarando +Z."""
+    t = width * 0.30
+    layout = {
+        "a": (0, height / 2 - t / 2, width, t),
+        "g": (0, 0, width, t),
+        "d": (0, -height / 2 + t / 2, width, t),
+        "f": (-width / 2 + t / 2, height / 4, t, height / 2),
+        "b": (width / 2 - t / 2, height / 4, t, height / 2),
+        "e": (-width / 2 + t / 2, -height / 4, t, height / 2),
+        "c": (width / 2 - t / 2, -height / 4, t, height / 2),
+    }
+    for segment in _SEGMENTS[str(digit)]:
+        dx, dy, sw, sh = layout[segment]
+        x0, x1 = cx + dx - sw / 2, cx + dx + sw / 2
+        y0, y1 = cy + dy - sh / 2, cy + dy + sh / 2
+        b.quad((x0, y0, z), (x1, y0, z), (x1, y1, z), (x0, y1, z), color)
+
+
+def build_runtime_kart(pilot_index=0, lod=0, color=None, number=None,
+                       outline=None):
+    """Kart barato p/ runtime, nas convenções deste módulo.
+
+    Frente para -Z, origem no chão sob o centro, rodas móveis nos
+    pivôs ``KART_WHEEL_PIVOTS``. ``lod`` 0=jogador, 1=perto, 2=longe;
+    o total de triângulos respeita ``RUNTIME_KART_TRIANGLE_BUDGETS``.
+    """
+    lod = max(0, min(2, int(lod)))
+    index = int(pilot_index) % len(KART_COLORS)
+    body_color = tuple(color[:3]) if color else KART_COLORS[index]
+    dark = shade(body_color, 0.62)
+    accent = _GOLD if index == 0 else _WHITE
+    suit = lerp_color(body_color, _WHITE, 0.25)
+    outline = tuple(outline[:3]) if outline else _INK
+    if number is None:
+        number = index + 1
+    b = MeshBuilder("kart-runtime-body")
+
+    # Carroceria (frente -Z, traseira +Z).
+    b.box((0, 0.17, 0), (0.8, 0.12, 1.6), outline)               # chassi/contorno
+    b.wedge((0, 0.32, -0.55), (0.6, 0.3, 0.75), body_color)      # bico
+    if lod == 0:
+        b.box((0, 0.16, -0.92), (0.92, 0.08, 0.2), outline)      # spoiler diant.
+    if lod < 2:
+        for side in (-1, 1):
+            b.box((side * 0.43, 0.32, 0.02), (0.32, 0.32, 0.95),
+                  body_color)                                    # sidepod
+            if lod == 0:
+                b.box((side * 0.43, 0.5, 0.02), (0.34, 0.04, 0.98),
+                      outline)                                   # contorno topo
+            else:  # LOD1: contorno em quad, não caixa
+                x0, x1 = side * 0.43 - 0.17, side * 0.43 + 0.17
+                b.quad((x0, 0.49, -0.47), (x1, 0.49, -0.47),
+                       (x1, 0.49, 0.51), (x0, 0.49, 0.51), outline)
+        b.box((0, 0.38, 0.28), (0.62, 0.3, 0.8), _SEAT)          # cockpit
+    else:
+        b.box((0, 0.32, 0.3), (1.18, 0.32, 1.3), body_color)
+    if lod == 0:
+        b.box((0, 0.58, 0.58), (0.54, 0.56, 0.12), _INK,
+              rotation=mat_rotation_x(0.24))                     # banco
+    if lod < 2:
+        b.box((0, 0.42, 0.78), (0.76, 0.4, 0.36), body_color)    # traseira
+    # Placa de número: contorno atrás, placa branca, dígitos à frente.
+    if lod == 2:
+        b.quad((-0.23, 0.33, 0.965), (0.23, 0.33, 0.965),
+               (0.23, 0.71, 0.965), (-0.23, 0.71, 0.965), outline)
+        b.quad((-0.2, 0.36, 0.99), (0.2, 0.36, 0.99),
+               (0.2, 0.68, 0.99), (-0.2, 0.68, 0.99), _WHITE)
+    else:
+        b.box((0, 0.52, 0.965), (0.46, 0.38, 0.03), outline)
+        b.box((0, 0.52, 0.99), (0.4, 0.32, 0.03), _WHITE)
+    text = str(number)
+    if len(text) == 1:
+        _runtime_digit(b, text, 0.0, 0.52, 1.012, 0.18, 0.26, _INK)
+    else:
+        _runtime_digit(b, text[0], -0.1, 0.52, 1.012, 0.14, 0.24, _INK)
+        _runtime_digit(b, text[1], 0.1, 0.52, 1.012, 0.14, 0.24, _INK)
+    # Aerofólio com endplates de contorno.
+    if lod == 0:
+        for side in (-1, 1):
+            b.box((side * 0.52, 0.82, 0.86), (0.05, 0.28, 0.38),
+                  outline)
+    b.box((0, 0.9, 0.86), (1.08, 0.06, 0.34), body_color,
+          rotation=mat_rotation_x(0.17))
+    # Padrão de pintura em quads (assinatura do piloto).
+    pattern_color = _GOLD if index == 0 else _WHITE
+    if index == 8:
+        pattern_color = _INK
+    stripes = {0: [0.0], 4: [-0.11, 0.11], 6: [0.14]}.get(index, [0.0])
+    for x in stripes:
+        b.quad((x - 0.07, 0.478, -0.88), (x + 0.07, 0.478, -0.88),
+               (x + 0.07, 0.478, -0.3), (x - 0.07, 0.478, -0.3),
+               pattern_color)
+    if lod < 2:
+        for side in (-1, 1):
+            x = side * 0.595
+            quad = [(x, 0.4, -0.4), (x, 0.4, 0.42), (x, 0.5, 0.42),
+                    (x, 0.5, -0.4)]
+            if side < 0:
+                quad.reverse()
+            b.quad(*quad, pattern_color)
+        b.quad((-0.4, 0.74, 0.965), (0.4, 0.74, 0.965),
+               (0.4, 0.82, 0.965), (-0.4, 0.82, 0.965), pattern_color)
+    # Piloto.
+    b.box((0, 0.68, 0.36), (0.44, 0.5, 0.28), suit,
+          rotation=mat_rotation_x(-0.17))                        # tronco
+    if lod == 0:
+        for side in (-1, 1):
+            b.box((side * 0.17, 0.42, -0.08), (0.16, 0.14, 0.62),
+                  shade(suit, 0.7))                              # perna
+            b.box((side * 0.27, 0.72, 0.12), (0.13, 0.13, 0.5), suit,
+                  rotation=mat_rotation_x(0.42))                 # braço
+    helmet_center = (0, 1.02, 0.4)
+    lat, lon = ((4, 8), (3, 6), (2, 6))[lod]
+    b.sphere(helmet_center, (0.25, 0.27, 0.27), body_color,
+             lat_segments=lat, lon_segments=lon)
+    if lod == 0:
+        b.box((0, 1.05, 0.15), (0.32, 0.13, 0.09), (14, 22, 40))  # viseira
+    else:
+        b.quad((-0.16, 0.99, 0.14), (0.16, 0.99, 0.14),
+               (0.16, 1.12, 0.14), (-0.16, 1.12, 0.14), (14, 22, 40))
+    # Desenho do capacete: banda traseira + faixa no topo.
+    b.sphere(helmet_center, (0.258, 0.278, 0.278), pattern_color,
+             lat_segments=1, lon_segments=(8, 6, 4)[lod],
+             phi_start=math.pi * 0.42, phi_end=math.pi * 0.62,
+             theta_start=math.pi * 0.15, theta_end=math.pi * 0.85)
+    if lod == 0:
+        b.box((0.1 if index == 6 else 0.0, 1.29, 0.4),
+              (0.12, 0.05, 0.44), pattern_color)
+    elif lod == 1:
+        x = 0.1 if index == 6 else 0.0
+        b.quad((x - 0.06, 1.295, 0.18), (x + 0.06, 1.295, 0.18),
+               (x + 0.06, 1.295, 0.62), (x - 0.06, 1.295, 0.62),
+               pattern_color)
+    parts = {"body": b.build()}
+
+    # Rodas baratas por LOD (origem no eixo, eixo X).
+    pivots = dict(KART_WHEEL_PIVOTS)
+    for name, pivot in pivots.items():
+        front = name in ("wheel_fl", "wheel_fr")
+        radius, width = KART_FRONT_WHEEL if front else KART_REAR_WHEEL
+        wheel = MeshBuilder(name)
+        if lod == 2:
+            # Longe: cruz de quads (silhueta de trás e de lado).
+            wheel.quad((-width / 2, -radius, 0), (width / 2, -radius, 0),
+                       (width / 2, radius, 0), (-width / 2, radius, 0),
+                       _TIRE)
+            wheel.quad((0, -radius, -radius), (0, radius, -radius),
+                       (0, radius, radius), (0, -radius, radius), _TIRE)
+        else:
+            segments = 10 if lod == 0 else 8
+            wheel.cylinder((-width / 2, 0, 0), (width / 2, 0, 0),
+                           radius, radius, _TIRE, segments=segments)
+            if lod == 0:
+                wheel.cylinder((-width / 2 - 0.012, 0, 0),
+                               (width / 2 + 0.012, 0, 0),
+                               radius * 0.52, radius * 0.52, accent,
+                               segments=segments, cap_start=False,
+                               cap_end=False)
+        parts[name] = wheel.build()
+    return Model(
+        name="kart-runtime-%s-lod%d" % (KART_COLOR_NAMES[index], lod),
+        parts=parts, pivots=pivots,
+        description=("Kart de runtime barato (%s, numero %s, LOD %d); "
+                     "orcamento %d triangulos."
+                     % (KART_PATTERNS[index], number, lod,
+                        RUNTIME_KART_TRIANGLE_BUDGETS[lod])))

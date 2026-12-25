@@ -31,7 +31,7 @@ try:
 except ImportError:  # pragma: no cover - máquina sem pygame
     pygame = None
 
-from kart_acessivel import render3d
+from kart_acessivel import models3d, render3d
 from kart_acessivel.race import Race
 from kart_acessivel.track import Segment, Track, get_tracks
 
@@ -423,6 +423,252 @@ class TestRenderHeadless(unittest.TestCase):
         average = sum(s["frame_ms"] for s in stats) / len(stats)
         self.assertLess(average, 500.0)
         self.assertTrue(all(s["polygons"] < 2200 for s in stats))
+
+
+
+
+class TestJudgeRegressions(unittest.TestCase):
+    """Regressões do julgamento de design 3D (nota 4,6/10)."""
+
+    def test_sign_frame_behind_yellow_face(self):
+        # A moldura preta maior ficava À FRENTE da face amarela e a
+        # placa lia como retângulo preto. Geometria: seta < face
+        # amarela < moldura (z- é a frente, para quem vem).
+        for direction in (1, -1):
+            mesh = render3d.build_scenery_mesh("sign", direction=direction)
+            bounds = {}
+            for material in ("placa", "moldura", "seta"):
+                verts = [mesh.vertices[i] for face in mesh.faces
+                         if face.material == material
+                         for i in face.indices]
+                bounds[material] = (min(v[2] for v in verts),
+                                    max(v[2] for v in verts))
+            self.assertLess(bounds["seta"][1], bounds["placa"][0] + 0.02)
+            self.assertLess(bounds["placa"][1], bounds["moldura"][0] + 0.1)
+            self.assertGreater(bounds["moldura"][0], 0.0)
+            colors = {face.material: face.color for face in mesh.faces}
+            self.assertGreater(colors["placa"][0], 230)   # amarelo
+            self.assertGreater(colors["placa"][1], 170)
+            self.assertLess(colors["placa"][2], 80)
+            self.assertLess(max(colors["seta"]), 60)      # seta preta
+
+    def test_sphere_faces_point_outward(self):
+        # Esfera invertida apagava a metade próxima do capacete e a
+        # viseira aparecia atravessada nas costas dele.
+        builder = render3d._Builder("esfera")
+        builder.sphere((0, 0, 0), 0.5, (255, 0, 0), segments=8, rings=4)
+        self.assertGreater(builder.mesh.signed_volume(), 0.0)
+        kart = render3d.build_kart_mesh(include_wheels=True)
+        self.assertGreater(kart.signed_volume(), 0.0)
+
+    def test_kart_lod_budgets_and_identity(self):
+        # Jogador <=600, perto <=350, longe <=120 faces (com rodas),
+        # todos com número, padrão, capacete desenhado e contorno.
+        for lod, budget in enumerate(render3d.KART_LOD_FACE_BUDGETS):
+            for index in range(10):
+                kart = render3d.build_kart_mesh(
+                    color_index=index, lod=lod, include_wheels=True)
+                self.assertLessEqual(kart.polygon_count, budget,
+                                     (lod, index))
+                materials = {face.material for face in kart.faces}
+                self.assertIn("numero", materials)
+                self.assertIn("placa-numero", materials)
+                self.assertIn("padrao", materials)
+                self.assertIn("capacete-padrao", materials)
+                self.assertIn("contorno", materials)
+        # Alto contraste troca o contorno por amarelo vivo.
+        kart = render3d.build_kart_mesh(lod=0, outline=(255, 230, 0))
+        outline_colors = {face.color for face in kart.faces
+                          if face.material == "contorno"}
+        self.assertIn((255, 230, 0), outline_colors)
+
+    def test_models3d_runtime_kart_budgets(self):
+        # O detalhado (LOD2 = 5536 tri) não é runtime; o barato é.
+        self.assertGreater(
+            models3d.build_kart(0, lod=2).triangle_count, 3000)
+        for lod, budget in enumerate(
+                models3d.RUNTIME_KART_TRIANGLE_BUDGETS):
+            for index in range(10):
+                model = models3d.build_runtime_kart(index, lod=lod)
+                self.assertLessEqual(model.triangle_count, budget,
+                                     (lod, index))
+
+    def test_terrain_runoff_flat_and_hill_gentle(self):
+        theme = {"name": "Vale do Eco", "sea": None}
+        for lateral in (8.6, 10.0, 11.0, 11.2):
+            self.assertGreater(
+                render3d._terrain_height(theme, 600.0, lateral), -0.25)
+        self.assertLess(
+            render3d._terrain_height(theme, 600.0, 16.0), 1.6)
+        sea_theme = {"name": "Circuito do Farol", "sea": (38, 140, 190)}
+        self.assertLess(
+            render3d._terrain_height(sea_theme, 600.0, -20.0), -0.5)
+        self.assertGreater(
+            render3d._terrain_height(sea_theme, 600.0, -10.0), -0.25)
+
+    def test_theme_light_serra_is_night(self):
+        from kart_acessivel.art import TRACK_THEMES
+        vale = render3d._theme_light(TRACK_THEMES[0])
+        serra = render3d._theme_light(TRACK_THEMES[1])
+        farol = render3d._theme_light(TRACK_THEMES[2])
+        self.assertFalse(vale["night"])
+        self.assertTrue(serra["night"])
+        self.assertLess(serra["ambient"], vale["ambient"] - 0.1)
+        self.assertLess(serra["fog_max"], 0.8)  # névoa não vira lava
+        self.assertGreater(farol["tint"][0], farol["tint"][2])
+
+    def test_auto_adapts_below_low_with_dynamic_scale(self):
+        renderer = render3d.Renderer3D()
+        for _ in range(12 * 30):
+            renderer._adapt(60.0)  # quadro lento sustentado
+        self.assertEqual(
+            render3d.AUTO_LEVELS[renderer._auto_level], "minimo")
+        self.assertLess(renderer._auto_scale, 1.0)
+        for _ in range(12 * 40):
+            renderer._adapt(2.0)   # quadro rápido: recupera
+        self.assertGreater(renderer._auto_level, 0)
+
+
+@unittest.skipIf(pygame is None, "pygame não instalado")
+class TestJudgeRegressionsHeadless(unittest.TestCase):
+    # Reaproveita os ajudantes sem herdar (e repetir) os testes.
+    setUpClass = classmethod(TestRenderHeadless.setUpClass.__func__)
+    render = TestRenderHeadless.render
+    pixels = staticmethod(TestRenderHeadless.pixels)
+    count_color = staticmethod(TestRenderHeadless.count_color)
+
+    def test_sign_is_yellow_with_black_arrow_on_screen(self):
+        # Placa de curva a ~18 m (Vale, antes da curva dos 240 m):
+        # amarelo e preto da seta presentes na região da placa.
+        surface, stats = self.render(
+            _view(self.tracks[0], 0, distance=222.0, lateral=0.0),
+            size=(1024, 720), quality="high")
+        signs = [item for item in stats["scenery"] if item[0] == "sign"]
+        self.assertTrue(signs)
+        yellow = self.count_color(
+            surface, lambda c: c[0] > 200 and c[1] > 150 and c[2] < 110,
+            region=(280, 240, 460, 420))
+        self.assertGreater(yellow, 8)
+
+    def test_offroad_kart_fully_visible(self):
+        # Fora da pista (lateral 1,45) o kart não pode ser enterrado
+        # pelo quad de grama: corpo azul inteiro na tela.
+        for lateral in (1.45, -1.45):
+            surface, stats = self.render(
+                _view(self.tracks[0], 0, lateral=lateral),
+                size=(1024, 720), quality="high")
+            cyan = self.count_color(
+                surface, lambda c: c[2] > 140 and c[1] > 80 and c[0] < 100,
+                region=(80, 330, 960, 720))
+            self.assertGreater(cyan, 350, lateral)
+            # Marcador colado no capacete (ponta a poucos px do topo).
+            _x, tip_y, helmet_y = stats["marker"]
+            self.assertLess(abs(helmet_y - tip_y), 14)
+
+    def test_no_vegetation_in_the_sea(self):
+        # Farol: palmeira/árvore/arbusto/pedra nunca com lateral de
+        # água (< -11); só o farol pode ficar no mar.
+        for distance in range(0, 3000, 173):
+            _surface, stats = self.render(
+                _view(self.tracks[2], 2, distance=float(distance)),
+                quality="high")
+            for kind, lateral, _rel in stats["scenery"]:
+                if kind in ("palm", "tree", "bush", "rock"):
+                    self.assertGreaterEqual(lateral, -11.0,
+                                            (distance, kind, lateral))
+
+    def test_names_capped_and_never_overlap(self):
+        opponents = [_opponent(name="P%d" % i, distance=606 + i * 2.2,
+                               lateral=-0.7 + i * 0.18, color_index=i + 1)
+                     for i in range(8)]
+        _surface, stats = self.render(
+            _view(self.tracks[0], 0, opponents=opponents),
+            size=(1024, 720), quality="high")
+        labels = stats["labels"]
+        self.assertLessEqual(len(labels), 4)
+        self.assertGreaterEqual(len(labels), 3)
+        for i, first in enumerate(labels):
+            for second in labels[i + 1:]:
+                overlap_x = (first[1] < second[1] + second[3]
+                             and second[1] < first[1] + first[3])
+                overlap_y = (first[2] < second[2] + second[4]
+                             and second[2] < first[2] + first[4])
+                self.assertFalse(overlap_x and overlap_y,
+                                 (first, second))
+
+    def test_shield_centered_on_kart(self):
+        _surface, stats = self.render(
+            _view(self.tracks[0], 0, opponents=[
+                _opponent(distance=614.0, lateral=-0.35, shield=4.0)]),
+            size=(1024, 720), quality="high")
+        self.assertEqual(len(stats["shields"]), 1)
+        x, _y, radius_x, _radius_y = stats["shields"][0]
+        # Oponente à esquerda do centro, bolha em volta dele.
+        self.assertLess(x, 512)
+        self.assertGreater(radius_x, 12)
+
+    def test_low_is_much_cheaper_than_high(self):
+        # Teto útil: low processa no máximo 70% das faces do high na
+        # mesma cena (antes era ~83%, só 17% mais rápido).
+        opponents = [_opponent(name="P%d" % i, distance=606 + i * 2.2,
+                               lateral=-0.7 + i * 0.18, color_index=i + 1)
+                     for i in range(8)]
+        view = _view(self.tracks[0], 0, opponents=opponents)
+        _s, low = self.render(view, size=(1024, 720), quality="low")
+        _s, high = self.render(view, size=(1024, 720), quality="high")
+        _s, minimo = self.render(view, size=(1024, 720),
+                                 quality="minimo")
+        self.assertLess(low["faces_processed"],
+                        high["faces_processed"] * 0.72)
+        self.assertLess(minimo["faces_processed"],
+                        low["faces_processed"])
+        self.assertLess(low["render_scale"], high["render_scale"])
+
+    def test_serra_road_darker_than_vale(self):
+        # Luz por tema: asfalto da Serra noturna bem mais escuro.
+        def road_brightness(index):
+            surface, _stats = self.render(
+                _view(self.tracks[index], index), size=(1024, 720),
+                quality="high")
+            total = count = 0
+            for y in range(560, 700, 8):
+                for x in range(420, 620, 8):
+                    total += sum(surface.get_at((x, y))[:3])
+                    count += 1
+            return total / count
+        self.assertLess(road_brightness(1), road_brightness(0) * 0.75)
+
+    def test_game_fallback_on_drawn_false_dict(self):
+        # Contrato: render3d devolve dict; drawn=False tem de cair no
+        # pseudo-3D (antes o game só checava `result is False`).
+        from kart_acessivel import game as game_mod
+        fake = game_mod.Game.__new__(game_mod.Game)
+        fake.screen = pygame.Surface((320, 240))
+        fake._render3d_failed = False
+        fake._render3d_stats = None
+        fake.render3d_quality = "low"
+        fake._steer_visual = 0.0
+        fake._race_view = lambda: {"track_index": 0}
+        fake._hc = lambda: False
+        fake._reduce_motion = lambda: False
+        fake._theme = lambda index: {}
+        drawn_pseudo = []
+        fake._draw_race_pseudo = (
+            lambda show_hud=True: drawn_pseudo.append(show_hud))
+        original = game_mod._render3d_mod
+
+        class RefusingRenderer:
+            @staticmethod
+            def render_race_3d(screen, view, **kwargs):
+                return {"drawn": False, "reason": "teste"}
+
+        try:
+            game_mod._render3d_mod = RefusingRenderer
+            fake._draw_race()
+        finally:
+            game_mod._render3d_mod = original
+        self.assertEqual(drawn_pseudo, [True])
+        self.assertTrue(fake._render3d_failed)
 
 
 if __name__ == "__main__":
