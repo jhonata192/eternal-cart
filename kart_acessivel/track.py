@@ -7,6 +7,7 @@ pygame nem nenhuma biblioteca gráfica, para poder ser testado isolado e
 reutilizado pelo cliente (áudio) e pelo servidor online.
 """
 
+import bisect
 from dataclasses import dataclass, field
 
 
@@ -36,22 +37,26 @@ class Track:
     def __post_init__(self) -> None:
         if not self.segments:
             raise ValueError("a pista precisa de pelo menos um segmento")
+        # Cache do layout (segmentos são tratados como imutáveis após a
+        # criação): lap_length/segment_index_at são chamados dezenas de
+        # milhares de vezes por corrida pela física e pela IA.
+        self._starts = []
+        accumulated = 0.0
+        for segment in self.segments:
+            self._starts.append(accumulated)
+            accumulated += segment.length
+        self._lap_length = accumulated
 
     @property
     def lap_length(self) -> float:
         """Comprimento de uma volta, em metros."""
-        return sum(segment.length for segment in self.segments)
+        return self._lap_length
 
     def segment_index_at(self, distance: float) -> int:
         """Índice do segmento numa distância qualquer (pode passar de uma volta)."""
-        position = distance % self.lap_length
-        accumulated = 0.0
-        for index, segment in enumerate(self.segments):
-            accumulated += segment.length
-            if position < accumulated:
-                return index
-        # Só alcançável por arredondamento de ponto flutuante no fim da volta.
-        return len(self.segments) - 1
+        position = distance % self._lap_length
+        index = bisect.bisect_right(self._starts, position) - 1
+        return max(0, min(len(self.segments) - 1, index))
 
     def segment_at(self, distance: float) -> Segment:
         """Segmento em que o kart está, para qualquer distância percorrida."""

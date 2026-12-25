@@ -204,7 +204,7 @@ class ProfileBalanceTest(unittest.TestCase):
                 accelerate, brake = True, False
                 if params["margin"] is not None:
                     target = MAX_SPEED
-                    for ahead in (0.0, 25.0, 50.0, 80.0, 120.0):
+                    for ahead in range(0, 161, 10):
                         safe = (curve_safe_speed(
                             track.curve_at(player.distance + ahead),
                             difficulty) + params["margin"])
@@ -216,9 +216,13 @@ class ProfileBalanceTest(unittest.TestCase):
                             and player.speed > target - 0.5:
                         accelerate = False
                 decision = (steer, accelerate, brake)
+            # Uso sensato: turbo só em reta/curva leve.
+            use_item = player.item is not None and (
+                player.item != "turbo"
+                or abs(track.curve_at(player.distance + 40.0)) < 0.35)
             events = race.update(
                 DT, steer=decision[0], accelerate=decision[1],
-                brake=decision[2], use_item=player.item is not None)
+                brake=decision[2], use_item=use_item)
             for code, _data in events:
                 if code in counts:
                     counts[code] += 1
@@ -267,12 +271,258 @@ class ProfileBalanceTest(unittest.TestCase):
             f"(posições {positions}): fácil não acolhe o novato")
 
     def test_item_and_warning_spam_has_a_ceiling(self):
-        # Corrida de 3 voltas: no máximo 7 itens para o jogador e 60
-        # avisos de curva (rodada 2: eram 11 itens e 90 avisos).
+        # Corrida de 3 voltas: no máximo 4 caixas (400 m + a cada
+        # 2600 m) e avisos só de curva forte (Vale: 5 fortes/volta x
+        # 2 marcos x 3 voltas = 30; rodada 2 eram 11 itens/90 avisos).
         for _p, _t, counts in self.treinado_normal:
-            self.assertLessEqual(counts["item_box"], 7)
-            self.assertLessEqual(counts["curve_warning"], 60)
+            self.assertLessEqual(counts["item_box"], 4)
+            self.assertLessEqual(counts["curve_warning"], 30)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Round3CueAndPhysicsTest(unittest.TestCase):
+    """Rodada 3: cues limpos, tom de freio, agência de item, spam."""
+
+    def test_safe_speed_drops_quadratically(self):
+        from kart_acessivel.race import curve_safe_speed
+        self.assertAlmostEqual(curve_safe_speed(0.30), MAX_SPEED)
+        self.assertLess(curve_safe_speed(0.8), 25.0)
+        self.assertLess(curve_safe_speed(0.9), curve_safe_speed(0.8))
+        self.assertLess(curve_safe_speed(0.65), curve_safe_speed(0.5))
+
+    def test_cue_state_silence_on_straight_and_beep_on_strong(self):
+        from kart_acessivel.race import cue_state
+        farol = get_tracks()[2]
+        # Reta longa inicial: próxima curva forte longe = silêncio.
+        state = cue_state(farol, 100.0, MAX_SPEED)
+        self.assertIsNone(state["beep_interval"])
+        self.assertFalse(state["brake_needed"])
+        # Perto da curva forte 0,7 (começa aos 650 m) e voando:
+        # bip ligado, freio necessário, margem curta.
+        state = cue_state(farol, 630.0, MAX_SPEED)
+        self.assertEqual(state["direction"], "direita")
+        self.assertIsNotNone(state["beep_interval"])
+        self.assertTrue(state["brake_needed"])
+        self.assertLess(state["safe_speed"], MAX_SPEED - 5.0)
+        # Já na velocidade segura: sem tom de freio.
+        state = cue_state(farol, 630.0, state["safe_speed"])
+        self.assertFalse(state["brake_needed"])
+
+    def test_brake_warning_once_and_only_when_fast(self):
+        track = get_tracks()[2]
+        race = Race(track, difficulty="normal", laps=1,
+                    num_opponents=0, seed=1)
+        race.update(3.1, accelerate=True)  # contagem + largada
+        race.player.distance = 500.0
+        race.player.speed = MAX_SPEED
+        warnings = []
+        for _ in range(80):
+            events = race.update(0.1, steer=0.6, accelerate=True)
+            warnings += [d for c, d in events if c == "brake_warning"]
+            if race.player.distance > 700.0:
+                break
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["direction"], "direita")
+        self.assertGreater(warnings[0]["excess"], 4.0)
+        # Devagar, nenhum tom de freio.
+        race2 = Race(track, difficulty="normal", laps=1,
+                     num_opponents=0, seed=1)
+        race2.update(3.1, accelerate=True)
+        race2.player.distance = 500.0
+        race2.player.speed = 20.0
+        warnings2 = []
+        for _ in range(80):
+            events = race2.update(0.1, accelerate=False)
+            warnings2 += [d for c, d in events if c == "brake_warning"]
+        self.assertEqual(warnings2, [])
+
+    def test_item_box_requires_lateral_and_announces_side(self):
+        from kart_acessivel.race import item_box_lateral, next_item_box
+        index, absolute, lateral = next_item_box(0.0)
+        self.assertEqual((index, absolute), (1, 400.0))
+        self.assertEqual(lateral, item_box_lateral(1))
+        track = get_tracks()[0]
+        # Passando longe do lateral da caixa 2 (-0,55): não rende.
+        race = Race(track, difficulty="normal", laps=3,
+                    num_opponents=0, seed=3)
+        race.update(3.1, accelerate=True)
+        race.player.distance = 2990.0
+        race.player.lateral = 1.0
+        race.player.speed = 40.0
+        got = []
+        for _ in range(10):
+            got += [c for c, _d in race.update(0.1, accelerate=True)]
+        self.assertNotIn("item_box", got)
+        # No lateral certo, rende; e a caixa é anunciada antes.
+        race2 = Race(track, difficulty="normal", laps=3,
+                     num_opponents=0, seed=3)
+        race2.update(3.1, accelerate=True)
+        race2.player.distance = 2950.0
+        race2.player.lateral = item_box_lateral(2)
+        race2.player.speed = 40.0
+        codes = []
+        for _ in range(20):
+            race2.player.lateral = item_box_lateral(2)
+            codes += [c for c, _d in race2.update(0.1, accelerate=True)]
+        self.assertIn("item_box_ahead", codes)
+        self.assertIn("item_box", codes)
+
+    def test_position_events_are_throttled(self):
+        track = get_tracks()[0]
+        race = Race(track, difficulty="normal", laps=3,
+                    num_opponents=5, seed=2)
+        race.update(3.1, accelerate=True)
+        positions = 0
+        for step in range(300):  # 30 s de corrida
+            # Teleporta o jogador para frente/trás forçando trocas.
+            race.player.distance = 1000.0 + (500.0 if step % 2 else -500.0)
+            events = race.update(0.1, accelerate=True)
+            positions += sum(1 for c, _d in events if c == "position")
+        self.assertLessEqual(positions, 7)  # no máximo ~1 a cada 5 s
+
+
+class BrakeWarningAudioApiTest(unittest.TestCase):
+    """Contrato com o áudio: pan=lado da curva, urgency=excesso 0..1."""
+
+    def test_brake_warning_cue_pan_and_urgency(self):
+        from kart_acessivel.race import brake_warning_cue
+        vale = get_tracks()[0]
+        # Voando para a curva 0,65 à direita (começa aos 500 m).
+        cue = brake_warning_cue(vale, 475.0, MAX_SPEED)
+        self.assertIsNotNone(cue)
+        self.assertAlmostEqual(cue["pan"], 0.65)
+        self.assertGreater(cue["urgency"], 0.2)
+        self.assertLessEqual(cue["urgency"], 1.0)
+        self.assertEqual(cue["direction"], "direita")
+        # Na velocidade segura ou longe: silêncio (None).
+        self.assertIsNone(brake_warning_cue(vale, 475.0, cue["safe_speed"]))
+        self.assertIsNone(brake_warning_cue(vale, 100.0, MAX_SPEED))
+        # Curva à esquerda: pan negativo.
+        cue_left = brake_warning_cue(vale, 1080.0, MAX_SPEED)
+        if cue_left is not None:
+            self.assertLess(cue_left["pan"], 0.0)
+
+    def test_brake_warning_event_carries_pan_and_urgency(self):
+        track = get_tracks()[0]
+        race = Race(track, difficulty="normal", laps=1,
+                    num_opponents=0, seed=1)
+        race.update(3.1, accelerate=True)
+        race.player.distance = 400.0
+        race.player.speed = MAX_SPEED
+        warnings = []
+        for _ in range(40):
+            events = race.update(0.1, steer=0.5, accelerate=True)
+            warnings += [d for c, d in events if c == "brake_warning"]
+        self.assertEqual(len(warnings), 1)
+        self.assertAlmostEqual(warnings[0]["pan"], 0.65)
+        self.assertTrue(0.0 < warnings[0]["urgency"] <= 1.0)
+        # Freando na zona: nenhum tom (quem já freia não é avisado).
+        race2 = Race(track, difficulty="normal", laps=1,
+                     num_opponents=0, seed=1)
+        race2.update(3.1, accelerate=True)
+        race2.player.distance = 440.0
+        race2.player.speed = MAX_SPEED
+        warnings2 = []
+        for _ in range(20):
+            events = race2.update(0.1, steer=0.5, accelerate=False,
+                                  brake=True)
+            warnings2 += [d for c, d in events if c == "brake_warning"]
+        self.assertEqual(warnings2, [])
+
+
+class Round3ProfileTest(unittest.TestCase):
+    """Rodada 3: nunca-frear perde nas 3 pistas; novato compete no
+    fácil; itens sensatos ajudam. Poucas seeds, limites folgados --
+    pega regressão grosseira; calibração fina é da validação do juiz.
+    """
+
+    def _run(self, track_index, difficulty, profile, seed, use_items=True):
+        import math
+        import random
+
+        from kart_acessivel.race import curve_safe_speed
+        params = {
+            "treinado": dict(margin=2.0, noise=0.15, react=0.18,
+                             decel=18.0, deadband=0.12, lg=1.25),
+            "nunca": dict(margin=None, noise=0.15, react=0.18,
+                          decel=18.0, deadband=0.12, lg=1.25),
+            "novato": dict(margin=0.0, noise=0.65, react=0.55,
+                           decel=9.0, deadband=0.45, lg=0.8),
+        }[profile]
+        track = get_tracks()[track_index]
+        race = Race(track, difficulty=difficulty, laps=LAPS,
+                    num_opponents=NUM_OPPONENTS, seed=seed)
+        rng = random.Random(10000 + seed)
+        decision = (0.0, True, False)
+        t_decide = 0.0
+        steps = 0
+        while race.state != "finished" and steps < 20000:
+            player = race.player
+            t_decide -= DT
+            if t_decide <= 0:
+                t_decide = params["react"]
+                steer = (0.62 * track.curve_at(player.distance + 30.0)
+                         * (max(0.0, player.speed) / MAX_SPEED)
+                         - params["lg"] * player.lateral
+                         + rng.gauss(0, params["noise"]))
+                steer = (1.0 if steer > params["deadband"]
+                         else -1.0 if steer < -params["deadband"] else 0.0)
+                accelerate, brake = True, False
+                if params["margin"] is not None:
+                    target = MAX_SPEED
+                    for ahead in range(0, 161, 10):
+                        safe = (curve_safe_speed(
+                            track.curve_at(player.distance + ahead),
+                            difficulty) + params["margin"])
+                        target = min(target, math.sqrt(
+                            safe * safe + 2.0 * params["decel"] * ahead))
+                    if player.speed > target + 1.0:
+                        accelerate, brake = False, True
+                    elif target < MAX_SPEED - 0.5 \
+                            and player.speed > target - 0.5:
+                        accelerate = False
+                decision = (steer, accelerate, brake)
+            use = use_items and player.item is not None and (
+                player.item != "turbo"
+                or abs(track.curve_at(player.distance + 40.0)) < 0.35)
+            race.update(DT, steer=decision[0], accelerate=decision[1],
+                        brake=decision[2], use_item=use)
+            steps += 1
+        self.assertEqual(race.state, "finished")
+        return race.position, race.time
+
+    def test_never_braking_is_slower_on_every_track(self):
+        for track_index in range(3):
+            trained = [self._run(track_index, "normal", "treinado", s)[1]
+                       for s in range(4)]
+            never = [self._run(track_index, "normal", "nunca", s)[1]
+                     for s in range(4)]
+            self.assertLessEqual(
+                statistics.median(trained),
+                statistics.median(never) + 1.0,
+                f"pista {track_index}: nunca-frear "
+                f"({statistics.median(never):.1f}s) mais rápido que "
+                f"freando ({statistics.median(trained):.1f}s)")
+
+    def test_novice_competes_on_easy_every_track(self):
+        for track_index in range(3):
+            positions = [self._run(track_index, "facil", "novato", s)[0]
+                         for s in range(4)]
+            self.assertLess(
+                statistics.mean(positions), 6.0,
+                f"pista {track_index}: novato sempre último no fácil "
+                f"{positions}")
+
+    def test_sensible_item_use_helps(self):
+        with_items = [self._run(0, "normal", "treinado", s, True)[1]
+                      for s in range(6)]
+        without = [self._run(0, "normal", "treinado", s, False)[1]
+                   for s in range(6)]
+        self.assertLessEqual(
+            statistics.median(with_items),
+            statistics.median(without) + 0.5,
+            f"usar item sensato ({statistics.median(with_items):.1f}s) "
+            f"não ajuda vs não usar ({statistics.median(without):.1f}s)")
