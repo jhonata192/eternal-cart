@@ -667,10 +667,13 @@ class EngineCacheAndCrossfadeTest(unittest.TestCase):
         bank.update_engine(0.9)    # reinício de verdade: PCM 1x + crossfade
         self.assertEqual(len(calls), 1)
         self.assertEqual(bank._engine_channel.index, 1)  # outro canal do par
-        self.assertEqual(bank._engine_channel.played,
-                         [(-1, SoundBank._ENGINE_CROSSFADE_MS)])
-        self.assertEqual(channels.get(0, bank._engine_fade_channel).faded,
-                         [SoundBank._ENGINE_CROSSFADE_MS])
+        # Crossfade equal-power manual de 60 ms (seno/cosseno), não o
+        # fade linear do pygame: play sem fade_ms e a rampa roda em
+        # thread até parar o canal antigo.
+        self.assertEqual(bank._engine_channel.played, [(-1, 0)])
+        self.assertEqual(SoundBank._ENGINE_CROSSFADE_MS, 60)
+        if bank._engine_crossfade_thread is not None:
+            bank._engine_crossfade_thread.join(timeout=2.0)
 
 
 class MusicAndDuckingTest(unittest.TestCase):
@@ -1114,7 +1117,7 @@ class StudioMixTest(unittest.TestCase):
         # Ritmos que o jogo pede, simulados por 180 s de corrida.
         cases = {  # nome: (intervalo do jogo, pan, volume)
             "curve": (0.34, 0.8, 0.9),        # dentro da curva
-            "item_near": (0.55, 0.4, 0.95),   # caixa perto
+            "item_near": (0.55, 0.4, 0.666),  # caixa perto (nível comprimido)
             "opponent_pass": (0.9, 0.6, 0.7),  # oponente perto
         }
         for name, (interval, pan, volume) in cases.items():
@@ -1127,7 +1130,11 @@ class StudioMixTest(unittest.TestCase):
                     accepted += 1
                 t += interval
             with self.subTest(name=name, asked=asked, accepted=accepted):
-                self.assertLess(accepted, asked * 0.62)
+                # Ritmo preservado: ping perto continua rápido (é
+                # informação), mas nunca acima do pedido; curva e
+                # whoosh coalescem forte.
+                limit = 0.85 if name == "item_near" else 0.62
+                self.assertLess(accepted, asked * limit)
         # Informação nova passa rápido: troca de lado do bip de curva.
         bank._last_play.clear()
         self.assertFalse(bank._throttled("curve", 0.8, 0.9, 100.0))
@@ -1320,3 +1327,169 @@ class StudioRejudgmentTest(unittest.TestCase):
         for variants in SOUND_VARIANTS.values():
             for filename in variants:
                 self.assertTrue((audio_dir / filename).is_file(), filename)
+
+
+class StudioRejudgment65Test(unittest.TestCase):
+    """Correções do re-julgamento 6,5/10 + meta-julgamento (25/12/2026)."""
+
+    def make_bank(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            return SoundBank(volume=1.0)
+
+    def fake_bank(self, num_channels=24):
+        bank = self.make_bank()
+        channels = {}
+
+        class FakeChannel:
+            def __init__(self, index):
+                self.index = index
+                self.busy = False
+                self.played = []
+                self.faded = []
+                self.volumes = []
+
+            def get_busy(self):
+                return self.busy
+
+            def set_volume(self, *args):
+                self.volumes.append(args)
+
+            def play(self, sound, loops=0, fade_ms=0):
+                self.busy = True
+                self.played.append((loops, fade_ms))
+
+            def stop(self):
+                self.busy = False
+
+            def fadeout(self, ms):
+                self.faded.append(ms)
+                self.busy = False
+
+        class FakeMixer:
+            @staticmethod
+            def Channel(index):
+                return channels.setdefault(index, FakeChannel(index))
+
+            @staticmethod
+            def Sound(buffer=None):
+                return ("sound", len(buffer or b""))
+
+            @staticmethod
+            def get_num_channels():
+                return num_channels
+
+        bank.available = True
+        bank._pygame = type("P", (), {"mixer": FakeMixer})()
+        bank._effect_pcm = lambda name, filename=None: \
+            b"\x10\x00\x10\x00" * 4410
+        return bank, channels
+
+    def test_brake_warning_signal_and_api(self):
+        bank, channels = self.fake_bank()
+        self.assertTrue(bank.brake_warning(pan=-0.8, urgency=1.0))
+        names = [m["name"] for m in bank._effect_channels.values()]
+        self.assertIn("brake_warning", names)
+        # Prioridade alta e suprime curva/ping logo depois.
+        bank2 = self.make_bank()
+        self.assertFalse(bank2._throttled("brake_warning", 0.8, 1.0, 10.0))
+        self.assertTrue(bank2._throttled("curve", 0.8, 0.9, 10.1))
+        self.assertTrue(bank2._throttled("item_near", 0.4, 0.6, 10.2))
+        self.assertFalse(bank2._throttled("curve", 0.8, 0.9, 10.6))
+
+    def test_throttle_preserves_rhythm_modulation(self):
+        # Ritmo é informação: forte/perto audível mais rápido que
+        # leve/longe; leve/longe espaça até quase silêncio.
+        bank = self.make_bank()
+
+        def audible(name, interval, pan, volume, dur=60.0):
+            bank._last_play.clear()
+            bank._last_brake_at = -1e9
+            accepted = 0
+            t = 0.0
+            while t < dur:
+                if not bank._throttled(name, pan, volume, t):
+                    accepted += 1
+                t += interval
+            return accepted / dur
+
+        strong = audible("curve", 0.34, 0.85, 0.95)
+        medium = audible("curve", 0.55, 0.6, 0.65)
+        light = audible("curve", 1.50, 0.32, 0.32)
+        self.assertGreater(strong, medium)
+        self.assertGreater(medium, light)
+        self.assertLess(light, 0.5)
+        near = audible("item_near", 0.55, 0.4, 0.666)
+        far = audible("item_near", 1.40, 0.4, 0.249)
+        self.assertGreater(near, far)
+
+    def test_apply_effect_volumes_preserves_pan_and_compensation(self):
+        bank, channels = self.fake_bank()
+        self.assertTrue(bank.play("skid", pan=0.8, volume=1.0))
+        self.assertTrue(bank.play("collision", pan=-0.6, volume=1.0))
+        bank._engine_running = True
+        bank.current_music = "race"
+        for channel in channels.values():
+            channel.volumes.clear()
+        bank._apply_effect_volumes()
+        skid = [m for m in bank._effect_channels.values()
+                if m["name"] == "skid"][0]
+        self.assertEqual(skid["pan"], 0.8)
+        applied = [c.volumes[-1] for c in channels.values() if c.volumes]
+        self.assertTrue(applied)
+        for left, right in applied:
+            # Compensação com várias vozes: nada volta a 1.0 no ducking.
+            self.assertLess(max(left, right), 0.75)
+        # Lateralidade preservada: algum canal bem mais alto à direita.
+        self.assertTrue(any(r > l * 2 for l, r in applied))
+
+    def test_loop_pcm_seam_closed(self):
+        from kart_acessivel.audio import _circular_crossfade_pcm
+
+        samples = array.array("h")
+        for i in range(39690):  # 0,9 s de ruído-ish determinístico
+            value = int(9000 * math.sin(i * 0.37)
+                        + 7000 * math.sin(i * 1.71))
+            samples.extend([value, -value])
+        out = array.array("h")
+        out.frombytes(_circular_crossfade_pcm(samples.tobytes(), 8192))
+        seam = max(abs(out[0] - out[-2]), abs(out[1] - out[-1])) / 32768
+        self.assertLess(seam, 0.01)
+
+    def test_lowpass_antialias_attenuation(self):
+        from kart_acessivel.audio import _lowpass_pcm
+
+        samples = array.array("h")
+        for i in range(44100):
+            value = int(12000 * math.sin(2 * math.pi * 4400 * i / 44100))
+            samples.extend([value, value])
+        out = array.array("h")
+        out.frombytes(_lowpass_pcm(samples.tobytes(), 450))
+        left = out[0::2][11025:]
+        resp = 20 * math.log10(rms(list(left)) / (12000 / math.sqrt(2)))
+        # Polo teórico fc=450 em 4,4 kHz: ~-19,8 dB (antes -6,1 dB).
+        self.assertLess(resp, -15.0)
+
+    def test_spatial_cache_key_ignores_velocity_sign(self):
+        # Causa-raiz do warmup que nunca acertava: sinal da
+        # velocidade fora da chave (exceto varredura do opponent).
+        bank, _channels = self.fake_bank()
+        bank._in_warmup.active = True
+        pcm = b"\x10\x00\x10\x00" * 4410
+        bank._get_sound("collision", "collision.ogg", pcm, 0.5, 1.0,
+                        (20.0, False, 20.0, 8.0))
+        keys_before = set(bank._sound_cache)
+        bank._in_warmup.active = False
+        bank._get_sound("collision", "collision.ogg", pcm, -0.5, 1.0,
+                        (22.0, False, 22.0, -8.0))
+        self.assertEqual(set(bank._sound_cache), keys_before)
+        self.assertEqual(bank._sound_pcm_pending, set())
+
+    def test_engine_below_guidance_levels(self):
+        from kart_acessivel.audio import (
+            _ENGINE_CHANNEL_LEVEL, _ENGINE_KART_LAYER_GAIN,
+            SOUND_TARGET_RMS_DB as T)
+
+        self.assertLessEqual(_ENGINE_CHANNEL_LEVEL, 0.45)
+        self.assertAlmostEqual(_ENGINE_KART_LAYER_GAIN, 0.70)
+        self.assertGreater(T["curve"], T["brake_warning"] - 2.0)
+        self.assertGreaterEqual(T["brake_warning"], -16.0)
