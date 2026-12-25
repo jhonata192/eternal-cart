@@ -20,15 +20,17 @@ listas em texto puro, sem tabelas nem imagens.
 
 - Nome: Eternal Cart. "Eternal" é a corrida que nunca acaba, a vontade de
   correr mais uma volta; "Cart" é o kart, escrito com C de propósito.
-- Símbolo (v6): um kart de perfil, em silhueta simples e grande
-  (rodas, carroceria baixa, banco alto, tronco e capacete branco de
-  faixa dourada e viseira em cunha), correndo ACIMA da volta infinita
-  — fita de pista em forma de infinito no terço inferior, metade
-  ciano (o jogador) e metade dourada (a vitória), com uma fresta de
-  fundo visível entre as rodas e a fita: nenhum arco funde com roda
-  ou capacete, nem a 64 pixels. É o sinal gráfico do "eternal":
-  sempre mais uma volta. O símbolo funciona sozinho, sem o nome, do
-  ícone de 512 pixels até o de 16, inclusive em tinta única.
+- Símbolo (v7): o KART manda. Um kart de perfil em silhueta única e
+  grande (rodas na mesma linha de chão, carroceria ciano baixa, banco
+  alto, tronco com ombro, capacete branco de faixa dourada conectado
+  pelo pescoço, braço angulado até o volante visível), ocupando cerca
+  de 80 por cento da altura do símbolo e legível a 32-48 pixels. A
+  volta infinita é só a pista sob as rodas: fita fina e achatada no
+  rodapé do símbolo, metade ciano e metade dourada, menor que o kart
+  em altura e em peso visual, nunca dominante (a v6 lia como óculos/
+  pretzel). É o sinal gráfico do "eternal": sempre mais uma volta. O
+  símbolo funciona sozinho, sem o nome, do ícone de 512 pixels até o
+  de 16, inclusive em tinta única.
 - Frase de assinatura: "Corrida acessível para todos". Ela resume o jogo:
   quem enxerga vê a corrida pseudo-3D completa e quem não enxerga dirige
   pelo som posicional e pela voz, na mesma corrida.
@@ -66,7 +68,7 @@ Lockups oficiais:
 - Compacto horizontal: símbolo à esquerda, só o nome à direita, slogan
   embaixo do nome quando couber legível. É o lockup das faixas largas e
   baixas do jogo: menu principal (580 por 158) e primeira abertura
-  (612 por 112, sem slogan, nome maior que a pergunta da tela) na
+  (660 por 126, sem slogan, nome maior que a pergunta da tela) na
   janela de 1024 por 720. Função: `draw_logo_compact`, ou
   `draw_logo`, que escolhe o compacto sozinho quando a proporção do
   retângulo é de 2,6 para 1 ou mais. Tamanho mínimo recomendado: 300
@@ -215,10 +217,11 @@ ultrapassagens e posições pelo nome.
   do tamanho nominal (fonte 50 desenha letra maiúscula de 25 pixels).
   Por isso os tamanhos desta identidade são declarados em pixels
   REAIS de caixa-alta medidos no desenho de 1024 por 720, com o
-  nominal entre parênteses. Sistema da tela inicial (v6): logo 35
-  (nominal 70), pergunta 28 (56), título dos cartões 32 (64) e todo
-  texto secundário — descrição, etiqueta, alerta, rodapé e letras das
-  teclas S/N — com pelo menos 25 reais (50 nominal). O slogan do logo
+  nominal entre parênteses. Sistema da tela inicial (v7), caixa-alta
+  real medida no desenho: logo 37, pergunta 28 (56 bold, peso forte),
+  título dos cartões 32 (64 bold), descrição 26 (52 regular, peso
+  médio), etiqueta e rodapé 25 (50 regular, peso leve) — contraste de
+  peso, nem tudo bold, nada abaixo de 25 reais. O slogan do logo
   segue a mesma regra: abaixo de 25 reais, é omitido.
 - Caixa: títulos e rótulos em maiúsculas; frases e nomes de piloto em
   caixa normal, com acentos corretos em português.
@@ -369,29 +372,32 @@ se move sozinho, devagar, atrás do logo.
   e chegada ganham a faixa quadriculada de `draw_checkered_strip`.
 - Resultados: painel com a classificação em texto grande, o kart do
   jogador em destaque com `draw_kart` e a posição final falada por voz.
-- Tela inicial (v6): cena hero noturna em perspectiva de ponto de
-  fuga único (720, 286) — céu com gradiente e névoa no horizonte, lua
-  no topo-direita, pórtico íntegro de dois suportes com base no chão
-  e painel sólido sem hachura, refletor à direita com cone e poça de
-  luz, pilhas de pneus plantadas na grade e três karts de costas em
-  ordem de largada plausível (1 à frente, 2 atrás à esquerda, 3 atrás
-  no centro), distribuídos pela largura da pista, com escala e sombra
-  de contato da mesma grade e margem de pista à frente do kart do
-  jogador, que termina inteiro acima da prateleira da interface
-  (448). Anatomia de kart de verdade: banco com encosto, ombros e
-  braços dobrados até o volante visível, motor e escapamento atrás do
-  banco, pneus traseiros com banda de rodagem e sem cubo lateral,
-  placa montada no para-choque, pescoço entre capacete e ombros, sem
-  cinto em "V" e sem asa. Logo maior que a pergunta no
-  topo-esquerda; alerta de sem voz em coral (dourado é só foco e
-  marca), contido na coluna da interface, explicando que o SIM usa
-  NVDA/Orca. Cartões SIM/NÃO com o mesmo tamanho, grade e peso (o
-  NÃO sem aparência de desabilitado), ícones no mesmo sistema e
-  centrados, teclas S/N integradas ao canto, etiqueta de texto neutra
-  sem pílula-botão e um único sinal de foco: anel dourado grosso com
-  aba triangular, óbvio também em escala de cinza. Rodapé com três
-  comandos grandes. Todo texto secundário com pelo menos 25 pixels
-  reais de caixa-alta e contraste medido acima de 8,8 para 1.
+- Tela inicial (v7): cena hero noturna em perspectiva de ponto de
+  fuga único — céu com gradiente e névoa no horizonte integrado (sem
+  faixa verde colada, sem lua: uma luz principal só, o refletor à
+  direita com cone e poça, mais o semáforo do pórtico em treliça com
+  profundidade), pilhas de pneus só à direita, longe do texto, faixa
+  de largada quadriculada verdadeira em duas fileiras alternadas
+  preto/branco inteira acima do divisor e três karts de costas do
+  MESMO modelo (só cor, número e escala mudam) em vagas alinhadas,
+  com sombra de contato com núcleo visível sob os pneus. Anatomia:
+  banco com encosto mais largo que o tronco, ombros, pescoço, braços
+  angulados com luvas sobre o aro do volante visível, planos
+  superiores dos sidepods, eixo traseiro, pneus dianteiros sugeridos,
+  motor e escapamento, placa montada no para-choque, sem cinto e sem
+  asa. Grade esquerda única (logo, pergunta, aviso na mesma margem);
+  aviso sem voz na paleta marinho/ciano com triângulo laranja,
+  padding simétrico e cópia clara ("Sem voz neste PC: SIM usa
+  NVDA/Orca."), sem sobrepor karts nem pneus. Foco redundante sem
+  depender de cor: anel duplo branco+dourado, ponteiro grande
+  nascendo do divisor com contorno escuro grosso, selo textual
+  SELECIONADO com check, cartão focado mais claro e levemente maior,
+  não focado escurecido/dessaturado mantendo contraste de texto acima
+  de 9 para 1 (sem parecer desabilitado). CART leva halo branco
+  (contorno duplo) para o dourado da marca nunca se confundir com o
+  amarelo do foco. Rodapé enxuto em grade de espaçamentos iguais,
+  com setas esquerda/direita desenhadas. Validado em cinza e a
+  50/25 por cento do tamanho.
 
 ## 9. Guia de integração para o desenvolvedor do cliente
 
@@ -412,7 +418,7 @@ Chamadas por tela, na janela lógica de 1024 por 720:
   carregando `assets/icone-64.png`). Hoje o jogo não chama `set_icon` e
   a janela fica com o ícone padrão do pygame.
 - Primeira abertura: `art.draw_hero_scene(tela)` e o lockup compacto
-  sem painel e sem slogan em (36, 10, 612, 112), maior que a pergunta
+  sem painel e sem slogan em (36, 8, 660, 126), maior que a pergunta
   da tela; os cartões SIM/NÃO e o rodapé vivem abaixo da prateleira
   da cena (448), como descrito na seção 8.
 - Menu principal: fundo vivo do Vale do Eco e
