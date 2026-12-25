@@ -8,11 +8,11 @@ divulgação, ícone, prévia dos karts e dos itens).
 
 Identidade (sistema de lockups, ver IDENTIDADE_VISUAL.md):
 
-* Símbolo: um kart de perfil (rodas grandes, banco alto, capacete do
-  piloto com viseira) correndo sobre a "volta infinita" — uma fita de
-  pista em forma de infinito (∞), metade ciano (o jogador) e metade
-  dourada (a vitória). O kart torna o símbolo reconhecível como
-  corrida mesmo a 32/16 px; a volta é o "eternal": sempre mais uma.
+* Símbolo (v8): um kart de perfil em silhueta espessa (capacete
+  conectado ao tronco inclinado, mão no volante, duas rodas separadas)
+  sobre uma única trajetória curva, metade ciano e metade dourada.
+  Sem argolas de infinito: a trajetória é o "eternal" e o kart se lê
+  a 32/64/128 px.
 * Nome: "ETERNAL" branco e "CART" dourado, mesmo tamanho, retos e
   alinhados pela mesma grade, com régua-base em dois trechos sob cada
   palavra (lettering desenhado por código sobre a fonte embutida do
@@ -347,18 +347,12 @@ def _outlined_text(pygame, text, font, color, outline=None, outline_width=3):
 
 
 # ---------------------------------------------------------------------------
-# Símbolo: a volta infinita
+# Símbolo: kart sobre a trajetória (v8)
 # ---------------------------------------------------------------------------
-# Uma fita de pista em forma de infinito (lemniscata): metade ciano (o
-# jogador), metade dourada (a vitória), faixa central tracejada branca
-# como a da pista. No cruzamento central uma metade passa por cima da
-# outra, como um viaduto de circuito. Dois elementos no máximo em
-# qualquer lockup: símbolo + nome. Nada de bandeira, linhas de velocidade
-# e kart disputando o logo.
-#
-# A fita é um polígono (borda externa + borda interna a partir das
-# normais da curva) desenhado em superamostragem e reduzido com
-# smoothscale: contorno suave, sem carimbo serrilhado.
+# Silhueta espessa de kart de perfil sobre um arco único sob as rodas
+# (ciano à esquerda, dourado à direita), desenhado em superamostragem
+# e reduzido com smoothscale. Dois elementos no máximo em qualquer
+# lockup: símbolo + nome.
 
 _LOGO_VARIANTS = {
     # variante: (ETERNAL, CART, símbolo esq., símbolo dir., slogan, contorno)
@@ -389,144 +383,127 @@ def _logo_variant(variant):
 
 def _symbol_surface(pygame, width, height, variant="color",
                     simplified=False):
-    """Superfície transparente com o símbolo em ``width``x``height`` (v7).
+    """Superfície transparente com o símbolo em ``width``x``height`` (v8).
 
-    Hierarquia invertida em relação à v6: o KART é o símbolo (ocupa
-    ~80% da altura, silhueta única legível a 32-48 px) e a volta
-    infinita é só a pista sob as rodas — uma fita fina e achatada no
-    rodapé do símbolo, menor que o kart em altura e em peso visual,
-    nunca dominante. As rodas terminam exatamente na linha de chão
-    sobre a fita: contato, sem fresta de flutuação e sem arco
-    fundindo com roda/capacete (o erro "óculos/pretzel" da v6).
+    O símbolo é UM kart de perfil em silhueta espessa — capacete
+    conectado ao tronco inclinado para a frente, braço até o volante,
+    banco, chassi baixo e duas rodas separadas por um vão livre —
+    sobre uma única trajetória curva sob as rodas (ciano à esquerda,
+    dourada à direita). Não há mais volta infinita em argolas: a v7
+    lia como bola amarela flutuando sobre óculos e sumia a 32 px.
+    A trajetória é o "eternal" (a volta que continua) sem competir
+    com o kart, que ocupa ~82% da altura e se lê a 32/64/128 px.
     """
     width, height = max(8, int(width)), max(6, int(height))
-    variant_key, (_, _, left_color, right_color, _, outline_color) = \
+    variant_key, (_, _, left_color, right_color, _, _) = \
         _logo_variant(variant)
     ss = 6 if max(width, height) <= 72 else 4
     big_w, big_h = width * ss, height * ss
     surf = pygame.Surface((big_w, big_h), pygame.SRCALPHA)
-    # Fita-pista: lemniscata bem achatada sob as rodas. Largura um
-    # pouco maior que a do kart (é o chão dele), altura pequena.
-    k = 0.16 if simplified else 0.13
-    outline = 0.0 if (simplified or outline_color is None) else 0.028
-    a = min(big_w * 0.94 / (2 + k + outline * 2), big_h * 0.52)
-    cx = big_w / 2.0
-    cy = big_h * 0.88
-    squash = 0.30 if simplified else 0.32
-    steps = 220
-    points = []
-    for i in range(steps + 1):
-        t = 2 * math.pi * i / steps
-        denom = 1 + math.sin(t) ** 2
-        points.append((cx + a * math.cos(t) / denom,
-                       cy + a * squash * math.sin(t) * math.cos(t) / denom, t))
-
-    def ribbon(t_start, t_end, half_thickness, color):
-        seg = [p for p in points if t_start - 1e-9 <= p[2] <= t_end + 1e-9]
-        if len(seg) < 3:
-            return
-        outer, inner = [], []
-        for i, (x, y, _t) in enumerate(seg):
-            x0, y0, _ = seg[max(0, i - 1)]
-            x1, y1, _ = seg[min(len(seg) - 1, i + 1)]
-            dx, dy = x1 - x0, y1 - y0
-            norm = math.hypot(dx, dy) or 1.0
-            nx, ny = -dy / norm, dx / norm
-            outer.append((x + nx * half_thickness, y + ny * half_thickness))
-            inner.append((x - nx * half_thickness, y - ny * half_thickness))
-        pygame.draw.polygon(surf, color, outer + inner[::-1])
-        for x, y, _t in (seg[0], seg[-1]):
-            pygame.draw.circle(surf, color, (int(x), int(y)),
-                               int(half_thickness))
-
-    half = a * k / 2.0
-    if outline:
-        ribbon(0, 2 * math.pi, half + a * outline, outline_color)
-    ribbon(math.pi / 2, 3 * math.pi / 2, half, left_color)
-    ribbon(3 * math.pi / 2, 2 * math.pi, half, right_color)
-    ribbon(0, math.pi / 2, half, right_color)
+    # Trajetória: arco único e grosso sob as rodas, pontas subindo
+    # atrás e à frente do kart. Duas metades, sem cruzamento.
+    arc_w = max(3, int(big_h * (0.105 if simplified else 0.085)))
+    arc_box = pygame.Rect(big_w * 0.05, big_h * 0.66,
+                          big_w * 0.90, big_h * 0.34)
+    for start, end, color in ((178, 270, left_color),
+                              (270, 362, right_color)):
+        pygame.draw.arc(surf, color, arc_box,
+                        math.radians(start), math.radians(end), arc_w)
+    for angle, color in ((178, left_color), (362, right_color)):
+        ex = arc_box.centerx + arc_box.width / 2 * math.cos(
+            math.radians(angle))
+        ey = arc_box.centery - arc_box.height / 2 * math.sin(
+            math.radians(angle))
+        pygame.draw.circle(surf, color, (int(ex), int(ey)), arc_w // 2)
     _draw_symbol_kart(pygame, surf, big_w, big_h, variant_key, simplified)
     return pygame.transform.smoothscale(surf, (width, height))
 
 
 def _draw_symbol_kart(pygame, surf, big_w, big_h, variant_key, simplified):
-    """Kart de perfil do símbolo: a silhueta que manda (v7).
+    """Kart de perfil do símbolo: silhueta única e espessa (v8).
 
-    Uma forma só, lida de relance a 32 px: banco alto atrás, tronco
-    encostado com ombro, capacete grande conectado ao tronco pelo
-    pescoço/gola, braço angulado até o volante visível, carroceria
-    baixa com nariz sobre a roda dianteira e as duas rodas na mesma
-    linha de chão (0,80 da altura), pousadas sobre a fita-pista.
-    Nada de peça solta: para-choque, banco, tronco e carroceria se
-    sobrepõem formando um bloco único com contorno de tinta.
+    Peças claras sobre o fundo escuro (nada de tronco azul-marinho
+    invisível): carroceria ciano, macacão azul vivo, banco azul
+    profundo com filete ciano, capacete branco de faixa dourada
+    ESTREITA e viseira escura, rodas pretas com aro claro e cubo
+    branco separadas por vão livre. Tronco inclinado para a frente,
+    pescoço ligando capacete e ombro, braço grosso até a mão no
+    volante. A 32 px restam capacete, tronco, chassi e duas rodas.
     """
     ink, white = COLORS["ink"], COLORS["white"]
     palettes = {
-        # carroceria, contorno, capacete, banco/tronco, roda, cubo, faixa
-        "color": ((0, 166, 235), ink, white, (16, 48, 104), ink, white,
-                  white),
-        "light": (white, COLORS["navy"], COLORS["amber_dark"],
-                  COLORS["cyan_dark"], ink, white, COLORS["cyan_dark"]),
-        "mono": (ink, ink, ink, ink, ink, white, ink),
-        "reversed": (white, white, white, white, white, COLORS["navy"],
-                     white),
+        # carroceria, contorno, capacete, banco, macacão, roda, aro, faixa
+        "color": ((0, 170, 255), ink, white, (18, 52, 128),
+                  (70, 140, 235), (10, 12, 20), (190, 215, 240),
+                  COLORS["gold"]),
+        "light": (COLORS["cyan_dark"], COLORS["navy"], COLORS["navy"],
+                  COLORS["navy"], (36, 96, 210), ink, white,
+                  COLORS["amber_dark"]),
+        "mono": (ink, ink, ink, ink, ink, ink, white, white),
+        "reversed": (white, white, white, white, white, white,
+                     COLORS["navy"], COLORS["navy"]),
     }
-    body, outline, helmet, seat, wheel, hub, stripe = palettes.get(
+    body, outline, helmet, seat, suit, wheel, rim, stripe = palettes.get(
         variant_key, palettes["color"])
-    cx, ground = big_w / 2.0, big_h * 0.80
-    ux, uy = big_h * (1.30 if simplified else 1.22), big_h * 0.62
-    line = max(2, int(big_h * (0.040 if simplified else 0.032)))
+    cx, ground = big_w / 2.0, big_h * 0.845
+    ux, uy = big_h * 1.24, big_h * 0.64
+    line = max(2, int(big_h * (0.045 if simplified else 0.036)))
 
     def pt(dx, dy):
         return (cx + ux * dx, ground + uy * dy)
 
-    def shape(points, color):
+    def shape(points, color, outline_w=None):
         pts = [pt(*q) for q in points]
         pygame.draw.polygon(surf, color, pts)
         if outline != color:
-            pygame.draw.polygon(surf, outline, pts, line)
+            pygame.draw.polygon(surf, outline, pts,
+                                outline_w or line)
 
-    # Banco alto com apoio de cabeça, atrás do tronco (uma peça só
-    # com a carroceria: a base do banco mergulha nela).
-    shape([(-0.48, -0.06), (-0.46, -0.58), (-0.38, -0.68),
-           (-0.24, -0.66), (-0.17, -0.54), (-0.15, -0.06)], seat)
-    # Tronco encostado: ombro largo sob o capacete, costas no banco.
-    shape([(-0.36, -0.06), (-0.31, -0.56), (-0.02, -0.62),
-           (0.12, -0.38), (0.17, -0.06)], seat)
-    # Pescoço/gola ligando capacete ao ombro (sem esfera solta).
-    shape([(-0.17, -0.52), (0.03, -0.52), (0.05, -0.68),
-           (-0.15, -0.68)], seat)
-    # Carroceria baixa e longa: convés sob o piloto, nariz inclinado
-    # até além da roda dianteira, traseira curta sobre a roda de trás.
-    shape([(-0.60, -0.18), (-0.46, -0.32), (0.10, -0.32),
-           (0.44, -0.27), (0.66, -0.15), (0.70, -0.07),
-           (0.30, -0.02), (-0.38, -0.02)], body)
+    # Banco alto atrás do tronco, base mergulhando no chassi.
+    shape([(-0.56, -0.04), (-0.54, -0.62), (-0.44, -0.74),
+           (-0.30, -0.70), (-0.24, -0.54), (-0.22, -0.04)], seat)
+    if variant_key == "color":
+        pygame.draw.line(surf, COLORS["cyan"], pt(-0.50, -0.58),
+                         pt(-0.39, -0.69), max(2, int(big_h * 0.03)))
+    # Tronco inclinado para a frente (ombro à frente do quadril).
+    shape([(-0.38, -0.06), (-0.24, -0.58), (0.08, -0.68),
+           (0.26, -0.42), (0.26, -0.06)], suit)
+    if variant_key == "color" and not simplified:
+        # Faixa do macacão separando tronco, banco e braço.
+        pygame.draw.line(surf, white, pt(-0.20, -0.52), pt(0.16, -0.16),
+                         max(2, int(big_h * 0.035)))
+    # Pescoço/gola: capacete nunca flutua.
+    shape([(-0.16, -0.54), (0.08, -0.56), (0.10, -0.74),
+           (-0.12, -0.74)], suit)
+    # Chassi baixo com nariz sobre a roda dianteira.
+    shape([(-0.62, -0.20), (-0.48, -0.35), (0.14, -0.35),
+           (0.44, -0.30), (0.64, -0.16), (0.66, -0.06),
+           (0.24, -0.015), (-0.42, -0.015)], body)
     if not simplified and variant_key == "color":
-        pygame.draw.line(surf, stripe, pt(-0.34, -0.19),
-                         pt(0.56, -0.14), max(2, int(big_h * 0.060)))
-    # Braço angulado: ombro -> cotovelo baixo -> mão no volante.
-    arm_w = max(3, int(big_h * (0.115 if simplified else 0.095)))
-    for p1, p2 in (((0.00, -0.52), (0.20, -0.34)),
-                   ((0.20, -0.34), (0.40, -0.30))):
-        pygame.draw.line(surf, outline, pt(*p1), pt(*p2), arm_w + line)
-        pygame.draw.line(surf, seat, pt(*p1), pt(*p2), arm_w)
-        pygame.draw.circle(surf, seat, pt(*p2), arm_w // 2)
-    # Volante visível: aro + coluna até a carroceria, mão sobre o aro.
-    pygame.draw.line(surf, outline, pt(0.50, -0.10), pt(0.42, -0.30),
-                     max(2, int(big_h * 0.055)))
-    wheel_r = max(3, int(big_h * (0.085 if simplified else 0.075)))
-    pygame.draw.circle(surf, outline, pt(0.42, -0.30), wheel_r)
-    pygame.draw.circle(surf, hub, pt(0.42, -0.30),
-                       max(1, int(wheel_r * 0.45)))
-    pygame.draw.circle(surf, seat, pt(0.40, -0.30),
-                       max(2, int(big_h * 0.045)))
-    # Capacete grande sobre o pescoço; faixa e viseira recortadas
-    # dentro do círculo (vértices internos, sem vazar a silhueta).
-    helmet_c = pt(-0.07, -0.82)
-    helmet_r = big_h * (0.205 if simplified else 0.19)
+        # Faixa superior clara do chassi (luz de cima), sem listras.
+        shape([(-0.48, -0.35), (0.14, -0.35), (0.44, -0.30),
+               (0.38, -0.24), (-0.40, -0.27)], (120, 220, 255),
+              outline_w=1)
+    # Braço grosso: ombro -> cotovelo -> mão no volante.
+    arm_w = max(3, int(big_h * (0.135 if simplified else 0.115)))
+    for p1, p2 in (((0.06, -0.54), (0.27, -0.37)),
+                   ((0.27, -0.37), (0.45, -0.335))):
+        pygame.draw.line(surf, outline, pt(*p1), pt(*p2), arm_w + line * 2)
+        pygame.draw.line(surf, suit, pt(*p1), pt(*p2), arm_w)
+        pygame.draw.circle(surf, suit, pt(*p2), arm_w // 2)
+    # Volante: aro escuro com filete claro + coluna até o chassi.
+    pygame.draw.line(surf, outline, pt(0.57, -0.10), pt(0.48, -0.32),
+                     max(2, int(big_h * 0.06)))
+    wheel_r = max(3, int(big_h * (0.095 if simplified else 0.085)))
+    pygame.draw.circle(surf, outline, pt(0.48, -0.335), wheel_r)
+    pygame.draw.circle(surf, rim, pt(0.48, -0.335), wheel_r,
+                       max(2, int(big_h * 0.028)))
+    pygame.draw.circle(surf, white if variant_key == 'color' else suit, pt(0.45, -0.335),
+                       max(2, int(big_h * 0.05)))
+    # Capacete grande, faixa estreita e viseira recortadas no círculo.
+    helmet_c = pt(0.0, -0.86)
+    helmet_r = big_h * (0.20 if simplified else 0.185)
     pygame.draw.circle(surf, helmet, helmet_c, int(helmet_r))
-    # Faixa e viseira recortadas pelo círculo do capacete (máscara):
-    # nenhum vértice vaza a silhueta, em nenhum tamanho.
     hlayer = pygame.Surface((int(helmet_r * 2) + 2, int(helmet_r * 2) + 2),
                             pygame.SRCALPHA)
     hcx = hlayer.get_width() / 2.0
@@ -535,42 +512,47 @@ def _draw_symbol_kart(pygame, surf, big_w, big_h, variant_key, simplified):
         px, py = pt(dx, dy)
         return (px - helmet_c[0] + hcx, py - helmet_c[1] + hcx)
 
-    if variant_key == "color":
-        pygame.draw.polygon(hlayer, COLORS["gold"], [hpt(*q) for q in (
-            (-0.17, -1.08), (-0.02, -1.08), (0.00, -0.54),
-            (-0.15, -0.54))])
-    visor_color = white if variant_key in ("mono",) else (
-        COLORS["navy"] if variant_key == "reversed" else ink)
+    pygame.draw.polygon(hlayer, stripe, [hpt(*q) for q in (
+        (-0.045, -1.20), (-0.005, -1.20), (0.0, -0.52),
+        (-0.04, -0.52))])
+    visor_color = white if variant_key == "mono" else (
+        COLORS["navy"] if variant_key == "reversed" else (38, 58, 92))
     pygame.draw.polygon(hlayer, visor_color, [hpt(*q) for q in (
-        (0.04, -1.00), (0.16, -0.92), (0.16, -0.66),
-        (0.03, -0.62))])
+        (0.045, -1.06), (0.18, -0.94), (0.18, -0.68),
+        (0.045, -0.63))])
     mask = pygame.Surface(hlayer.get_size(), pygame.SRCALPHA)
     pygame.draw.circle(mask, (255, 255, 255, 255), (hcx, hcx),
                        int(helmet_r))
     hlayer.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
     surf.blit(hlayer, (helmet_c[0] - hcx, helmet_c[1] - hcx))
     if outline != helmet:
-        pygame.draw.circle(surf, outline, helmet_c, int(helmet_r), line)
-    # Rodas grandes na mesma linha de chão, pousadas na fita.
-    for dx, radius in ((-0.44, 0.20 if simplified else 0.185),
-                       (0.50, 0.17 if simplified else 0.155)):
+        # Contorno claro no fundo escuro: a viseira não apaga metade
+        # do capacete (a "bola cortada" da v7).
+        rim_color = (170, 200, 235) if variant_key == "color" else outline
+        pygame.draw.circle(surf, rim_color, helmet_c, int(helmet_r), line)
+    # Rodas separadas por vão livre, mesma linha de chão, aro claro
+    # separando o pneu preto do fundo escuro em qualquer tamanho.
+    for dx, radius in ((-0.42, 0.19 if simplified else 0.175),
+                       (0.47, 0.16 if simplified else 0.145)):
         center = (cx + ux * dx, ground - big_h * radius)
         pygame.draw.circle(surf, wheel, center, int(big_h * radius))
-        pygame.draw.circle(surf, hub, center,
-                           max(2, int(big_h * radius * 0.44)))
+        pygame.draw.circle(surf, rim, center, int(big_h * radius),
+                           max(2, int(big_h * 0.032)))
+        pygame.draw.circle(surf, rim, center,
+                           max(2, int(big_h * radius * 0.42)))
         if outline != wheel:
             pygame.draw.circle(surf, outline, center,
-                               int(big_h * radius), line)
+                               int(big_h * radius * 0.42), line)
 
 
 def draw_symbol(surface, rect, variant="color", simplified=None):
-    """Desenha só o símbolo (kart sobre a volta infinita) em ``rect``.
+    """Desenha só o símbolo (kart sobre a trajetória) em ``rect``.
 
     É o lockup de símbolo isolado: ícone, avatar, favicon, marca d'água.
     ``variant`` é "color" (padrão), "light" (fundo claro), "mono" (tinta
     única escura) ou "reversed" (tinta única branca, para fundo escuro).
     ``simplified=None`` escolhe sozinho: até 64 px de largura usa a
-    versão simplificada (fita mais grossa, sem tracejado nem viaduto),
+    versão simplificada (traço mais grosso, menos detalhe),
     que continua legível a 32 e 16 px. O símbolo mantém a proporção
     2:1 e é centralizado no retângulo; deixe respiro de pelo menos 12%
     da largura em volta (ver IDENTIDADE_VISUAL.md).
@@ -633,16 +615,9 @@ def _wordmark_surface(pygame, size, variant="color", stacked=False):
     outline = int(size * ss * 0.045) if outline_color is not None else 0
 
     def place(word_surf, word_text, x, y, color):
-        # CART (dourado) leva halo branco por fora do contorno escuro:
-        # o amarelo da marca nunca se confunde com o amarelo do foco.
-        if word_text == "CART" and outline_color is not None \
-                and cart_color == COLORS["gold"]:
-            halo = font.render(word_text, True, COLORS["white"])
-            halo_r = outline + int(size * ss * 0.016)
-            for step in range(16):
-                angle = step * math.pi / 8
-                surf.blit(halo, (x + int(math.cos(angle) * halo_r),
-                                 y + int(math.sin(angle) * halo_r)))
+        # ETERNAL e CART com o MESMO contorno e extrusão (v8): o halo
+        # branco só no dourado fazia o nome parecer duas fontes/pesos
+        # e sujava as bordas do CART.
         if outline or extrusion:
             dark = font.render(word_text, True, ink)
             # 16 carimbos em circulo bastam apos a reducao da
@@ -769,7 +744,7 @@ def draw_logo_compact(surface, rect, subtitle=True, variant="color",
         _logo_panel(pygame, surface, rect, variant_key)
     pad = max(4, int(min(rect.width, rect.height) * 0.04))
     inner = rect.inflate(-pad * 2, -pad * 2)
-    symbol_w = int(min(inner.width * 0.34, inner.height / 0.62))
+    symbol_w = int(min(inner.width * 0.36, inner.height / 0.62))
     symbol_w = max(36, symbol_w)
     gap = max(10, int(inner.height * 0.10))
     text_w = inner.width - symbol_w - gap
@@ -871,13 +846,13 @@ def draw_logo(surface, rect, subtitle=True, variant="color", panel=None):
 
 
 def draw_icon(surface, rect, simplified=None):
-    """Ícone quadrado do jogo: kart + volta infinita ocupando o quadro.
+    """Ícone quadrado do jogo: kart + trajetória ocupando o quadro.
 
     Fundo azul-marinho de ponta a ponta, símbolo inclinado ocupando
     ~88% da largura (sem o vazio central do ícone antigo), moldura
     dourada e, a partir de 96 px, faixa quadriculada na base como
     assinatura de chegada. ``simplified=None`` usa a versão
-    simplificada (símbolo mais grosso, sem quadriculado nem moldura
+    simplificada (símbolo mais grosso, sem régua nem moldura
     fina) em 48 px ou menos, para o ícone continuar legível a 32 e
     16 px. Para a janela do jogo, o cliente deve chamar
     ``pygame.display.set_icon`` com uma superfície desenhada aqui
@@ -892,7 +867,7 @@ def draw_icon(surface, rect, simplified=None):
         simplified = size <= 48
     radius = max(2, int(size * 0.18)) if size >= 24 else 2
     pygame.draw.rect(surface, COLORS["navy"], box, border_radius=radius)
-    # Símbolo ocupando o quadro (kart acima da volta, fresta livre).
+    # Símbolo ocupando o quadro (kart sobre a trajetória).
     symbol_w = int(size * 0.98)
     symbol = _symbol_surface(pygame, symbol_w * 3, int(symbol_w * 0.62) * 3,
                              "color", simplified)
@@ -902,17 +877,17 @@ def draw_icon(surface, rect, simplified=None):
     surface.blit(symbol, (box.centerx - symbol.get_width() // 2,
                           center_y - symbol.get_height() // 2))
     if size >= 48:
-        # Faixa quadriculada na base: assinatura de chegada.
-        strip_h = max(6, int(size * 0.11))
-        cell = max(4, strip_h // 2)
-        inset = max(2, int(size * 0.045))
-        for row in range(2):
-            for col in range((size - inset * 2) // cell + 1):
-                if (row + col) % 2 == 0:
-                    pygame.draw.rect(
-                        surface, COLORS["white"],
-                        (box.x + inset + col * cell,
-                         box.bottom - strip_h + row * cell, cell, cell))
+        # Régua ciano/dourada na base (v8): o quadriculado fica só na
+        # pista/linha de chegada, sem competir fora dela.
+        rule_h = max(3, int(size * 0.045))
+        inset = max(3, int(size * 0.09))
+        rule_y = box.bottom - int(size * 0.10)
+        pygame.draw.rect(surface, COLORS["cyan"],
+                         (box.x + inset, rule_y,
+                          (size - inset * 2) // 2, rule_h))
+        pygame.draw.rect(surface, COLORS["gold"],
+                         (box.centerx, rule_y,
+                          (size - inset * 2) // 2, rule_h))
     if size >= 64:
         # Moldura fina ciano (sem quadriculado genérico nem dourado).
         pygame.draw.rect(surface, (72, 122, 172), box,
@@ -2410,12 +2385,12 @@ def _hero_floodlight(surface, x, top_y, base_y, head_w, sx, sy):
     modela karts, árvores e pneus da cena.
     """
     pygame = _pg()
-    pool_cx = x - int(86 * sx)
+    pool_cx = x - int(150 * sx)
     _hero_light_cone(surface, (x, top_y + int(8 * sy)), pool_cx,
-                     base_y + int(4 * sy), int(150 * sx),
-                     (255, 236, 190), max_alpha=56)
-    _hero_soft_pool(surface, pool_cx, base_y + int(4 * sy),
-                    int(150 * sx), int(22 * sy), (255, 232, 175), 76)
+                     base_y - int(18 * sy), int(165 * sx),
+                     (255, 236, 190), max_alpha=50)
+    _hero_soft_pool(surface, pool_cx, base_y - int(18 * sy),
+                    int(165 * sx), int(24 * sy), (255, 232, 175), 70)
     _hero_contact_shadow(surface, x, base_y + int(4 * sy),
                          int(44 * sx), int(9 * sy), alpha=150)
     pole_w = max(3, int(7 * sx))
@@ -2457,39 +2432,40 @@ def _hero_floodlight(surface, x, top_y, base_y, head_w, sx, sy):
 
 
 def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
-                    helmet_color=None, stripe_color=None, suit_color=None):
-    """Kart de costas com anatomia real, alinhado à pista (v6).
+                    helmet_color=None, stripe_color=None, suit_color=None,
+                    light=1.0):
+    """Kart em vista traseira 3/4 com anatomia assentada (v8).
 
-    O que se vê de um kart de verdade por trás: pneus traseiros
-    largos mostrando a banda de rodagem (sulcos, sem cubo lateral),
-    para-choque traseiro tubular com a placa de número montada nele
-    (parafusos nos cantos), banco alto com encosto e apoio de
-    cabeça abraçando o tronco, ombros e braços dobrados — ombro,
-    cotovelo para fora, antebraço até as mãos no volante, cujo aro
-    aparece dos dois lados do tronco —, motor com aletas e
-    escapamento com ponteira atrás do banco à direita, caixa de ar
-    à esquerda, pescoço entre capacete e ombros e capacete com
-    faixa recortada, sombra lateral e luz de borda quente do lado
-    do refletor. Sem cinto em "V" (kart não tem cinto), sem asa,
-    sem peça colada. Todas as rodas terminam na linha de chão
-    ``y``, com sombra de contato suave sob os pneus.
+    Câmera atrás e à direita: o topo do kart desloca levemente para
+    a esquerda (cisalhamento de perspectiva), o flanco direito da
+    carroceria liga o pneu traseiro ao dianteiro — menor e mais
+    alto, porque está longe — e o motor aparece à direita do banco
+    com aletas e escapamento. O piloto está SENTADO: banco com
+    encosto, abas e apoio de cabeça atrás do tronco, ombros dentro
+    do banco, braços dobrados com cotovelo para fora e mãos de luva
+    NO aro do volante, que fica na frente do tronco e se vê inteiro.
+    Uma luz só: o refletor à direita — brilho no topo do capacete,
+    luz de borda quente à direita, sombra elíptica de contato
+    esticada para a esquerda sob os pneus. ``light`` < 1 apaga o
+    kart com a distância (mesma fonte, menos spill).
     """
     pygame = _pg()
     s = float(scale)
     ink = COLORS["ink"]
-    dark, mid, light = shade(color, 0.48), shade(color, 0.76), \
-        shade(color, 1.26)
+    dark, mid, light_c = shade(color, 0.48), shade(color, 0.78), \
+        shade(color, 1.28)
     suit = suit_color if suit_color is not None else shade(color, 0.42)
-    suit_light = shade(suit, 1.45)
+    suit_light = shade(suit, 1.5)
     helmet = helmet_color if helmet_color is not None else color
     stripe = stripe_color if stripe_color is not None else COLORS["white"]
-    tire = (16, 17, 24)
-    tire_light = (52, 55, 68)
-    metal = (104, 114, 132)
-    skin = (196, 138, 96)
+    tire = (15, 16, 23)
+    tire_light = (58, 62, 76)
+    metal = (118, 130, 150)
+    warm = lerp_color((90, 84, 70), (255, 238, 200), light)
 
     def pt(dx, dy):
-        return (x + dx * s, y + dy * s)
+        # Cisalhamento 3/4: quanto mais alto/longe, mais à esquerda.
+        return (x + (dx + dy * 0.055) * s, y + dy * s)
 
     def poly(points, col, outline_w=0):
         pts = [pt(*q) for q in points]
@@ -2499,7 +2475,8 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
                                 max(1, int(outline_w * s)))
 
     def rect(cx, top, w, h, col, radius=6, outline_w=0):
-        box = pygame.Rect(x + (cx - w / 2) * s, y + top * s, w * s, h * s)
+        ccx, _ = pt(cx, top)
+        box = pygame.Rect(ccx - w * s / 2, y + top * s, w * s, h * s)
         pygame.draw.rect(surface, col, box,
                          border_radius=max(1, int(radius * s)))
         if outline_w:
@@ -2512,201 +2489,204 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
         pygame.draw.line(surface, col, pt(*p1), pt(*p2),
                          max(1, int(w * s)))
 
-    def limb(p1, p2, col, w):
-        """Segmento de braço/tubo com contorno e pontas redondas."""
+    def limb(p1, p2, col, w, joints=True):
         line(p1, p2, ink, w + 5)
         line(p1, p2, col, w)
-        for p in (p1, p2):
+        for p in ((p1, p2) if joints else ()):
             pygame.draw.circle(surface, ink, pt(*p),
                                max(2, int((w + 5) * s / 2)))
             pygame.draw.circle(surface, col, pt(*p),
                                max(1, int(w * s / 2)))
 
-    # Sombra de contato: penumbra dissolvida + núcleo escuro bem
-    # visível sob cada pneu, deslocado p/ esquerda (luz à direita).
-    _hero_contact_shadow(surface, x, y + 3 * s, 142 * s, 18 * s,
-                         alpha=205)
+    # Sombra de contato direcional: elipse sob o kart esticada para
+    # a esquerda (luz à direita) + núcleo escuro sob cada pneu.
+    _hero_contact_shadow(surface, x - 20 * s, y + 4 * s,
+                         148 * s, 17 * s, alpha=int(215 * light) + 30)
     for side in (-1, 1):
-        _hero_contact_shadow(surface, x + side * 100 * s, y + 3 * s,
-                             38 * s, 9 * s, alpha=235)
+        _hero_contact_shadow(surface, x + side * 98 * s - 10 * s,
+                             y + 4 * s, 40 * s, 9 * s, alpha=240)
         pygame.draw.ellipse(
             surface, (3, 5, 14),
-            (x + side * 100 * s - 30 * s, y - 3 * s, 60 * s, 11 * s))
+            (x + side * 98 * s - 38 * s, y - 3 * s, 64 * s, 11 * s))
 
-    # Pneus dianteiros espiando por fora dos sidepods, menores, com
-    # banda de rodagem e sem cubo, na mesma linha de chão.
+    # Rodas dianteiras longe: menores, mais altas e para dentro,
+    # ligadas ao corpo pelo flanco — profundidade, não colagem.
     for side in (-1, 1):
-        rect(side * 112, -52, 28, 52, shade(tire, 1.5), radius=10,
+        rect(side * 84, -104, 30, 58, shade(tire, 1.35), radius=10,
              outline_w=3)
         if detail:
             for i in range(3):
-                line((side * 112 - 10, -38 + i * 13),
-                     (side * 112 + 10, -38 + i * 13), tire_light, 4)
-
-    # Assoalho/chassi escuro entre os pneus.
-    poly([(-80, -4), (-72, -36), (72, -36), (80, -4)], (18, 21, 34), 3)
-
-    # Sidepods: face superior clara inclinada + flanco na cor com
-    # faixa branca — volume, não retângulo chapado.
+                line((side * 84 - 11, -90 + i * 14),
+                     (side * 84 + 11, -90 + i * 14), tire_light, 4)
+    # Flancos: face lateral inclinada do pneu traseiro ao dianteiro;
+    # o direito (lado da câmera/luz) é maior e mais claro.
+    poly([(58, -84), (104, -70), (98, -46), (56, -34)], light_c, 3)
+    poly([(-58, -84), (-100, -72), (-96, -48), (-56, -34)], mid, 3)
+    # Assoalho/chassi entre os pneus.
+    poly([(-78, -4), (-70, -38), (70, -38), (78, -4)], (18, 21, 34), 3)
+    # Sidepods com face superior clara e faixa branca.
     for side in (-1, 1):
-        poly([(side * 50, -82), (side * 110, -68), (side * 114, -22),
-              (side * 54, -16)], color, 3.5)
-        poly([(side * 50, -82), (side * 110, -68), (side * 106, -54),
-              (side * 52, -66)], light)
-        poly([(side * 54, -30), (side * 114, -34), (side * 114, -22),
-              (side * 54, -16)], dark)
+        poly([(side * 48, -84), (side * 108, -70), (side * 112, -24),
+              (side * 52, -16)], color, 3.5)
+        poly([(side * 48, -84), (side * 108, -70), (side * 104, -56),
+              (side * 50, -68)], light_c)
         if detail:
-            line((side * 58, -44), (side * 108, -48),
+            line((side * 56, -46), (side * 106, -50),
                  COLORS["white"], 5)
+    # Reflexo lateral quente no flanco direito (spill do refletor).
+    line((108, -66), (110, -28), warm, 4)
 
-    # Motor atrás do banco, à direita: bloco com aletas de
-    # refrigeração; escapamento sobe e termina em ponteira voltada
-    # para trás, acima do pneu. Caixa de ar à esquerda.
-    rect(80, -130, 42, 48, (32, 37, 52), radius=7, outline_w=3)
+    # Motor à direita do banco: bloco metálico com aletas, tampa e
+    # escapamento prateado saindo para trás. Caixa de ar à esquerda.
+    rect(84, -148, 44, 56, (74, 86, 108), radius=7, outline_w=3)
+    rect(84, -148, 44, 13, metal, radius=6, outline_w=2)
     if detail:
-        for i in range(4):
-            line((63, -120 + i * 11), (97, -120 + i * 11), metal, 4)
-    limb((92, -126), (108, -108), shade(metal, 0.85), 11)
-    rect(104, -114, 34, 17, shade(metal, 0.92), radius=8, outline_w=3)
+        for i in range(3):
+            line((74 + i * 11, -130), (74 + i * 11, -100),
+                 (36, 42, 58), 4)
+    limb((96, -116), (106, -98), metal, 11)
+    rect(104, -104, 32, 17, shade(metal, 1.12), radius=8, outline_w=3)
     pygame.draw.ellipse(surface, ink,
-                        (x + 112 * s, y - 111 * s, 12 * s, 10 * s))
-    rect(-80, -124, 38, 44, (26, 32, 50), radius=9, outline_w=3)
-    pygame.draw.ellipse(surface, ink,
-                        (x - 92 * s, y - 116 * s, 24 * s, 16 * s))
-    pygame.draw.ellipse(surface, shade(metal, 0.7),
-                        (x - 92 * s, y - 116 * s, 24 * s, 16 * s),
+                        (x + 112 * s, y - 101 * s, 12 * s, 10 * s))
+    rect(-80, -132, 36, 42, (24, 30, 48), radius=9, outline_w=3)
+    pygame.draw.ellipse(surface, (10, 14, 26),
+                        (x - 92 * s, y - 124 * s, 24 * s, 15 * s))
+    pygame.draw.ellipse(surface, (80, 92, 112),
+                        (x - 92 * s, y - 124 * s, 24 * s, 15 * s),
                         max(1, int(2.5 * s)))
 
-    # Banco: encosto alto mais largo que o tronco, apoio de cabeça
-    # atrás do capacete, almofada interna e abas laterais na cor.
-    poly([(-68, -50), (-62, -138), (-42, -154), (42, -154),
-          (62, -138), (68, -50)], (16, 21, 38), 3.5)
-    rect(0, -162, 62, 26, dark, radius=10, outline_w=3)
-    poly([(-50, -58), (-45, -132), (45, -132), (50, -58)], (34, 43, 70))
+    # Banco legível: encosto mais largo que o tronco, almofada
+    # interna, abas laterais na cor e apoio de cabeça atrás do
+    # capacete — o piloto está dentro dele, não colado na frente.
+    poly([(-64, -48), (-58, -128), (-40, -140), (40, -140),
+          (58, -128), (64, -48)], (15, 20, 38), 3.5)
+    rect(0, -148, 56, 22, dark, radius=10, outline_w=3)
+    poly([(-47, -56), (-42, -122), (42, -122), (47, -56)], (36, 46, 74))
     for side in (-1, 1):
-        poly([(side * 58, -134), (side * 64, -52), (side * 54, -52),
-              (side * 48, -128)], mid)
+        poly([(side * 54, -132), (side * 62, -50), (side * 52, -50),
+              (side * 45, -126)], mid)
+        line((side * 54, -130), (side * 60, -54), light_c, 3)
 
-    # Volante: aro elíptico atrás do tronco, pontas aparecendo dos
-    # dois lados, com cubo e raios — é onde as mãos chegam.
-    wheel_box = pygame.Rect(x - 76 * s, y - 128 * s, 152 * s, 52 * s)
-    pygame.draw.ellipse(surface, ink, wheel_box, max(2, int(11 * s)))
-    pygame.draw.ellipse(surface, shade(metal, 0.75), wheel_box,
-                         max(1, int(6 * s)))
-    line((-70, -102), (70, -102), shade(metal, 0.75), 5)
-
-    # Braços dobrados de verdade: ombro dentro do banco, cotovelo
-    # para fora e para baixo, antebraço voltando para a mão no aro
-    # do volante. Luva escura com punho claro.
-    for side in (-1, 1):
-        limb((side * 38, -124), (side * 86, -104), suit_light, 20)
-        limb((side * 86, -104), (side * 70, -98), suit_light, 16)
-        pygame.draw.circle(surface, COLORS["white"], pt(side * 74, -99),
-                           max(2, int(9 * s)))
-        pygame.draw.circle(surface, ink, pt(side * 68, -97),
-                           max(2, int(12 * s)))
-        pygame.draw.circle(surface, (30, 34, 48), pt(side * 68, -97),
-                           max(1, int(9 * s)))
-
-    # Pescoço entre capacete e ombros, com gola do macacão.
-    poly([(-14, -150), (14, -150), (17, -124), (-17, -124)], skin, 3)
+    # Pescoço e gola entre capacete e ombros.
+    poly([(-13, -148), (13, -148), (16, -124), (-16, -124)],
+         (196, 138, 96), 3)
     poly([(-20, -132), (20, -132), (24, -118), (-24, -118)], suit, 3)
 
-    # Tronco/ombros dentro do banco: costas do macacão com painel
-    # central claro e ombreiras — sem cinto, kart não tem cinto.
-    poly([(-44, -58), (-44, -112), (-26, -134), (26, -134),
-          (44, -112), (44, -58)], suit, 3.5)
-    poly([(0, -134), (26, -134), (44, -112), (44, -58), (0, -58)],
+    # Tronco/ombros dentro do banco, painel das costas na cor.
+    poly([(-45, -56), (-45, -112), (-26, -136), (26, -136),
+          (45, -112), (45, -56)], suit, 3.5)
+    poly([(18, -136), (26, -136), (45, -112), (45, -56), (18, -56)],
          suit_light)
-    # Luz de borda no ombro direito (refletor à direita).
-    line((44, -110), (44, -64), (255, 238, 200), 4)
-    # Painel das costas na cor do kart: identifica o piloto sem cinto.
-    poly([(-12, -128), (12, -128), (15, -62), (-15, -62)], color)
-    poly([(-12, -128), (0, -128), (0, -62), (-15, -62)], light)
-    for side in (-1, 1):
-        line((side * 39, -116), (side * 42, -62), ink, 3)
+    poly([(-12, -126), (12, -126), (15, -60), (-15, -60)], color)
+    poly([(-12, -126), (0, -126), (0, -60), (-15, -60)], light_c)
+    line((45, -110), (45, -62), warm, 4)
 
-    # Painel traseiro da carroceria entre os pneus, sob o banco.
-    poly([(-76, -14), (-70, -80), (70, -80), (76, -14)], color, 3.5)
-    poly([(-70, -80), (70, -80), (64, -64), (-64, -64)], light)
-    poly([(-76, -14), (76, -14), (74, -28), (-74, -28)], dark)
+    # Volante NA FRENTE do tronco, aro inteiro visível, com raios e
+    # coluna descendo para o chassi entre as pernas do piloto.
+    wheel_c = pt(0, -100)
+    wheel_box = pygame.Rect(wheel_c[0] - 62 * s, wheel_c[1] - 21 * s,
+                            124 * s, 42 * s)
+    line((0, -92), (0, -58), shade(metal, 0.8), 8)
+    pygame.draw.ellipse(surface, ink, wheel_box, max(2, int(12 * s)))
+    pygame.draw.ellipse(surface, (96, 108, 132), wheel_box,
+                         max(1, int(7 * s)))
+    line((-56, -100), (56, -100), shade(metal, 0.85), 5)
+    pygame.draw.circle(surface, ink, wheel_c, max(2, int(11 * s)))
+    pygame.draw.circle(surface, metal, wheel_c, max(1, int(7 * s)))
 
-    # Pneus traseiros largos: banda de rodagem com sulcos e blocos,
-    # parede lateral externa com fio de luz, SEM cubo lateral —
-    # de costas, o que se vê é a banda, não a roda de perfil.
+    # Braços dobrados: ombro no banco, cotovelo para fora, antebraço
+    # até a luva NO aro (mãos dentro da largura do kart).
     for side in (-1, 1):
-        rect(side * 100, -92, 52, 92, tire, radius=16, outline_w=3)
-        rect(side * 100, -92, 52, 15, tire_light, radius=8)
+        limb((side * 36, -118), (side * 66, -92), suit, 18, joints=False)
+        limb((side * 66, -92), (side * 54, -100), suit, 14, joints=False)
+        pygame.draw.circle(surface, COLORS["white"], pt(side * 58, -100),
+                           max(2, int(7 * s)))
+        pygame.draw.circle(surface, ink, pt(side * 53, -100),
+                           max(2, int(10 * s)))
+        pygame.draw.circle(surface, (28, 32, 46), pt(side * 53, -100),
+                           max(1, int(7 * s)))
+
+    # Painel traseiro entre os pneus, sob o banco.
+    poly([(-74, -14), (-68, -78), (68, -78), (74, -14)], color, 3.5)
+    poly([(-68, -78), (68, -78), (62, -63), (-62, -63)], light_c)
+    poly([(-74, -14), (74, -14), (72, -28), (-72, -28)], dark)
+
+    # Pneus traseiros largos com parede lateral externa (3/4),
+    # banda de rodagem com sulcos e fio de luz à direita.
+    for side in (-1, 1):
+        rect(side * 98, -92, 54, 92, tire, radius=16, outline_w=3)
+        rect(side * 98, -92, 54, 15, tire_light, radius=8)
+        # Parede lateral: elipse na face externa, com aro parcial.
+        wall = pygame.Rect(x + (side * 98 + (14 if side > 0 else -30)) * s,
+                           y - 84 * s, 16 * s, 76 * s)
+        pygame.draw.ellipse(surface, (34, 37, 50), wall)
+        pygame.draw.ellipse(surface, warm if side > 0 else (80, 86, 104),
+                            wall, max(1, int(3 * s)))
         if detail:
             for i in range(4):
                 gy = -64 + i * 17
-                line((side * 100 - 20, gy), (side * 100, gy + 6),
-                     (62, 65, 80), 5)
-                line((side * 100, gy + 6), (side * 100 + 20, gy),
-                     (62, 65, 80), 5)
-            line((side * 100, -76), (side * 100, -8), (44, 46, 58), 4)
-        # Parede lateral: faixa externa mais clara com luz de borda
-        # do lado do refletor (direita).
-        line((side * 122, -78), (side * 122, -14),
-             (150, 160, 180) if side > 0 else (70, 74, 90), 4)
+                line((side * 98 - 20, gy), (side * 98, gy + 6),
+                     (66, 70, 86), 5)
+                line((side * 98, gy + 6), (side * 98 + 20, gy),
+                     (66, 70, 86), 5)
 
-    # Eixo traseiro: barra ligando os dois pneus, com cubos.
-    line((-100, -20), (100, -20), shade(metal, 0.95), 9)
-    line((-100, -23), (100, -23), shade(metal, 1.35), 3)
+    # Eixo traseiro ligando os pneus, com cubos.
+    line((-98, -20), (98, -20), shade(metal, 0.95), 9)
+    line((-98, -23), (98, -23), shade(metal, 1.35), 3)
     for side in (-1, 1):
-        pygame.draw.circle(surface, ink, pt(side * 100, -20),
+        pygame.draw.circle(surface, ink, pt(side * 98, -20),
                            max(2, int(10 * s)))
-        pygame.draw.circle(surface, metal, pt(side * 100, -20),
+        pygame.draw.circle(surface, metal, pt(side * 98, -20),
                            max(1, int(6 * s)))
 
-    # Para-choque traseiro tubular atrás dos pneus, com suportes
-    # diagonais ao chassi, e a placa de número MONTADA nele:
-    # placa branca com parafusos, número grande e legível.
+    # Para-choque tubular e placa de número montada nele.
     for side in (-1, 1):
-        limb((side * 112, -40), (side * 68, -20), shade(metal, 0.8), 8)
-    rect(0, -38, 238, 15, shade(metal, 0.72), radius=7, outline_w=3)
-    line((-110, -34), (110, -34), shade(metal, 1.3), 3.5)
+        limb((side * 110, -40), (side * 66, -20), shade(metal, 0.8), 8)
+    rect(0, -38, 234, 15, shade(metal, 0.72), radius=7, outline_w=3)
+    line((-108, -34), (108, -34), shade(metal, 1.3), 3.5)
     if number is not None:
-        rect(0, -84, 70, 58, COLORS["white"], radius=9, outline_w=4)
-        rect(0, -84, 70, 12, color, radius=6)
-        for bx, by in ((-29, -52), (29, -52), (-29, -32), (29, -32)):
+        rect(0, -82, 68, 56, COLORS["white"], radius=9, outline_w=4)
+        rect(0, -82, 68, 12, color, radius=6)
+        for bx, by in ((-28, -50), (28, -50), (-28, -31), (28, -31)):
             pygame.draw.circle(surface, metal, pt(bx, by),
                                max(1, int(3.5 * s)))
-        font = get_font(max(14, int(58 * s)), bold=True)
+        font = get_font(max(14, int(56 * s)), bold=True)
         label = font.render(str(number), True, ink)
-        surface.blit(label, (x - label.get_width() / 2,
-                             y - 50 * s - label.get_height() / 2))
+        label_c = pt(0, -48)
+        surface.blit(label, (label_c[0] - label.get_width() / 2,
+                             label_c[1] - label.get_height() / 2))
 
-    # Capacete sobre o pescoço: esfera com sombra lateral, faixa
-    # recortada no círculo, brilho especular, luz de borda quente
-    # à direita (refletor) e banda inferior.
-    hc, hr = (0, -176), 39
-    pygame.draw.circle(surface, helmet, pt(*hc), max(3, int(hr * s)))
+    # Capacete: sombra lateral esquerda, faixa recortada, brilho no
+    # topo e luz de borda quente à direita — a mesma fonte única.
+    hc, hr = (0, -174), 38
+    center = pt(*hc)
+    pygame.draw.circle(surface, helmet, center, max(3, int(hr * s)))
     shade_layer = pygame.Surface((int(hr * 2 * s), int(hr * 2 * s)),
                                  pygame.SRCALPHA)
-    pygame.draw.circle(shade_layer, shade(helmet, 0.60) + (255,),
+    pygame.draw.circle(shade_layer, shade(helmet, 0.58) + (255,),
                        (hr * s, hr * s), int(hr * s))
     cutter = pygame.Surface(shade_layer.get_size(), pygame.SRCALPHA)
     pygame.draw.circle(cutter, (255, 255, 255, 255),
-                       (hr * 0.68 * s, hr * 0.90 * s), int(hr * 0.95 * s))
+                       (hr * 0.70 * s, hr * 0.88 * s), int(hr * 0.95 * s))
     shade_layer.blit(cutter, (0, 0), special_flags=pygame.BLEND_RGBA_SUB)
-    surface.blit(shade_layer, pt(-hr, hc[1] - hr))
-    poly([(-11, hc[1] - 37.5), (11, hc[1] - 37.5), (11, hc[1] + 37.5),
-          (-11, hc[1] + 37.5)], stripe)
-    pygame.draw.circle(surface, ink, pt(*hc), max(3, int(hr * s)),
+    surface.blit(shade_layer, (center[0] - hr * s, center[1] - hr * s))
+    poly([(-10, hc[1] - 36.5), (10, hc[1] - 36.5), (10, hc[1] + 36.5),
+          (-10, hc[1] + 36.5)], stripe)
+    pygame.draw.circle(surface, ink, center, max(3, int(hr * s)),
                        max(1, int(3.5 * s)))
     if detail:
-        glow = pygame.Surface((int(22 * s), int(13 * s)), pygame.SRCALPHA)
-        pygame.draw.ellipse(glow, (255, 255, 255, 105), glow.get_rect())
-        surface.blit(glow, (x - 29 * s, y + (hc[1] - 29) * s))
-    # Luz de borda: arco quente no lado do refletor.
-    rim_box = pygame.Rect(x - (hr - 2) * s, y + (hc[1] - hr + 2) * s,
+        glow = pygame.Surface((int(26 * s), int(14 * s)), pygame.SRCALPHA)
+        pygame.draw.ellipse(
+            glow, (255, 250, 230, int(150 * light)), glow.get_rect())
+        surface.blit(glow, (center[0] - 6 * s, center[1] - 34 * s))
+    rim_box = pygame.Rect(center[0] - (hr - 2) * s,
+                          center[1] - (hr - 2) * s,
                           (hr - 2) * 2 * s, (hr - 2) * 2 * s)
-    pygame.draw.arc(surface, (255, 238, 200), rim_box,
-                    math.radians(-58), math.radians(38),
+    pygame.draw.arc(surface, warm, rim_box,
+                    math.radians(-62), math.radians(42),
                     max(2, int(5 * s)))
-    line((-33, hc[1] + 27), (33, hc[1] + 27), ink, 9)
-    line((-33, hc[1] + 27), (33, hc[1] + 27), shade(helmet, 0.55), 4.5)
+    line((-32, hc[1] + 26), (32, hc[1] + 26), ink, 9)
+    line((-32, hc[1] + 26), (32, hc[1] + 26), shade(helmet, 0.55), 4.5)
 
 
 def draw_hero_scene(surface, offset=0.0, high_contrast=False):
@@ -2791,13 +2771,14 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
         pygame.draw.line(haze, (96, 150, 176, alpha), (0, yy), (width, yy))
     surface.blit(haze, (0, horizon - int(42 * sy)))
 
-    # Grama em faixas da mesma grade de perspectiva, com gradiente
-    # de profundidade (perto mais escura e saturada, longe névoa).
+    # Área de escape azul-cinza escura em faixas da mesma grade de
+    # perspectiva (v8: sem faixa verde vazia à esquerda; o chão é
+    # asfalto de circuito noturno, longe dissolvido na névoa).
     band_ys = [horizon + int((shelf - horizon) * (i / 14) ** 1.55)
                for i in range(15)]
     for i in range(14):
         frac = i / 13
-        grass = lerp_color((24, 66, 70), (8, 34, 44), frac ** 0.8)
+        grass = lerp_color((26, 40, 64), (10, 16, 34), frac ** 0.8)
         if i % 2:
             grass = shade(grass, 1.08)
         pygame.draw.rect(surface, grass,
@@ -2814,8 +2795,8 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
             pygame.draw.polygon(
                 surface, cyan if phase else COLORS["white"], [
                     (c1 + side * h1, y1),
-                    (c1 + side * h1 * 1.085, y1),
-                    (c0 + side * h0 * 1.085, y0),
+                    (c1 + side * h1 * 1.05, y1),
+                    (c0 + side * h0 * 1.05, y0),
                     (c0 + side * h0, y0)])
         asphalt = lerp_color((52, 58, 80), (34, 40, 60), i / 13)
         if phase:
@@ -2833,191 +2814,187 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
                     (cb + hb * (lane + 0.018), yb),
                     (ca + ha * (lane + 0.018), ya),
                     (ca + ha * (lane - 0.018), ya)])
-    # Linha de largada e boxes pintados, um sob cada kart, na mesma
-    # grade: o chão que ancora posição e escala de cada um.
-    for ground_y, lane in ((410, 0.32), (384, -0.26), (338, 0.06)):
-        slot = []
-        for dy, shrink in ((12, 1.0), (-40, 0.80)):
-            yy = (ground_y + dy) * sy
-            cc, hh, ff = _hero_track_at(yy, sx, sy)
-            half_w = 140 * _hero_scale(ff) * sx * shrink
-            cxk = cc + lane * hh
-            if dy > 0:
-                slot = [(cxk - half_w, yy), (cxk + half_w, yy)]
-            else:
-                slot += [(cxk + half_w, yy), (cxk - half_w, yy)]
-        pygame.draw.polygon(surface, (222, 232, 246), slot,
-                            max(2, int(4 * sy)))
+    # Vagas de largada pintadas, uma sob cada kart na grade
+    # desencontrada (1 à frente à direita, 2 atrás à esquerda, 3
+    # atrás no vão entre os dois): só laterais e linha traseira —
+    # nenhuma linha cruza na frente das rodas, e o kart desenhado
+    # depois cobre o miolo da vaga (linhas somem sob os pneus).
+    for ground_y, lane, kscale in ((408, 0.42, 0.70), (380, -0.44, 0.57),
+                                   (340, -0.08, 0.38)):
+        cc, hh, _ff = _hero_track_at(ground_y * sy, sx, sy)
+        cxk = cc + lane * hh
+        half_w = 138 * kscale * sx
+        rear_y = (ground_y + 10) * sy
+        front_y = (ground_y - 46 * kscale) * sy
+        shrink = 0.86
+        for side in (-1, 1):
+            pygame.draw.line(
+                surface, (148, 168, 198),
+                (cxk + side * half_w, rear_y),
+                (cxk + side * half_w * shrink, front_y),
+                max(2, int(4 * sy)))
+        pygame.draw.line(surface, (148, 168, 198),
+                         (cxk - half_w, rear_y), (cxk + half_w, rear_y),
+                         max(2, int(4 * sy)))
 
-    # Linha de largada quadriculada atravessando a pista no primeiro
-    # plano, células na mesma grade de perspectiva.
-    for row, (ya, yb) in enumerate(((418, 427), (427, 437))):
+    # Linha de chegada quadriculada À FRENTE da grade (nenhum kart
+    # sobre ela: o 1 para antes, com asfalto entre rodas e linha),
+    # só dentro da pista, células amortecidas para não competir.
+    for row, (ya, yb) in enumerate(((421, 429), (429, 437))):
         ca, ha, _fa = _hero_track_at(ya * sy, sx, sy)
         cb, hb, _fb = _hero_track_at(yb * sy, sx, sy)
-        cells = 14
+        cells = 12
         for col in range(cells):
             xa0 = ca - ha + 2 * ha * col / cells
             xa1 = ca - ha + 2 * ha * (col + 1) / cells
             xb0 = cb - hb + 2 * hb * col / cells
             xb1 = cb - hb + 2 * hb * (col + 1) / cells
-            cell_color = (236, 242, 248) if (row + col) % 2 == 0 \
-                else (16, 18, 28)
+            cell_color = (214, 224, 236) if (row + col) % 2 == 0 \
+                else (22, 26, 40)
             pygame.draw.polygon(surface, cell_color, [
                 (xb0, yb * sy), (xb1, yb * sy),
                 (xa1, ya * sy), (xa0, ya * sy)])
 
-    # Poças de luz sobre a pista (pórtico e refletor).
-    _hero_soft_pool(surface, 708 * sx, 330 * sy, 180 * sx, 26 * sy,
-                    (255, 236, 195), 42)
+    # Spill da fonte única (refletor à direita) sobre a pista: poça
+    # quente onde o cone termina, sob os karts da frente. O pórtico
+    # não ilumina — suas luzes vermelhas são só sinal de largada.
+    _hero_soft_pool(surface, 760 * sx, 402 * sy, 210 * sx, 30 * sy,
+                    (255, 236, 195), 54)
+    _hero_soft_pool(surface, 640 * sx, 356 * sy, 150 * sx, 20 * sy,
+                    (255, 236, 195), 26)
 
-    # Árvores nas margens, base e tamanho pela profundidade, com
-    # sombra de contato — mesmo contorno/luz dos karts.
-    tree_color = (15, 68, 66)
-    for tree_x, tree_y, size, kind in (
-            (872, 308, 52, "pine"), (916, 314, 64, "pine")):
-        _hero_tree(surface, int(tree_x * sx), int(tree_y * sy),
-                   int(size * sy), kind, tree_color)
-
-    # Pilhas de pneus nas margens, plantadas na grade: base com
-    # sombra de contato, escala decrescente com a profundidade,
-    # três pilhas só (sem excesso de elementos pequenos).
-    for stack_y, side in ((338, 1), (368, 1)):
-        center, half, frac = _hero_track_at(stack_y * sy, sx, sy)
-        tx = center + side * (half * 1.14 + 30 * sx)
-        tw = (30 + 74 * frac) * sx
-        th = tw * 0.32
-        _hero_contact_shadow(surface, tx, stack_y * sy + th * 0.18,
-                             tw * 0.62, th * 0.34, alpha=160)
-        for level in range(3):
-            ty = stack_y * sy - th * (level + 1)
-            box = pygame.Rect(tx - tw / 2, ty, tw, th * 0.98)
-            pygame.draw.rect(
-                surface, (19, 21, 29) if level % 2 else (31, 34, 46),
-                box, border_radius=max(2, int(th * 0.34)))
-            pygame.draw.rect(surface, ink, box, max(2, int(2.5 * sy)),
-                             border_radius=max(2, int(th * 0.34)))
-            pygame.draw.rect(
-                surface, cyan if level == 1 else (84, 96, 118),
-                (tx - tw / 2 + 3 * sx, ty + th * 0.40,
-                 tw - 6 * sx, th * 0.17))
-            pygame.draw.line(
-                surface, (150, 164, 190),
-                (tx - tw * 0.36, ty + th * 0.16),
-                (tx + tw * 0.36, ty + th * 0.16),
-                max(1, int(2 * sy)))
-
-    # Pórtico íntegro: dois suportes verticais com base plantada no
-    # chão nas margens da pista, treliça curta ligando suporte e
-    # viga (nenhuma escora para o nada), painel sólido sem hachura
-    # com faixa quadriculada fina e cinco lâmpadas de largada.
-    foot_y = int(310 * sy)
-    beam_y = int(190 * sy)
-    post_xs = [int(584 * sx), int(832 * sx)]
-    for px in post_xs:
-        _hero_contact_shadow(surface, px, foot_y + int(3 * sy),
-                             int(40 * sx), int(8 * sy), alpha=155)
-        post = [(px - 9 * sx, foot_y), (px + 9 * sx, foot_y),
-                (px + 7 * sx, beam_y), (px - 7 * sx, beam_y)]
-        pygame.draw.polygon(surface, (13, 23, 48), post)
-        pygame.draw.polygon(surface, ink, post, 2)
-        pygame.draw.line(surface, (130, 170, 205),
-                         (px + 5 * sx, foot_y - 4 * sy),
-                         (px + 4 * sx, beam_y + 6 * sy),
+    # Sem pinheiros infantis (v8): cerca de circuito em silhueta no
+    # horizonte direito e pilhas de pneus com volume — topo elíptico,
+    # flanco claro do lado do refletor, sombra para a esquerda.
+    # As pilhas ficam à direita, longe do poste do refletor (x 962)
+    # e sem encostar no kart 1; à esquerda quem equilibra é a coluna
+    # logo/pergunta/aviso da interface.
+    fence_y = int(306 * sy)
+    pygame.draw.line(surface, (16, 28, 54), (838 * sx, fence_y),
+                     (width, fence_y - int(6 * sy)), max(2, int(3 * sy)))
+    pygame.draw.line(surface, (16, 28, 54), (838 * sx, fence_y + int(12 * sy)),
+                     (width, fence_y + int(6 * sy)), max(2, int(3 * sy)))
+    for fx in range(848, 1024, 28):
+        pygame.draw.line(surface, (16, 28, 54),
+                         (fx * sx, fence_y - int(8 * sy)),
+                         (fx * sx, fence_y + int(16 * sy)),
                          max(2, int(3 * sx)))
-        base = pygame.Rect(px - 20 * sx, foot_y - 9 * sy,
-                           40 * sx, 11 * sy)
-        pygame.draw.rect(surface, (26, 40, 72), base,
+    for stack_x, stack_y, tw in ((898, 344, 58), (912, 392, 72)):
+        th = tw * 0.30
+        _hero_contact_shadow(surface, stack_x * sx - 8 * sx,
+                             stack_y * sy + 3 * sy,
+                             tw * 0.62 * sx, th * 0.36 * sy, alpha=175)
+        for level in range(3):
+            ty = (stack_y - th * (level + 1)) * sy
+            box = pygame.Rect((stack_x - tw / 2) * sx, ty,
+                              tw * sx, th * 0.96 * sy)
+            pygame.draw.rect(
+                surface, (20, 23, 32) if level % 2 else (34, 38, 52),
+                box, border_radius=max(2, int(th * 0.36 * sy)))
+            pygame.draw.rect(surface, ink, box, max(2, int(2.5 * sy)),
+                             border_radius=max(2, int(th * 0.36 * sy)))
+            # Topo elíptico do pneu (volume) + luz de borda à direita.
+            pygame.draw.ellipse(
+                surface, (52, 58, 76),
+                (box.x + 4 * sx, box.y - th * 0.16 * sy,
+                 box.width - 8 * sx, th * 0.34 * sy))
+            pygame.draw.line(
+                surface, (170, 185, 210),
+                (box.right - 5 * sx, box.y + 3 * sy),
+                (box.right - 5 * sx, box.bottom - 3 * sy),
+                max(1, int(2.5 * sx)))
+            if level == 1:
+                pygame.draw.rect(
+                    surface, cyan,
+                    (box.x + 4 * sx, box.y + th * 0.42 * sy,
+                     box.width - 8 * sx, th * 0.16 * sy))
+
+    # Pórtico de largada como estrutura ÚNICA (v8): dois suportes
+    # simétricos com base plantada e peso, viga em treliça aberta
+    # (cordas + diagonais, sem laje preta duplicada nem quadriculado
+    # vazando) e painel central de luzes de largada — três vermelhas
+    # acesas e duas apagadas: contagem em andamento, karts parados
+    # na grade atrás da linha. As luzes são sinal, não iluminação.
+    foot_y = int(312 * sy)
+    beam_top, beam_bot = int(184 * sy), int(228 * sy)
+    post_xs = [int(592 * sx), int(818 * sx)]
+    for px in post_xs:
+        _hero_contact_shadow(surface, px - int(6 * sx), foot_y + int(3 * sy),
+                             int(44 * sx), int(8 * sy), alpha=175)
+        post = [(px - 10 * sx, foot_y), (px + 10 * sx, foot_y),
+                (px + 8 * sx, beam_top), (px - 8 * sx, beam_top)]
+        pygame.draw.polygon(surface, (15, 26, 54), post)
+        pygame.draw.polygon(surface, ink, post, 2)
+        pygame.draw.line(surface, (140, 180, 215),
+                         (px + 6 * sx, foot_y - 4 * sy),
+                         (px + 5 * sx, beam_top + 4 * sy),
+                         max(2, int(3 * sx)))
+        base = pygame.Rect(px - 24 * sx, foot_y - 10 * sy,
+                           48 * sx, 12 * sy)
+        pygame.draw.rect(surface, (30, 44, 78), base,
                          border_radius=max(2, int(3 * sy)))
         pygame.draw.rect(surface, ink, base, 2,
                          border_radius=max(2, int(3 * sy)))
-    # Treliça: diagonais entre os suportes e a viga, dentro do vão.
-    for px, direction in ((post_xs[0], 1), (post_xs[1], -1)):
-        pygame.draw.line(surface, (13, 23, 48),
-                         (px, beam_y + int(64 * sy)),
-                         (px + direction * int(52 * sx),
-                          beam_y + int(6 * sy)),
-                         max(2, int(6 * sx)))
-        pygame.draw.line(surface, (90, 140, 190),
-                         (px, beam_y + int(64 * sy)),
-                         (px + direction * int(52 * sx),
-                          beam_y + int(6 * sy)),
-                         max(1, int(2 * sx)))
-    beam = pygame.Rect(int(562 * sx), int(beam_y),
-                       int(292 * sx), int(48 * sy))
-    # Quadro traseiro da treliça, deslocado na direção do ponto de
-    # fuga (profundidade de verdade, não outdoor chapado).
-    depth_x, depth_y = int(26 * sx), int(-13 * sy)
-    back = beam.move(depth_x, depth_y)
-    pygame.draw.rect(surface, (8, 14, 34), back,
-                     border_radius=max(3, int(9 * sy)))
-    pygame.draw.rect(surface, (52, 86, 128), back, 2,
-                     border_radius=max(3, int(9 * sy)))
-    for corner in ((beam.left, beam.top), (beam.right, beam.top),
-                   (beam.left, beam.bottom), (beam.right, beam.bottom)):
-        pygame.draw.line(surface, (70, 116, 168), corner,
-                         (corner[0] + depth_x, corner[1] + depth_y),
-                         max(2, int(3 * sx)))
-    pygame.draw.rect(surface, navy, beam,
-                     border_radius=max(3, int(9 * sy)))
-    pygame.draw.rect(surface, (96, 150, 200), beam, 2,
-                     border_radius=max(3, int(9 * sy)))
-    # Diagonais da treliça entre as bordas do painel.
-    for i in range(6):
-        x0 = beam.x + int(14 * sx) + i * int(46 * sx)
-        pygame.draw.line(surface, (44, 74, 118),
-                         (x0, beam.bottom - int(4 * sy)),
-                         (x0 + int(30 * sx), beam.top + int(4 * sy)),
-                         max(1, int(2 * sx)))
-    # Faixa quadriculada fina na base do painel (assinatura, sem
-    # hachura competindo com as lâmpadas).
-    cell = int(11 * sx)
-    for i in range(beam.width // cell):
-        if i % 2 == 0:
-            pygame.draw.rect(
-                surface, (238, 242, 248),
-                (beam.x + 6 * sx + i * cell, beam.bottom - int(13 * sy),
-                 cell, int(7 * sy)))
+    # Treliça aberta entre os suportes.
+    truss = pygame.Rect(int(578 * sx), beam_top, int(254 * sx),
+                        beam_bot - beam_top)
+    for yy in (beam_top, beam_bot):
+        pygame.draw.line(surface, (20, 34, 66), (truss.x, yy),
+                         (truss.right, yy), max(3, int(7 * sy)))
+        pygame.draw.line(surface, (120, 165, 205), (truss.x, yy - int(3 * sy)),
+                         (truss.right, yy - int(3 * sy)), max(1, int(2 * sy)))
+    for i in range(7):
+        x0 = truss.x + int(i * truss.width / 6)
+        pygame.draw.line(surface, (44, 74, 118), (x0, beam_bot),
+                         (x0 + int(truss.width / 12), beam_top),
+                         max(1, int(3 * sx)))
+        pygame.draw.line(surface, (44, 74, 118), (x0, beam_top),
+                         (x0, beam_bot), max(1, int(2 * sx)))
+    # Painel de luzes central, pendurado na treliça.
+    panel = pygame.Rect(int(618 * sx), int(190 * sy),
+                        int(174 * sx), int(34 * sy))
+    pygame.draw.rect(surface, (10, 16, 38), panel,
+                     border_radius=max(3, int(8 * sy)))
+    pygame.draw.rect(surface, (96, 150, 200), panel, 2,
+                     border_radius=max(3, int(8 * sy)))
     for lamp in range(5):
-        lx = beam.centerx + int((lamp - 2) * 44 * sx)
-        ly = beam.y + int(17 * sy)
-        _hero_soft_glow(surface, lx, ly, int(32 * sx),
-                        (255, 238, 195), 80)
-        pygame.draw.circle(surface, (255, 244, 205), (lx, ly),
-                           max(2, int(11 * sx)))
-        pygame.draw.circle(surface, (255, 255, 255),
-                           (lx - int(3 * sx), ly - int(3 * sy)),
-                           max(1, int(4 * sx)))
+        lx = panel.centerx + int((lamp - 2) * 32 * sx)
+        ly = panel.centery
+        lit = lamp < 3
+        if lit:
+            _hero_soft_glow(surface, lx, ly, int(24 * sx),
+                            (255, 70, 60), 90)
+        pygame.draw.circle(surface, (255, 64, 54) if lit else (52, 30, 36),
+                           (lx, ly), max(2, int(10 * sx)))
+        if lit:
+            pygame.draw.circle(surface, (255, 190, 170),
+                               (lx - int(3 * sx), ly - int(3 * sy)),
+                               max(1, int(3.5 * sx)))
         pygame.draw.circle(surface, ink, (lx, ly),
-                           max(2, int(11 * sx)), 2)
-        # Viseira do semáforo sobre cada lâmpada.
-        pygame.draw.arc(surface, (150, 190, 225),
-                        (lx - int(14 * sx), ly - int(15 * sy),
-                         int(28 * sx), int(22 * sy)),
-                        math.radians(15), math.radians(165),
-                        max(2, int(3 * sx)))
+                           max(2, int(10 * sx)), 2)
 
-    # Refletor próximo à direita, fora da trajetória do kart do
-    # jogador (poste em 952, kart termina antes de 830).
-    _hero_floodlight(surface, int(952 * sx), int(148 * sy),
-                     int(432 * sy), int(84 * sx), sx, sy)
+    # Refletor: a fonte única, poste afastado das pilhas de pneus,
+    # cone terminando na poça de luz sobre a pista.
+    _hero_floodlight(surface, int(962 * sx), int(142 * sy),
+                     int(430 * sy), int(80 * sx), sx, sy)
 
-    # Karts em ordem de largada plausível, do fundo para a frente:
-    # 3 atrás no centro, 2 atrás à esquerda, 1 (jogador) à frente
-    # à direita, inteiro, com margem de pista à frente das rodas.
-    for ground_y, lane, kcolor, detail, number, helmet, stripe, suit in (
-            (338, 0.06, KART_COLORS[6], True, 3,
-             (24, 34, 72), COLORS["white"], (34, 38, 58)),
-            (384, -0.26, KART_COLORS[1], True, 2,
-             COLORS["white"], KART_COLORS[1], (34, 38, 58)),
-            (410, 0.32, KART_COLORS[0], True, 1,
-             COLORS["white"], KART_COLORS[0], (22, 48, 104))):
-        center, half, frac = _hero_track_at(ground_y * sy, sx, sy)
-        kscale = _hero_scale(frac) * sx
-        muted = kcolor if detail else lerp_color(kcolor, (30, 52, 92), 0.14)
+    # Grade desencontrada, do fundo para a frente: 3 inteiro no vão
+    # entre 1 e 2 (nunca fragmento atrás do 1), 2 atrás à esquerda,
+    # 1 (jogador) à frente à direita, antes da linha de chegada.
+    # Longe = mais escuro/dessaturado e menos spill da mesma fonte.
+    for ground_y, lane, kscale, kcolor, number, helmet, stripe, suit, \
+            light in (
+            (340, -0.08, 0.38, lerp_color(KART_COLORS[6], (30, 42, 80), 0.38),
+             3, lerp_color(COLORS["white"], (90, 110, 150), 0.35), KART_COLORS[6], (110, 96, 52), 0.45),
+            (380, -0.44, 0.57, lerp_color(KART_COLORS[1], (30, 42, 80), 0.16),
+             2, COLORS["white"], KART_COLORS[1], (148, 54, 66), 0.75),
+            (408, 0.42, 0.70, KART_COLORS[0],
+             1, COLORS["white"], KART_COLORS[0], (40, 102, 216), 1.0)):
+        center, half, _frac = _hero_track_at(ground_y * sy, sx, sy)
         _draw_hero_kart(surface, center + lane * half, ground_y * sy,
-                        kscale, muted, detail=detail, number=number,
+                        kscale * sx, kcolor, detail=True, number=number,
                         helmet_color=helmet, stripe_color=stripe,
-                        suit_color=suit)
+                        suit_color=suit, light=light)
 
     # Prateleira opaca da interface abaixo de 448: a pista termina
     # nela, com margem de asfalto à frente do kart do jogador.
