@@ -22,8 +22,8 @@
 #   jogo e compilado com PyInstaller (one-folder, igual ao Windows):
 #   Python, pygame e o SDL vao embutidos em /usr/lib/eternal-cart/ e
 #   /usr/bin/eternal-cart e so um atalho para o executavel de la.
-#   Instala com `sudo dpkg -i arquivo.deb` ou
-#   `sudo apt install ./arquivo.deb`, sem baixar nada.
+#   Instala com `sudo apt install ./arquivo.deb` (o apt resolve as
+#   dependencias de voz abaixo; `dpkg -i` sozinho nao resolve).
 # - Como o bundle e binario compilado, o .deb do jogo e da arquitetura
 #   da maquina de build (amd64 no GitHub Actions e no PC do jogador):
 #   eternal-cart_<versao>_amd64.deb, Architecture: amd64. O nome do
@@ -35,9 +35,18 @@
 #   glibc 2.35, compativel com Ubuntu 22.04+ e Debian 12+) e libxcb1
 #   (a libX11 embutida precisa dela; existe em qualquer desktop
 #   X11/Wayland). SDL, ALSA/PulseAudio, Python e pygame vao dentro do
-#   pacote. speech-dispatcher/espeak-ng continuam so Recommends: sao
-#   a voz do jogo (spd-say/espeak-ng do sistema), nao requisito para
-#   abrir.
+#   pacote. speech-dispatcher e espeak-ng sao Depends (nao Recommends):
+#   sao a voz do jogo (spd-say/espeak-ng do sistema) e, para o jogador
+#   cego, voz nao e opcional. Como Recommends, eles nao eram
+#   instalados por `dpkg -i` (nem com --no-install-recommends) e o
+#   jogo abria mudo: so o titulo da janela era ouvido pelo leitor de
+#   tela (bug de 24/12/2026). Como Depends, `apt install
+#   ./arquivo.deb` resolve e instala os dois; `dpkg -i` sozinho lista
+#   o que falta, como com qualquer dependencia. Se o prismatoid
+#   (Prism) estiver no Python de build, ele tambem vai embutido no
+#   bundle (leitor do jogador -> speech-dispatcher); sem ele, a voz
+#   sai pelo spd-say -w com fallback espeak-ng, ambos garantidos
+#   pelos Depends.
 # - SERVIDOR continua como antes, de proposito: ele usa so a
 #   biblioteca padrao, entao o .deb dele segue Architecture: all com
 #   Depends: python3 (>= 3.10) - roda em qualquer arquitetura/VPS e
@@ -141,6 +150,34 @@ build_bundle() {
         # da pasta do .spec, nao da pasta atual.
         args+=(--add-data "$ROOT_DIR/assets:assets")
     fi
+    # Prism (prismatoid) embutido, se estiver no Python de build: e o
+    # caminho leitor-do-jogador (Orca) -> speech-dispatcher. O wheel
+    # manylinux traz as bibliotecas nativas (prismatoid.libs) e so
+    # pede libstdc++/glibc do sistema (o mapa de sonames abaixo declara
+    # libstdc++6). O --collect-all prism sozinho NAO basta: a extensao
+    # cffi fica em prism/_native/_prism_cffi*.so, fora do alcance da
+    # analise do PyInstaller, e o bundle quebrava com "No module named
+    # prism._prism_cffi" (conferido localmente em 24/12/2026); por isso
+    # o --add-binary dela e o --collect-all cffi. Sem prismatoid no
+    # ambiente de build (ex.: CI sem `pip install prismatoid`), o
+    # bundle sai sem Prism, com aviso, e a voz fica com spd-say/espeak
+    # dos Depends -- nunca mudo por falta de backend.
+    if "$PYTHON" -c "import prism; assert callable(prism.Context)" \
+            >/dev/null 2>&1; then
+        local prism_native
+        prism_native="$("$PYTHON" -c \
+            "import glob, os, prism; print(' '.join(sorted(glob.glob(os.path.join(os.path.dirname(prism.__file__), '_native', '_prism_cffi*.so')))))")"
+        args+=(--collect-all prism --collect-all cffi)
+        local native_ext
+        for native_ext in $prism_native; do
+            args+=(--add-binary "$native_ext:prism/_native")
+        done
+        echo "Prism (prismatoid) encontrado: embutindo no bundle."
+    else
+        echo "Aviso: prismatoid nao esta no Python de build; o bundle" >&2
+        echo "sai sem Prism e a voz usa spd-say/espeak-ng (Depends)." >&2
+        echo "Para embutir: $PYTHON -m pip install prismatoid" >&2
+    fi
     args+=("$ROOT_DIR/main.py")
     echo "Compilando o jogo com PyInstaller (one-folder)..."
     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$PYTHON" "${args[@]}"
@@ -170,7 +207,7 @@ for candidate in [os.path.join(sys.base_prefix, "LICENSE.txt"),
         shutil.copy(candidate, os.path.join(dest, "Python-LICENSE.txt"))
         copied.append("Python")
         break
-for package in ["pygame"]:
+for package in ["pygame", "prismatoid", "cffi"]:
     patterns = []
     for site in sites:
         patterns += [
@@ -258,6 +295,15 @@ compute_client_depends() {
                 librt.so.1|libresolv.so.2|ld-linux-*.so.*) ;;
                 libxcb.so.1) depends="$depends, libxcb1" ;;
                 libasound.so.2) depends="$depends, libasound2t64 | libasound2" ;;
+                # Prism embutido: o wheel traz dbus/glib proprios e so
+                # pede libstdc++/libgcc do sistema; os demais sao
+                # reserva se alguma versao do wheel nao os trouxer.
+                libstdc++.so.6) depends="$depends, libstdc++6" ;;
+                libgcc_s.so.1) depends="$depends, libgcc-s1" ;;
+                libdbus-1.so.3) depends="$depends, libdbus-1-3" ;;
+                libglib-2.0.so.0|libgobject-2.0.so.0|libgio-2.0.so.0) \
+                    depends="$depends, libglib2.0-0t64 | libglib2.0-0" ;;
+                libspeechd.so.2) depends="$depends, speech-dispatcher" ;;
                 *)
                     echo "Aviso: o bundle pede $soname, que nao vai dentro" >&2
                     echo "do pacote nem esta no mapa de Depends. Confira se" >&2
@@ -275,7 +321,17 @@ compute_client_depends() {
 }
 
 CLIENT_DEPENDS="$(compute_client_depends "$BUNDLE_DIR")"
-echo "Depends do jogo (calculado do bundle): $CLIENT_DEPENDS"
+# Voz do jogo como Depends (ver cabecalho): speech-dispatcher fornece
+# o spd-say (servico que o Orca usa) e espeak-ng e o fallback direto
+# quando o speech-dispatcher falha/descarta a fala. Sem os dois
+# garantidos na instalacao, o jogador cego abre o jogo em silencio.
+for voice_pkg in speech-dispatcher espeak-ng; do
+    case ", $CLIENT_DEPENDS," in
+        *", $voice_pkg,"*) ;;
+        *) CLIENT_DEPENDS="$CLIENT_DEPENDS, $voice_pkg" ;;
+    esac
+done
+echo "Depends do jogo (bundle + voz): $CLIENT_DEPENDS"
 
 # Copia somente os modulos .py do pacote (sem __pycache__ nem .pyc).
 copy_python_package() {
@@ -293,7 +349,9 @@ copy_docs() {
     local doc_dir="$stage/usr/share/doc/$pkg"
     mkdir -p "$doc_dir"
     local doc
-    for doc in README.md RELEASE.md PROTOCOLO.md CI.md; do
+    # CREDITOS_AUDIO.md e obrigatorio no pacote: ha som CC-BY 3.0
+    # (skid.ogg) cujo credito e exigido pela licenca.
+    for doc in README.md RELEASE.md PROTOCOLO.md CI.md CREDITOS_AUDIO.md CREDITOS_SONS.md; do
         if [ -f "$doc" ]; then
             cp "$doc" "$doc_dir/"
         fi
@@ -302,12 +360,18 @@ copy_docs() {
         cat > "$doc_dir/copyright" <<'EOF'
 Eternal Cart
 
-O Eternal Cart e um projeto original: o codigo, os nomes, as pistas e
-os sons foram criados para este jogo. A licenca de distribuicao ainda
-sera definida pelo autor do projeto; ate la, considere o codigo como
-material de estudo e uso pessoal, e peca autorizacao ao autor antes
-de redistribuir ou vender copias (veja a secao "Licenca e
-originalidade" do README.md).
+O codigo, os nomes e as pistas do Eternal Cart sao originais do
+projeto. Os sons e as musicas NAO sao: sao arquivos reais de
+terceiros, baixados de bibliotecas publicas de assets de jogos com
+licenca livre verificada (CC0, e a derrapagem skid.ogg em CC-BY 3.0,
+de audible-edge/Tom Haigh via OpenGameArt, com credito obrigatorio).
+Fonte, autor, licenca e hash de cada arquivo estao em
+CREDITOS_AUDIO.md, neste mesmo diretorio de documentacao
+(/usr/share/doc/eternal-cart/). A licenca de distribuicao do codigo
+ainda sera definida pelo autor do projeto; ate la, considere o
+codigo como material de estudo e uso pessoal, e peca autorizacao ao
+autor antes de redistribuir ou vender copias (veja a secao "Licenca
+e originalidade" do README.md).
 
 Este pacote e autossuficiente: o Python, o pygame e o SDL embutidos
 em /usr/lib/eternal-cart pertencem aos respectivos autores e seguem
@@ -318,12 +382,15 @@ EOF
         cat > "$doc_dir/copyright" <<'EOF'
 Eternal Cart
 
-O Eternal Cart e um projeto original: o codigo, os nomes, as pistas e
-os sons foram criados para este jogo. A licenca de distribuicao ainda
-sera definida pelo autor do projeto; ate la, considere o codigo como
-material de estudo e uso pessoal, e peca autorizacao ao autor antes
-de redistribuir ou vender copias (veja a secao "Licenca e
-originalidade" do README.md).
+O codigo, os nomes e as pistas do Eternal Cart sao originais do
+projeto. Os sons e as musicas do jogo (que nao vao neste pacote do
+servidor) sao arquivos reais de terceiros com licenca livre
+verificada (CC0 e um CC-BY 3.0 creditado); os creditos completos
+estao em CREDITOS_AUDIO.md, neste diretorio de documentacao. A
+licenca de distribuicao do codigo ainda sera definida pelo autor do
+projeto; ate la, considere o codigo como material de estudo e uso
+pessoal, e peca autorizacao ao autor antes de redistribuir ou
+vender copias (veja a secao "Licenca e originalidade" do README.md).
 
 O servidor usa somente a biblioteca padrao do Python da distribuicao
 (pacote python3), cuja licenca fica em /usr/share/doc/python3.
@@ -449,7 +516,7 @@ done
 
 write_control "$CLIENT_STAGE" "eternal-cart" "$ARCH" \
     "$CLIENT_DEPENDS" \
-    "speech-dispatcher, espeak-ng" \
+    "" \
     "Corrida de kart acessivel, jogavel por audio e teclado
  Jogo de kart pseudo-3D para Windows e Linux, desenhado por codigo e
  100% jogavel por audio posicional e teclado para pessoas cegas, com
@@ -458,11 +525,12 @@ write_control "$CLIENT_STAGE" "eternal-cart" "$ARCH" \
  .
  Pacote autossuficiente: Python, pygame e SDL vao embutidos em
  /usr/lib/eternal-cart. Nao precisa de python3 nem de python3-pygame
- instalados; instala com dpkg -i ou apt install ./arquivo.deb.
+ instalados. Instale com apt install ./arquivo.deb para o apt
+ resolver as dependencias de voz (speech-dispatcher e espeak-ng,
+ que sao a voz do jogo e por isso sao dependencias, nao
+ recomendacoes: sem elas o jogo abriria sem falar nada).
  Instala o comando eternal-cart. A configuracao do jogador fica em
- ~/.kart_acessivel/config.json e nao e apagada ao desinstalar.
- speech-dispatcher e espeak-ng sao recomendados para a voz do jogo;
- sem eles, os sons posicionais ainda permitem jogar."
+ ~/.kart_acessivel/config.json e nao e apagada ao desinstalar."
 
 build_package "$CLIENT_STAGE" "eternal-cart" "$ARCH"
 

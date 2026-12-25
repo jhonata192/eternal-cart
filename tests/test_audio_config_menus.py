@@ -482,3 +482,273 @@ class TutorialTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EnginePitchTest(unittest.TestCase):
+    """B1: fundamental real das bandas e tom monotônico com a velocidade."""
+
+    def test_bands_sorted_by_measured_fundamental_without_loop6(self):
+        from kart_acessivel.audio import ENGINE_BANDS
+
+        fundamentals = [hz for hz, _name in ENGINE_BANDS]
+        self.assertEqual(fundamentals, sorted(fundamentals))
+        self.assertEqual(
+            fundamentals, [59.5, 64.5, 70.2, 72.3, 76.3])
+        names = [name for _hz, name in ENGINE_BANDS]
+        # loop_0/engine_loop_6 (42,9 Hz reais, não 86) foi removido:
+        # como banda aguda fazia o motor cair uma oitava ao acelerar.
+        self.assertNotIn("engine_loop_6.wav", names)
+        audio_dir = (Path(__file__).resolve().parent.parent
+                     / "assets" / "audio")
+        self.assertFalse((audio_dir / "engine_loop_6.wav").exists())
+
+    def test_pitch_rises_monotonically_from_idle_to_turbo(self):
+        from kart_acessivel.audio import ENGINE_BANDS, _engine_band_for
+
+        band_hz = {name: hz for hz, name in ENGINE_BANDS}
+        previous = 0.0
+        for step in range(0, 151):
+            ratio = step / 100.0
+            filename, factor = _engine_band_for(ratio)
+            pitch = band_hz[filename] * factor
+            self.assertGreater(pitch, previous, f"ratio={ratio}")
+            previous = pitch
+        # Turbo não satura: em 1,5 o tom passa do de 1,0 (máxima normal).
+        self.assertGreater(previous, 150.0)
+
+    def test_reverse_pitch_rises_with_reverse_speed(self):
+        from kart_acessivel.audio import _engine_band_for
+
+        factors = [_engine_band_for(r)[1] for r in (-0.6, -0.3, -0.05)]
+        self.assertEqual(factors, sorted(factors, reverse=True))
+        self.assertEqual(_engine_band_for(-0.3)[0], "engine_reverse.ogg")
+
+    def test_engine_loop_has_harmonics_for_laptop_speakers(self):
+        # Camadas de oitava/terça da própria gravação: energia em 2f/3f
+        # bem acima do loop quase senoidal original.
+        import wave
+
+        path = (Path(__file__).resolve().parent.parent / "assets"
+                / "audio" / "engine_loop_3.wav")
+        with wave.open(str(path)) as wav:
+            frames = wav.readframes(wav.getnframes())
+            rate = wav.getframerate()
+        samples = array.array("h")
+        samples.frombytes(frames)
+
+        def goertzel(freq):
+            coeff = 2 * math.cos(2 * math.pi * freq / rate)
+            s_prev = s_prev2 = 0.0
+            for value in samples:
+                s_new = value + coeff * s_prev - s_prev2
+                s_prev2, s_prev = s_prev, s_new
+            return math.sqrt(max(
+                0.0, s_prev2 ** 2 + s_prev ** 2
+                - coeff * s_prev * s_prev2))
+
+        fundamental = goertzel(70.2)
+        self.assertGreater(goertzel(140.4) / fundamental, 0.12)
+        self.assertGreater(goertzel(210.6) / fundamental, 0.04)
+
+
+class PositionalLevelTest(unittest.TestCase):
+    """B2: alertas audíveis nas distâncias em que o jogo os dispara."""
+
+    def test_item_near_audible_up_to_90m_trigger_distance(self):
+        from kart_acessivel.audio import positional_level
+
+        levels = {d: positional_level("item_near", d, 0.0)[1]
+                  for d in (10, 25, 55, 75, 90)}
+        # Antes: 0,048 a 55 m e silêncio de 80-90 m (teto de 80 m).
+        self.assertGreater(levels[55], 0.20)
+        self.assertGreater(levels[90], 0.07)
+        ordered = [levels[d] for d in sorted(levels)]
+        self.assertEqual(ordered, sorted(ordered, reverse=True))
+
+    def test_opponent_pass_audible_up_to_38m(self):
+        from kart_acessivel.audio import positional_level
+
+        self.assertGreater(
+            positional_level("opponent_pass", 38, 0.5)[1], 0.22)
+        self.assertGreater(
+            positional_level("opponent_pass", 5, 0.5)[1], 0.6)
+
+    def test_generic_sounds_keep_plain_positional_gain(self):
+        from kart_acessivel.audio import positional_gain, positional_level
+
+        for name in ("curve", "collision", "turbo"):
+            self.assertEqual(positional_level(name, 20, 0.8),
+                             positional_gain(20, 0.8))
+        self.assertEqual(positional_gain(100, 0.0)[1], 0.0)
+        self.assertGreater(positional_gain(60, 0.0)[1], 0.0)
+
+
+class EngineCacheAndCrossfadeTest(unittest.TestCase):
+    """B3: warmup pré-computa, quadro não gera PCM, LRU parcial, crossfade."""
+
+    def make_bank(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            return SoundBank(volume=0.8)
+
+    def test_warmup_precomputes_whole_engine_grid(self):
+        from kart_acessivel.audio import _engine_key_for
+
+        bank = self.make_bank()
+        bank._warm_sound_cache()
+        grid = {_engine_key_for(r / 100.0) for r in range(-60, 151)}
+        self.assertTrue(grid.issubset(bank._engine_pcm_cache))
+        self.assertLessEqual(len(bank._engine_pcm_cache),
+                             SoundBank._ENGINE_CACHE_MAX)
+
+    def test_lru_evicts_only_least_used(self):
+        bank = self.make_bank()
+        cache = bank._engine_pcm_cache
+        for i in range(SoundBank._ENGINE_CACHE_MAX + 10):
+            bank._lru_put(cache, ("f", i), b"x",
+                          SoundBank._ENGINE_CACHE_MAX)
+        self.assertEqual(len(cache), SoundBank._ENGINE_CACHE_MAX)
+        self.assertNotIn(("f", 0), cache)      # menos usado saiu
+        self.assertIn(("f", 10), cache)        # o resto ficou
+        self.assertIn(("f", SoundBank._ENGINE_CACHE_MAX + 9), cache)
+
+    def test_no_pcm_generation_until_restart_and_crossfade(self):
+        from kart_acessivel.audio import _engine_key_for
+
+        bank = self.make_bank()
+        calls = []
+
+        class FakeChannel:
+            def __init__(self, index):
+                self.index = index
+                self.busy = True
+                self.played = []
+                self.faded = []
+
+            def get_busy(self):
+                return self.busy
+
+            def set_volume(self, *args):
+                pass
+
+            def play(self, sound, loops=0, fade_ms=0):
+                self.played.append((loops, fade_ms))
+
+            def fadeout(self, ms):
+                self.faded.append(ms)
+
+            def stop(self):
+                self.busy = False
+
+        channels = {}
+
+        class FakeMixer:
+            @staticmethod
+            def Channel(index):
+                return channels.setdefault(index, FakeChannel(index))
+
+            @staticmethod
+            def Sound(buffer=None):
+                return object()
+
+        bank.available = True
+        bank._pygame = type("P", (), {"mixer": FakeMixer})()
+        bank._engine_pcm_for_key = lambda key: calls.append(key) or b"pcm"
+        bank._engine_channel = FakeChannel(0)
+        bank._engine_channel_index = 0
+        bank._engine_key = _engine_key_for(0.5)
+        bank._engine_last_update = 0.0
+
+        bank.update_engine(0.5)    # mesma chave: nada de PCM
+        bank.update_engine(0.51)   # tom quase igual: nada de PCM
+        self.assertEqual(calls, [])
+
+        bank.update_engine(0.9)    # reinício de verdade: PCM 1x + crossfade
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(bank._engine_channel.index, 1)  # outro canal do par
+        self.assertEqual(bank._engine_channel.played,
+                         [(-1, SoundBank._ENGINE_CROSSFADE_MS)])
+        self.assertEqual(channels.get(0, bank._engine_fade_channel).faded,
+                         [SoundBank._ENGINE_CROSSFADE_MS])
+
+
+class MusicAndDuckingTest(unittest.TestCase):
+    """Música intro/menu, ducking diferenciado, estado headless."""
+
+    def make_bank(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            return SoundBank(volume=0.8)
+
+    def test_music_files_exist_and_menu_is_quieter(self):
+        from kart_acessivel.audio import MUSIC_FILES, MUSIC_GAIN
+
+        audio_dir = (Path(__file__).resolve().parent.parent
+                     / "assets" / "audio")
+        for filename in MUSIC_FILES.values():
+            self.assertTrue((audio_dir / filename).is_file(), filename)
+        self.assertLess(MUSIC_GAIN["menu"], MUSIC_GAIN["intro"])
+        self.assertLessEqual(MUSIC_GAIN["intro"], 0.4)
+
+    def test_play_stop_music_headless_state(self):
+        bank = self.make_bank()
+        self.assertFalse(bank.available)
+        self.assertTrue(bank.play_music("intro"))
+        self.assertEqual(bank.current_music, "intro")
+        self.assertTrue(bank.play_music("intro"))  # já tocando: no-op
+        self.assertTrue(bank.play_music("menu"))
+        self.assertEqual(bank.current_music, "menu")
+        self.assertFalse(bank.play_music("inexistente"))
+        self.assertTrue(bank.stop_music())
+        self.assertIsNone(bank.current_music)
+        bank.stop_all()  # sem exceção, mesmo headless
+
+    def test_ducking_effects_lighter_than_engine_music_strong(self):
+        bank = self.make_bank()
+        bank.duck()
+        self.assertEqual(bank._duck_factor, SoundBank.DUCK_FACTOR)
+        self.assertGreater(bank._effect_duck_factor, bank._duck_factor)
+        self.assertLess(bank._effect_duck_factor, 1.0)
+        self.assertLessEqual(SoundBank.DUCK_FACTOR_MUSIC,
+                             SoundBank.DUCK_FACTOR)
+        bank.unduck()
+        self.assertEqual(bank._effect_duck_factor, 1.0)
+
+
+class CreditsAndPackagingTest(unittest.TestCase):
+    """B4: hashes x créditos e créditos dentro dos três pacotes."""
+
+    def root(self):
+        return Path(__file__).resolve().parent.parent
+
+    def test_hashes_match_credits_and_cover_every_file(self):
+        import hashlib
+        import re
+
+        credits = (self.root() / "CREDITOS_AUDIO.md").read_text(
+            encoding="utf-8")
+        listed = dict(
+            (name, digest) for digest, name in re.findall(
+                r"^([0-9a-f]{64})  (\S+)$", credits, re.M))
+        audio_dir = self.root() / "assets" / "audio"
+        on_disk = {f.name for f in audio_dir.iterdir() if f.is_file()}
+        self.assertEqual(set(listed), on_disk)
+        for name, digest in listed.items():
+            with self.subTest(file=name):
+                actual = hashlib.sha256(
+                    (audio_dir / name).read_bytes()).hexdigest()
+                self.assertEqual(actual, digest)
+
+    def test_mandatory_ccby_and_music_credits_present(self):
+        credits = (self.root() / "CREDITOS_AUDIO.md").read_text(
+            encoding="utf-8")
+        for needle in ("skid.ogg", "CC-BY 3.0", "audible-edge",
+                       "music_intro.ogg", "Pixel Sprinter",
+                       "Zane Little", "music_menu.ogg", "mrpoly",
+                       "42,9 Hz"):
+            self.assertIn(needle, credits)
+
+    def test_credits_included_in_all_packages(self):
+        for rel in ("packaging/build_deb.sh", "packaging/build_exe.ps1",
+                    "packaging/windows/eternal-cart.iss"):
+            with self.subTest(file=rel):
+                text = (self.root() / rel).read_text(encoding="utf-8")
+                self.assertIn("CREDITOS_AUDIO.md", text)

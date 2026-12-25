@@ -195,7 +195,9 @@ if ($LASTEXITCODE -ne 0) {
 
 # Documentacao dentro da pasta do jogo (vale para o portatil e, via
 # instalador, para a pasta instalada).
-foreach ($doc in @("README.md", "RELEASE.md", "PROTOCOLO.md")) {
+# CREDITOS_AUDIO.md e obrigatorio: ha som CC-BY 3.0 (skid.ogg) cujo
+# credito e exigido pela licenca; vai no zip portatil e no instalador.
+foreach ($doc in @("README.md", "RELEASE.md", "PROTOCOLO.md", "CREDITOS_AUDIO.md", "CREDITOS_SONS.md")) {
     if (Test-Path $doc) {
         Copy-Item $doc -Destination $ClientDir -Force
     }

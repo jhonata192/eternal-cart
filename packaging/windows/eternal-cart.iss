@@ -95,6 +95,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Source: "{#RepoDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoDir}\RELEASE.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#RepoDir}\PROTOCOLO.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; Creditos de audio obrigatorios no pacote (skid.ogg e CC-BY 3.0).
+Source: "{#RepoDir}\CREDITOS_AUDIO.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoDir}\CREDITOS_SONS.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Eternal Cart"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Comment: "Corrida de kart acessivel, jogavel por audio e teclado"

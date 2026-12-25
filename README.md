@@ -364,6 +364,6 @@ Você provavelmente iniciou o jogo sem instalar, ou com outro Python. Rode insta
 
 ## 13. Licença e originalidade
 
-O Eternal Cart é um projeto original: o código, os nomes, as pistas e os sons foram criados para este jogo, sem usar personagens, músicas, imagens ou qualquer outro material de terceiros. As bibliotecas utilizadas, como o pygame, pertencem aos seus respectivos autores e seguem as licenças próprias delas.
+O código, os nomes e as pistas do Eternal Cart são originais do projeto, sem usar personagens ou imagens de terceiros. Os **sons e as músicas não são originais**: são arquivos reais baixados de bibliotecas públicas de assets de jogos (Kenney, OpenGameArt e Freesound), com licença livre verificada — CC0 (domínio público) e, no caso da derrapagem (`skid.ogg`, de audible-edge/Tom Haigh via OpenGameArt), CC-BY 3.0 com crédito obrigatório. Fonte, autor, licença, modificações e hash SHA-256 de cada arquivo estão em [`CREDITOS_AUDIO.md`](CREDITOS_AUDIO.md), que acompanha todos os pacotes do jogo (.deb, zip portátil e instalador). As bibliotecas utilizadas, como o pygame, pertencem aos seus respectivos autores e seguem as licenças próprias delas.
 
 A licença de distribuição do Eternal Cart ainda será definida pelo autor do projeto. Até lá, considere o código como material de estudo e uso pessoal, e peça autorização ao autor antes de redistribuir ou vender cópias.

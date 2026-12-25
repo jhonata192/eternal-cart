@@ -9,17 +9,30 @@ aplica ganho de mixagem, panorâmica/volume posicional e, no motor,
 troca de banda de loop e ajuste de tom por reamostragem da gravação.
 
 - **Data do download e da verificação de licenças:** 24/12/2026.
-- **Licença de todos os sons abaixo:** Creative Commons Zero (CC0 1.0,
+- **Licença dos sons abaixo:** Creative Commons Zero (CC0 1.0,
   domínio público) — uso pessoal e comercial livre, crédito não
-  obrigatório. Os créditos são dados mesmo assim, por justiça e para
-  rastreabilidade. Texto da licença:
-  https://creativecommons.org/publicdomain/zero/1.0/
+  obrigatório —, **exceto `skid.ogg` (derrapagem), CC-BY 3.0**, cujo
+  crédito é obrigatório e está dado na tabela e na seção de fontes.
+  Nenhum som é NC, ND ou sem licença. Os créditos são dados mesmo
+  assim, por justiça e para rastreabilidade. Textos das licenças:
+  https://creativecommons.org/publicdomain/zero/1.0/ e
+  https://creativecommons.org/licenses/by/3.0/
 - **Modificações:** salvo indicação na coluna "Modificações", cada
   arquivo é a cópia **sem alteração** do original, apenas renomeado.
-  Dois sons são recortes com fade de gravações longas (turbo e
-  offroad), indicados na tabela. Em tempo de execução o jogo aplica
-  ganho/pan e, no motor, reamostragem para o tom da velocidade — isso
-  não altera os arquivos.
+  Há recortes com fade de gravações longas (turbo, offroad,
+  opponent_pass e skid), ganho ajustado (shield, oil), silêncio
+  inicial aparado (go, item_box, item_used), reamostragem de tom
+  (curve, para diferenciar do ping de item), compressão de dinâmica
+  (menu_move), reforço de médios (collision; turbo com camada do
+  whoosh real de opponent_pass), crossfade de emenda do loop da ré
+  (engine_reverse) e camadas de harmônicos da própria gravação nos
+  loops do motor — tudo indicado nas tabelas. Em tempo de execução o
+  jogo aplica ganho/pan/ducking e, no motor, reamostragem para o tom
+  da velocidade — isso não altera os arquivos.
+- **Este arquivo acompanha todos os pacotes do jogo** (.deb, zip
+  portátil e instalador do Windows): o crédito do `skid.ogg`
+  (CC-BY 3.0) é obrigatório pela licença. `CREDITOS_SONS.md` é só um
+  ponteiro para cá.
 
 ## Fontes
 
@@ -49,48 +62,102 @@ OpenGameArt (URLs na tabela do motor abaixo).
 
 | Arquivo no jogo | Som | Arquivo original | Pack (Kenney, CC0) | Modificações |
 |---|---|---|---|---|
-| `menu_move.ogg` | mover foco no menu | `Audio/rollover1.ogg` | UI Audio | nenhuma (renomeado) |
+| `menu_move.ogg` | mover foco no menu | `Audio/rollover1.ogg` | UI Audio | compressão suave de dinâmica + ganho (RMS 0,049 → 0,081, pico 0,90), reencodado em Ogg Vorbis |
 | `menu_select.ogg` | confirmar opção | `Audio/confirmation_001.ogg` | Interface Sounds | nenhuma |
 | `menu_back.ogg` | voltar no menu | `Audio/back_002.ogg` | Interface Sounds | nenhuma |
 | `countdown.ogg` | contagem regressiva | `Audio/bong_001.ogg` | Interface Sounds | nenhuma |
-| `go.ogg` | largada | `Audio/highUp.ogg` | Digital Audio | nenhuma |
-| `curve.ogg` | bip de curva (pan = lado) | `Audio/pluck_002.ogg` | Interface Sounds | nenhuma |
-| `item_box.ogg` | pegou caixa de item | `Audio/powerUp9.ogg` | Digital Audio | nenhuma |
-| `item_used.ogg` | item usado | `Audio/phaserUp2.ogg` | Digital Audio | nenhuma |
-| `turbo.ogg` | turbo ativado | `Audio/thrusterFire_000.ogg` | Sci-fi Sounds | recorte de 1,0 s (a partir de 0,5 s da gravação de 5 s) com fade-in de 0,08 s e fade-out de 0,35 s, reencodado em Ogg Vorbis |
-| `collision.ogg` | colisão | `Audio/explosionCrunch_000.ogg` | Sci-fi Sounds | nenhuma |
-| `offroad.ogg` | fora da pista | `Audio/spaceEngineLow_000.ogg` | Sci-fi Sounds | recorte de 0,55 s (a partir de 1,0 s da gravação de 5 s) com fades de 0,03/0,13 s e volume −4 dB, reencodado em Ogg Vorbis |
+| `go.ogg` | largada | `Audio/highUp.ogg` | Digital Audio | silêncio inicial aparado (corte em 0,132 s, ~14 ms antes do ataque; fade-in de 3 ms), reencodado em Ogg Vorbis |
+| `curve.ogg` | bip de curva (pan = lado) | `Audio/pluck_002.ogg` | Interface Sounds | reamostrado para 0,78x do tom (~1250 → ~975 Hz), para diferenciar do ping de item (~1975 Hz), reencodado em Ogg Vorbis |
+| `item_box.ogg` | pegou caixa de item | `Audio/powerUp9.ogg` | Digital Audio | silêncio inicial aparado (corte em 0,122 s; fade-in de 3 ms), reencodado em Ogg Vorbis |
+| `item_used.ogg` | item usado | `Audio/phaserUp2.ogg` | Digital Audio | silêncio inicial aparado (corte em 0,068 s; fade-in de 3 ms), reencodado em Ogg Vorbis |
+| `turbo.ogg` | turbo ativado | `Audio/thrusterFire_000.ogg` + whoosh de `opponent_pass.ogg` (Breviceps, Freesound, CC0) | Sci-fi Sounds + Freesound | recorte de 1,0 s do propulsor com fades, com camada do whoosh real de passagem por baixo (reforço de médios 300 Hz–4 kHz: 1% → 46% da energia), reencodado em Ogg Vorbis |
+| `collision.ogg` | colisão | `Audio/explosionCrunch_000.ogg` | Sci-fi Sounds | reforço de médios/agudos (shelf acima de ~700 Hz; energia 300 Hz–4 kHz: 10% → 18%) e normalização de pico, reencodado em Ogg Vorbis |
+| `offroad.ogg` | fora da pista (terra/cascalho) | "Car driving at fast speed on dirt road" (gravação de campo) | Freesound, autor felix.blume, CC0 | recorte de 1,7 s a partir de 30 s, loop com crossfade de 0,45 s nas pontas e ganho, reencodado em Ogg Vorbis |
 | `lap.ogg` | volta completada | `Audio/8-Bit jingles/jingles_NES05.ogg` | Music Jingles | nenhuma |
 | `finish.ogg` | fim da corrida / vitória | `Audio/8-Bit jingles/jingles_NES00.ogg` | Music Jingles | nenhuma |
 | `position_up.ogg` | ganhou posição | `Audio/8-Bit jingles/jingles_NES09.ogg` | Music Jingles | nenhuma |
 | `position_down.ogg` | perdeu posição | `Audio/8-Bit jingles/jingles_NES10.ogg` | Music Jingles | nenhuma |
 | `pause.ogg` | pausa/retomar | `Audio/toggle_001.ogg` | Interface Sounds | nenhuma |
 | `error.ogg` | ação inválida | `Audio/error_004.ogg` | Interface Sounds | nenhuma |
-| `opponent_pass.ogg` | oponente passando (posicional) | `Audio/doorOpen_000.ogg` | Sci-fi Sounds | nenhuma |
-| `item_near.ogg` | item por perto (posicional) | `Audio/glass_003.ogg` | Interface Sounds | nenhuma |
+| `opponent_pass.ogg` | oponente passando (posicional) | "Passing Car (Wet road)" (gravação de campo) | Freesound, autor Breviceps, CC0 | recorte de 1,85–3,15 s (trecho da passagem) com fades, reencodado em Ogg Vorbis; whoosh grave-médio confirmado por medição (91% da energia entre 300 Hz e 4 kHz, centroide ~1 kHz) |
+| `shield.ogg` | escudo ativado/bloqueio | `Audio/forceField_000.ogg` | Sci-fi Sounds (Kenney, CC0) | ganho reduzido (×0,55), reencodado em Ogg Vorbis |
+| `oil.ogg` | óleo/respingo | `Audio/slime_000.ogg` | Sci-fi Sounds (Kenney, CC0) | ganho ×1,4 com limitador, reencodado em Ogg Vorbis |
+| `skid.ogg` | derrapagem (pneu cantando) | `tires_squal_loop.wav` | OpenGameArt, audible-edge (Tom Haigh), enviado por qubodup, **CC-BY 3.0** | recorte de 0,4–1,6 s com fades e ganho ×0,75, reencodado em Ogg Vorbis |
+| `item_near.ogg` | item por perto (posicional) | `Audio/glass_003.ogg` | Interface Sounds | nenhuma no arquivo; audibilidade até os 90 m de disparo vem do ganho/curva posicional em `audio.py` |
 
-Autor de todos os efeitos acima: **Kenney (Kenney Vleugels)**,
-https://kenney.nl — licença **CC0 1.0**.
+Autor dos efeitos Kenney acima: **Kenney (Kenney Vleugels)**,
+https://kenney.nl — licença **CC0 1.0**. Exceções (gravações reais):
+`offroad.ogg` e `opponent_pass.ogg` são do Freesound (CC0, abaixo) e
+`skid.ogg` é CC-BY 3.0 (abaixo).
+
+### Freesound (freesound.org) — gravações de campo CC0
+
+Licença "Creative Commons 0" verificada na página de cada som em
+24/12/2026. O download do arquivo original no Freesound exige login;
+os arquivos foram obtidos do preview público em alta qualidade (HQ)
+do próprio Freesound, que é a mesma gravação comprimida, e depois
+recortados como indicado na tabela.
+
+| Arquivo no jogo | Obra / autor | Página oficial | Preview baixado |
+|---|---|---|---|
+| `opponent_pass.ogg` | "Passing Car (Wet road)", de Breviceps | https://freesound.org/people/Breviceps/sounds/462862/ | https://cdn.freesound.org/previews/462/462862_9159316-hq.mp3 |
+| `offroad.ogg` | "Car driving at fast speed on dirt road", de felix.blume | https://freesound.org/people/felix.blume/sounds/685233/ | https://cdn.freesound.org/previews/685/685233_1661766-hq.mp3 |
+
+### OpenGameArt — derrapagem (CC-BY 3.0, crédito obrigatório)
+
+Obra: **"Car tire squeal skid loop"**, de **audible-edge (Tom Haigh)**,
+enviada por qubodup. Página oficial:
+https://opengameart.org/content/car-tire-squeal-skid-loop (licença
+CC-BY 3.0 indicada na página). Arquivo baixado:
+https://opengameart.org/sites/default/files/tires_squal_loop.wav
+Crédito exigido pela licença: "Car tire squeal skid loop" by
+audible-edge (Tom Haigh), via OpenGameArt, CC-BY 3.0
+(https://creativecommons.org/licenses/by/3.0/).
+
+## Músicas (`assets/audio/`)
+
+Temas reais baixados do OpenGameArt, licença **CC0** verificada na
+página oficial de cada obra em 24/12/2026 (crédito dado mesmo assim):
+
+| Arquivo no jogo | Uso | Obra / autor | Página oficial | Arquivo baixado | Modificações |
+|---|---|---|---|---|---|
+| `music_intro.ogg` | abertura/logo, até a primeira solicitação (pergunta de acessibilidade) ser respondida | "Pixel Sprinter", de Zane Little Music | https://opengameart.org/content/pixel-sprinter | https://opengameart.org/sites/default/files/pixel_sprinter_loop_0.ogg | nenhuma (renomeado; é a versão loop do autor, 34,3 s) |
+| `music_menu.ogg` | loop discreto do menu (mais baixo que o intro) | "Menu Music", de mrpoly | https://opengameart.org/content/menu-music | https://opengameart.org/sites/default/files/awesomeness.wav | reencodado de WAV para Ogg Vorbis (47,7 s, loopável); sem corte |
+
+Em tempo de execução a música toca em streaming, com ganho baixo
+(intro 0,35 e menu 0,22 sobre o volume mestre dos efeitos — respeita
+a configuração de volume/mudo) e ducking forte sob a voz do leitor
+de tela, para nunca atrapalhar a fala.
 
 ## Motor
 
-Seis loops reais de motor de corrida, do mais grave ao mais agudo
-(fundamental medida indicada; o jogo escolhe a banda mais próxima do
-tom da velocidade e reamostra o restante):
+Cinco loops reais de motor de corrida, do mais grave ao mais agudo
+(fundamental remedida por FFT/autocorrelação em 24/12/2026; o jogo
+escolhe a banda mais próxima do tom da velocidade e reamostra o
+restante, com o tom final subindo monotonicamente). O sexto loop do
+pacote original (`loop_0.wav`, antes `engine_loop_6.wav`) foi
+**removido do jogo**: a fundamental real dele é **42,9 Hz** (os
+~86 Hz antes registrados eram o 2º harmônico), mais grave que a
+marcha lenta — como banda "mais aguda" fazia o motor cair uma oitava
+ao acelerar. Cada loop abaixo ainda leva, mixadas, camadas de oitava
+(x2, ganho 0,20) e de terça (x3, ganho 0,08) **da própria gravação**,
+para o motor (quase senoidal grave) não sumir em caixa de notebook;
+nenhum som novo foi sintetizado.
 
 | Arquivo no jogo | Fundamental | Arquivo original | Download oficial | Autor / licença |
 |---|---|---|---|---|
-| `engine_loop_1.wav` | ~62 Hz | `loop_1.wav` | https://opengameart.org/sites/default/files/loop_1_0.wav | domasx2, CC0 1.0 |
-| `engine_loop_2.wav` | ~67 Hz | `loop_2.wav` | https://opengameart.org/sites/default/files/loop_2_0.wav | domasx2, CC0 1.0 |
-| `engine_loop_3.wav` | ~70 Hz | `loop_3.wav` | https://opengameart.org/sites/default/files/loop_3_0.wav | domasx2, CC0 1.0 |
-| `engine_loop_4.wav` | ~73 Hz | `loop_4.wav` | https://opengameart.org/sites/default/files/loop_4_0.wav | domasx2, CC0 1.0 |
-| `engine_loop_5.wav` | ~75 Hz | `loop_5.wav` | https://opengameart.org/sites/default/files/loop_5_0.wav | domasx2, CC0 1.0 |
-| `engine_loop_6.wav` | ~86 Hz | `loop_0.wav` | https://opengameart.org/sites/default/files/loop_0.wav | domasx2, CC0 1.0 |
+| `engine_loop_1.wav` | 59,5 Hz | `loop_1.wav` | https://opengameart.org/sites/default/files/loop_1_0.wav | domasx2, CC0 1.0 |
+| `engine_loop_2.wav` | 64,5 Hz | `loop_2.wav` | https://opengameart.org/sites/default/files/loop_2_0.wav | domasx2, CC0 1.0 |
+| `engine_loop_3.wav` | 70,2 Hz | `loop_3.wav` | https://opengameart.org/sites/default/files/loop_3_0.wav | domasx2, CC0 1.0 |
+| `engine_loop_4.wav` | 72,3 Hz | `loop_4.wav` | https://opengameart.org/sites/default/files/loop_4_0.wav | domasx2, CC0 1.0 |
+| `engine_loop_5.wav` | 76,3 Hz | `loop_5.wav` | https://opengameart.org/sites/default/files/loop_5_0.wav | domasx2, CC0 1.0 |
 | `engine_reverse.ogg` | — (zumbido mecânico) | `Audio/engineCircular_000.ogg` | pack Sci-fi Sounds (zip acima) | Kenney, CC0 1.0 |
 
 `engine_reverse.ogg` é o loop da **ré**: um zumbido mecânico contínuo,
 de timbre bem diferente do motor para frente e tocado mais baixo, para
-a ré ser inconfundível só pelo ouvido. Sem modificações no arquivo.
+a ré ser inconfundível só pelo ouvido. Modificação: crossfade de
+emenda do loop (250 ms do fim misturados no início, 5,00 → 4,75 s;
+salto na emenda 0,118 → 0,005), reencodado em Ogg Vorbis.
 
 ## SHA-256 dos arquivos em `assets/audio/`
 
@@ -98,30 +165,34 @@ Para conferir integridade/proveniência (os arquivos sem modificação
 têm o mesmo hash dos originais baixados):
 
 ```
-4b597d658d0ae101f0a030fbeea5fc3a4292ab85f017470a8254a8e7959cbd69  collision.ogg
+36096b525f693ed62f0febc6a6de16cd2c6dad4ec444a52143feb87786af58d4  collision.ogg
 d21d0f0b782445db579d11e2506b24cd1ac9d664ee33aeaf807761aa7b6fd710  countdown.ogg
-c977fe249ff42d1c93a552b33abc13a8399df3879fa510475426e5c4bbac1da9  curve.ogg
-0bc6bf7e1ad33d347ed805b4f2b55d1f79e38f892006f98acbe85a3177ff77a2  engine_loop_1.wav
-e26bef6f1804670aba02b6b9a8c5485cf05a6a1e902a5a50c098230ace49967f  engine_loop_2.wav
-015aee5cd2dec394b28ff0994360c780cfbe29c3cddfb16dba8df81b4a68eea2  engine_loop_3.wav
-fadf4420104d9273e6cc0a1c4583d863937af382382866251fc2b8dc005f9369  engine_loop_4.wav
-e0c65476764931770e46308dec744a196d8ecf996f8c7675f125805d28609b34  engine_loop_5.wav
-69d74b106509037ce547429e4c3f9ae906b0fffe88d0bb8b3b5a8b0cfc239048  engine_loop_6.wav
-8ab85f9fa85e9e692287f98acb36b9ac3ba15313b007c039055e286b736f4e3a  engine_reverse.ogg
+b25da015e6cb9ffc38e47af3a1544115c5a78c92119c80e5e4ca509fb846affc  curve.ogg
+9e6645ee485d51e1fd8510018020c87cb239779d1b7eb9a7238ed02a720d3af9  engine_loop_1.wav
+5bbff13956bd3881d1f5c91b343ea251d9ad3ee5b263d45d08993b8d469d7af7  engine_loop_2.wav
+5b7094a36d07a1d870377cb592fafce9d3cf4873cfc52a35918e5af21f9f0b55  engine_loop_3.wav
+8fe04cf986c9d8075c1802eee981d058e249c5b2a6e3f868c2d61579629c3c19  engine_loop_4.wav
+90cc94f91b4cf0ae590647dd313ad5db0b18ce35d663ecb9c2f6741fa39b2f05  engine_loop_5.wav
+d281552f61e5292d570259fc867d5ee2886a2417cc368b0550d4fffc6076515d  engine_reverse.ogg
 0b574cea597d96507e782ae9764f88482ce49f46e931e57054bf7150047f2d69  error.ogg
 1010c9b566d6c090ff03a4aaaf7439e26eb4cc4f20373800d0b7e6a9057b795d  finish.ogg
-cbc1c3c7ccf5d7903818144a4c3f5b2ed2385095792f29d8d7c76360ba4fa559  go.ogg
-7dfa3198ab951f09bee096bcd08db6faafcdb57a6bf416c91e1fa9a8321076e5  item_box.ogg
+7b3c6ac5c32ef57b8ff28aa9a330d273dc896ed836187ca2d7ad6afec5a44006  go.ogg
+398a0371d9064a5c3644a52711d245f06ce4cebe997e7846c396a076fd45adbf  item_box.ogg
 9a6f16e3c2eff6fe5d017a4755a28306b14555728831cd00d70308e8f9689566  item_near.ogg
-8f158744623b8d7a6d68aec5ba0716b8edd76a7461646071120c81f81dc54792  item_used.ogg
+e457d41c8ecd3bfee8f5c597b03b9e69aeccb26a66eeedb1bbc0541fbebaccf3  item_used.ogg
 f488e856ca7e01df286c7e3edc853bfa7bfde91e1d39754f611bda2e844ef37d  lap.ogg
 61581c58194e3f19f531072edabbc344204c7e0a2887b8ededce4357bcf09195  menu_back.ogg
-4eb47e2e1540c44847b47a89825e21335c820a4e54cacf8c4c1eb5100e36af42  menu_move.ogg
+22b22b48f7245f06d98babcaa00be9a84e4f567348084dc7ffed0f3fd0d37bbd  menu_move.ogg
 063564703b6094d70718a3e787a55cc9141611e4ecd6b6637f8828f79b4a8c3a  menu_select.ogg
-2b759c8556e5cd391ade048beeea85e659a768c5b3a6682dca599f870f4c4d76  offroad.ogg
-5b7e07eccd4413ad9ef3720c2d14f9cc699f4c50111e9b2f48bd60e6f1a164c3  opponent_pass.ogg
+d42b0c4076b98a21dc08196107d8a5ec662e773ee11ff0f5efec863c2f28422b  music_intro.ogg
+d6477f4ebfeec304a9ff1cdbeec743cf01057a5f37169586f246a23eba4e6c27  music_menu.ogg
+ed13eaf10a217c892bc97f688b1b312bd4df4d6a2f19c7b6775124736051419a  offroad.ogg
+be1afd85055bd42c6c3b26bf63dcd3aa5964ce69d34d031767bf94b6cf3608e1  oil.ogg
+198fe94b0810b7b81e6e6242befc326d47f37f8e8c521bfc37a822bfe9a13760  opponent_pass.ogg
 ca1d2dde5f0b286abac4f070e23edab8f30927c8a533665cdf2ac6492a415e49  pause.ogg
 9fb44945db139fcb2ea16ed786d8aff1b44ca6a749828bc433ad19f383de7e1c  position_down.ogg
 4924318115351d89bb69ab719e514933cc7ecac2947570824ed97d162508819e  position_up.ogg
-502e9718868d5b98ac1ac64e1aed2ae4dc596610516d9f5b2a42ba451f3c879f  turbo.ogg
+9e427d8067c05460fc3314a47a0cb65ef187735994e196b52410aefe11f78809  shield.ogg
+e1cc6e6b18b96ed74e9220ab30e3834f47e3eb1688be280a56d993cdc498713f  skid.ogg
+afc930d5e17d3c53d1af5fcf9ac6c6df820a8ca000468617afa32227c548dbba  turbo.ogg
 ```
