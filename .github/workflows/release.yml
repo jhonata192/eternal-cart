@@ -5,8 +5,9 @@
 #   1. jogo portatil para Windows (.zip, PyInstaller one-folder)
 #   2. instalador do jogo para Windows (.exe, Inno Setup)
 #   3. servidor compilado para Windows (.exe de console)
-#   4. .deb do jogo para Linux
-#   5. .deb do servidor para Linux
+#   4. .deb do jogo para Linux (autossuficiente: Python+pygame+SDL
+#      embutidos via PyInstaller, sem depender de python3-pygame)
+#   5. .deb do servidor para Linux (so biblioteca padrao, python3)
 # So Windows e Linux. Os testes rodam antes e a release so e
 # publicada se eles passarem. Veja RELEASE.md para o que cada pacote
 # contem, como instalar e as limitacoes.
@@ -195,14 +196,34 @@ jobs:
           retention-days: 7
 
   # ----------------------------------------------------------- Linux
+  # O .deb do jogo e AUTOSSUFICIENTE (correcao de 24/12/2026): o
+  # build_deb.sh compila o cliente com PyInstaller (one-folder, como
+  # no Windows) e embute Python+pygame+SDL em /usr/lib/eternal-cart,
+  # sem Depends de python3/python3-pygame - era isso que quebrava o
+  # `dpkg -i` no Ubuntu do jogador. O runner e ubuntu-22.04 de
+  # proposito: o piso de glibc do bundle fica em 2.35, compativel com
+  # Ubuntu 22.04+ e Debian 12+ (build em ubuntu-latest exigiria
+  # glibc mais nova e excluiria distribuicoes ainda em uso).
   build-linux:
     name: Pacotes de Linux (.deb do jogo e do servidor)
     needs: [version, test]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
     steps:
       - name: Baixar o codigo
         uses: actions/checkout@v4
+
+      - name: Instalar o Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Instalar pygame e PyInstaller (ferramentas de build)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6,<7"
 
       - name: Gerar os dois .deb
         run: |
@@ -217,8 +238,42 @@ jobs:
           for deb in dist/*.deb; do
             echo "===== $deb ====="
             dpkg-deb --info "$deb"
-            dpkg-deb --contents "$deb"
+            # O .deb do jogo tem centenas de arquivos do bundle;
+            # mostra o comeco e o total, sem inundar o log.
+            dpkg-deb --contents "$deb" | head -n 40
+            echo "... total de arquivos: $(dpkg-deb --contents "$deb" | wc -l)"
           done
+          game_deb="dist/eternal-cart_${{ needs.version.outputs.deb-version }}_amd64.deb"
+          server_deb="dist/eternal-cart-server_${{ needs.version.outputs.deb-version }}_all.deb"
+          test -f "$game_deb"
+          test -f "$server_deb"
+          # Regressao que nao pode voltar: o jogo NAO pode depender
+          # de python3 nem de python3-pygame da distribuicao.
+          depends="$(dpkg-deb --field "$game_deb" Depends)"
+          echo "Depends do jogo: $depends"
+          case "$depends" in
+            *python3*)
+              echo "Erro: o .deb do jogo voltou a depender de python3." >&2
+              exit 1
+              ;;
+          esac
+          test "$(dpkg-deb --field "$game_deb" Architecture)" = "amd64"
+          test "$(dpkg-deb --field "$server_deb" Architecture)" = "all"
+
+      # Prova de que o pacote abre sozinho: extrai o .deb do jogo e
+      # roda o executavel empacotado (sem janela nem som), do mesmo
+      # jeito que ele rodaria instalado em /usr/lib/eternal-cart.
+      - name: Smoke test do jogo empacotado no .deb
+        env:
+          HOME: ${{ runner.temp }}/eternal-cart-home
+        run: |
+          mkdir -p "$HOME"
+          extract="$(mktemp -d)"
+          dpkg-deb -x "dist/eternal-cart_${{ needs.version.outputs.deb-version }}_amd64.deb" "$extract"
+          test -x "$extract/usr/bin/eternal-cart"
+          "$extract/usr/lib/eternal-cart/eternal-cart" --smoke
+          dpkg-deb -x "dist/eternal-cart-server_${{ needs.version.outputs.deb-version }}_all.deb" "$extract"
+          python3 "$extract/usr/share/eternal-cart-server/run_server.py" --help
 
       - name: Guardar os pacotes de Linux
         uses: actions/upload-artifact@v4
@@ -277,7 +332,7 @@ jobs:
             echo "1. \`eternal-cart-$VERSION-windows-x64-portable.zip\` - jogo portatil para Windows: descompacte e execute \`eternal-cart.exe\`, sem instalar."
             echo "2. \`eternal-cart-$VERSION-windows-x64-setup.exe\` - instalador do jogo para Windows (atalhos e desinstalador)."
             echo "3. \`eternal-cart-server-$VERSION-windows-x64.exe\` - servidor compilado para Windows (console; porta padrao 8765)."
-            echo "4. \`eternal-cart_${{ needs.version.outputs.deb-version }}_all.deb\` - jogo para Linux (Debian/Ubuntu): \`sudo apt install ./eternal-cart_*.deb\` e depois \`eternal-cart\`."
+            echo "4. \`eternal-cart_${{ needs.version.outputs.deb-version }}_amd64.deb\` - jogo para Linux (Debian/Ubuntu amd64), autossuficiente (Python+pygame embutidos, sem precisar de python3-pygame): \`sudo dpkg -i eternal-cart_*.deb\` ou \`sudo apt install ./eternal-cart_*.deb\`, e depois \`eternal-cart\`."
             echo "5. \`eternal-cart-server_${{ needs.version.outputs.deb-version }}_all.deb\` - servidor para Linux: \`sudo apt install ./eternal-cart-server_*.deb\` e depois \`eternal-cart-server\`."
             echo
             echo "Detalhes, acessibilidade do instalador com NVDA e o alerta do SmartScreen: veja RELEASE.md no repositorio."
