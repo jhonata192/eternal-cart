@@ -20,17 +20,22 @@ listas em texto puro, sem tabelas nem imagens.
 
 - Nome: Eternal Cart. "Eternal" é a corrida que nunca acaba, a vontade de
   correr mais uma volta; "Cart" é o kart, escrito com C de propósito.
-- Símbolo (v8): o KART manda. Um kart de perfil em silhueta espessa
-  (capacete branco de faixa dourada estreita e viseira, conectado ao
-  tronco inclinado para a frente pelo pescoço, braço até a mão no
-  volante, banco, chassi ciano baixo e duas rodas separadas por vão
-  livre na mesma linha de chão), sobre uma única trajetória curva sob
-  as rodas, metade ciano e metade dourada. Não há volta infinita em
-  argolas: a v7 lia como bola amarela flutuando sobre óculos e sumia
-  a 32 pixels. A trajetória é o "eternal" (a volta que continua) sem
-  competir com o kart. Provado a 32, 64 e 128 pixels: a 64/128 lê-se
-  kart de perfil; a 32 restam capacete, corpo e duas rodas. O símbolo
-  funciona sozinho, sem o nome, inclusive em tinta única.
+- Símbolo (v9): o KART inteiro, de perfil, desenhado primeiro para
+  16/32 pixels e só depois ampliado. Capacete branco com faixa
+  vermelha e viseira escura em cunha voltada para a frente, pescoço
+  e gola visíveis, tronco inclinado para a frente em macacão
+  vermelho — cor distinta do chassi ciano, para o piloto nunca
+  fundir com a carroceria —, braço até a luva branca no aro do
+  volante com coluna até o chassi, banco atrás do tronco, chassi
+  baixo com painel lateral claro e duas rodas (traseira maior) na
+  mesma linha de chão, com vão livre entre elas. Não há arco,
+  trajetória, swoosh nem argolas: versões anteriores liam como bola
+  sobre rampa ou anel planetário. Até 64 pixels de largura vale um
+  desenho simplificado próprio (formas maiores, sem detalhe fino),
+  não uma redução do grande. Conferido em folha de tamanhos: a
+  128/64 lê-se piloto de kart de perfil; a 32 restam capacete,
+  tronco vermelho, chassi ciano e duas rodas; a 16 restam as três
+  massas (capacete claro, tronco vermelho, base ciano com rodas).
 - Frase de assinatura: "Corrida acessível para todos". Ela resume o jogo:
   quem enxerga vê a corrida pseudo-3D completa e quem não enxerga dirige
   pelo som posicional e pela voz, na mesma corrida.
@@ -49,14 +54,13 @@ listas em texto puro, sem tabelas nem imagens.
 
 ## 2. O sistema de lockups do logo
 
-O logo tem no máximo dois elementos: o símbolo (kart sobre a trajetória) e o nome.
-Nada de bandeira, linhas de velocidade e kart disputando espaço — isso
-era o logo antigo e desmoronava nos tamanhos reais de uso. O nome é
-"ETERNAL" em branco e "CART" em dourado, exatamente do mesmo tamanho,
-retos e alinhados pela mesma grade, com contorno suave, extrusão escura
-e uma régua-base reta em dois trechos exatamente sob cada palavra
-(ciano sob ETERNAL, dourado sob CART), pontas alinhadas às bordas do
-texto: símbolo, nome e régua formam um conjunto só.
+O logo tem no máximo dois elementos: o símbolo (kart de perfil) e o
+nome. Nada de bandeira, linhas de velocidade e kart disputando
+espaço. O nome é "ETERNAL" em branco e "CART" em dourado, exatamente
+do mesmo tamanho e da mesma fonte, retos e alinhados pela mesma
+grade, com contorno suave, extrusão escura e uma régua-base dourada
+contínua sob o nome inteiro, pontas alinhadas às bordas do texto —
+sem sublinhados partidos bicolores.
 
 Lockups oficiais:
 
@@ -73,11 +77,11 @@ Lockups oficiais:
   `draw_logo`, que escolhe o compacto sozinho quando a proporção do
   retângulo é de 2,6 para 1 ou mais. Tamanho mínimo recomendado: 300
   por 84.
-- Símbolo isolado: kart sobre a trajetória curva, proporção de cerca
+- Símbolo isolado: kart de perfil, proporção de cerca
   de 1,6 para 1 (altura de 62 por cento da largura). Para ícone,
   avatar, favicon e marca d'água. Função: `draw_symbol`. Até 64
-  pixels de largura ela usa automaticamente a versão simplificada
-  (traço mais grosso, menos detalhe).
+  pixels de largura ela usa automaticamente o desenho simplificado
+  próprio (formas maiores, sem detalhe fino).
 - Quadrado: símbolo sobre o nome em duas linhas (ETERNAL sobre CART),
   para retângulos quase quadrados. `draw_logo` escolhe esse arranjo
   quando a proporção é menor que 1,25 para 1.
@@ -119,19 +123,15 @@ Regras de uso, sem exceção:
 - Não distorça: o símbolo mantém a proporção de 1,6 para 1 e o nome não é
   esticado. Para caber num espaço diferente, mude o retângulo e deixe
   `draw_logo` escolher o lockup pela proporção.
-- Não recolorir fora das variantes, não trocar a ordem das metades do
-  símbolo (ciano à esquerda, dourado à direita) e não acrescentar
-  elementos ao lockup.
+- Não recolorir fora das variantes e não acrescentar elementos
+  ao lockup (nada de arco, trajetória ou faixa sob o símbolo).
 
-O ícone do jogo (`draw_icon`) é o símbolo ocupando 98 por cento da
-largura do quadro, sobre azul-marinho de ponta a ponta, com moldura
-ciano a partir de 64 pixels e régua ciano/dourada na base a partir de
-48 (o quadriculado fica só na pista/linha de chegada). Em 48, 32 e 16
-pixels vale a versão simplificada: traço mais grosso e kart mais
-bold, legível sem virar borrão. Os arquivos `assets/icone.png` (512) e
-`assets/icone-256.png` até `assets/icone-16.png` são gerados um a um
-nesses tamanhos — a versão pequena é desenhada simplificada, não é só
-redução da grande.
+O ícone do jogo (`draw_icon`) é o símbolo ocupando 94 por cento da
+largura do quadro, centrado, sobre azul-marinho de ponta a ponta,
+com moldura discreta a partir de 64 pixels e nenhuma faixa na base.
+Em 48, 32 e 16 pixels vale o desenho simplificado próprio. Os
+arquivos `assets/icone.png` (512) e `assets/icone-256.png` até
+`assets/icone-16.png` são gerados um a um nesses tamanhos.
 
 ## 3. Paleta de cores oficial
 
@@ -218,16 +218,18 @@ ultrapassagens e posições pelo nome.
   do tamanho nominal (fonte 50 desenha letra maiúscula de 25 pixels).
   Por isso os tamanhos desta identidade são declarados em pixels
   REAIS de caixa-alta medidos no desenho de 1024 por 720, com o
-  nominal entre parênteses. Sistema da tela inicial (v8), medido na
-  fonte renderizada (caixa-alta / altura-x): logo 35, pergunta 28/21
+  nominal entre parênteses. Sistema da tela inicial (v9), medido na
+  fonte renderizada (caixa-alta / altura-x): pergunta 28/21
   (58 bold), título dos cartões 32/24 (64 bold), descrição 27/20
   (54 regular), etiqueta 26/19 (52 regular), selo SELECIONADO 22
-  (44 bold), rodapé 27/20 (54 regular), nota sem voz 23/17 (46
-  regular) com linha pequena 20/15 (40 regular). Contrastes WCAG
-  medidos: descrição focada 8,4 para 1, descrição não focada 11,5
-  para 1, etiqueta focada 6,6 para 1, etiqueta não focada 9,6 para
-  1, selo 11,9 para 1. O slogan do logo abaixo de 25 reais de
-  caixa-alta é omitido, nunca encolhido.
+  (44 bold), rodapé 27/20 (54 regular), nota sem voz: contexto
+  19/14 (38 regular) e solução 22/17 (44 bold). Uma família só
+  (freesansbold embutida), dois pesos. Contrastes WCAG medidos na
+  v9: descrição focada 11,1 para 1, descrição não focada 12,1 para
+  1, etiqueta focada 8,7 para 1, etiqueta não focada 10,1 para 1,
+  título focado 11,9 para 1, selo 11,9 para 1, solução da nota
+  16,6 para 1. O slogan do logo abaixo de 25 reais de caixa-alta é
+  omitido, nunca encolhido.
 - Caixa: títulos e rótulos em maiúsculas; frases e nomes de piloto em
   caixa normal, com acentos corretos em português.
 - Todo texto sobre fundo colorido leva contorno escuro ou painel
@@ -240,13 +242,16 @@ ultrapassagens e posições pelo nome.
 ## 5. Os karts
 
 O kart é desenhado de trás, como o jogador o vê na corrida pseudo-3D, pela
-função `draw_kart`. A silhueta é propositalmente simples e reconhecível de
-longe: rodas traseiras grandes e expostas com banda de rodagem, rodas
-dianteiras menores dentro das traseiras (perspectiva traseira), sidepods
-ligando a carroceria às rodas, placa de número na traseira, aerofólio
-com endplates laterais, piloto de macacão e capacete no padrão do
-piloto, com luvas brancas. Não há elipse de volante nem faixa na nuca do
-capacete: de trás, essas formas viravam ruído.
+função `draw_kart`. Vista traseira honesta: volante e viseira ficam
+à frente do piloto e não aparecem de costas. O que se vê é capacete
+oval com padrão do piloto e borda inferior, pescoço e gola, costas
+em macacão azul-marinho — cor distinta da carroceria em todos os
+pilotos — com cinto, braços dobrados com cotovelos para fora e
+luvas brancas indo para a frente, banco bucket com apoios laterais,
+rodas traseiras grandes e expostas com banda de rodagem e cubos,
+rodas dianteiras menores e mais altas para dentro, sidepods,
+aerofólio com endplates, escapamento único à direita da placa de
+número traseira.
 
 - Escala: `scale=1.0` desenha um kart de cerca de 205 por 165 pixels. O
   kart do jogador fica perto de 1.0, embaixo na tela; os oponentes
@@ -377,40 +382,46 @@ se move sozinho, devagar, atrás do logo.
   e chegada ganham a faixa quadriculada de `draw_checkered_strip`.
 - Resultados: painel com a classificação em texto grande, o kart do
   jogador em destaque com `draw_kart` e a posição final falada por voz.
-- Tela inicial (v8): cena hero noturna em perspectiva de ponto de
-  fuga único, sem faixa verde e sem lua. Uma fonte de luz só: o
-  refletor à direita, com cone terminando na poça de luz sobre a
-  pista, brilho no topo dos capacetes, luz de borda quente à direita
-  e sombras elípticas de contato esticadas para a esquerda; longe é
-  mais escuro e dessaturado. Pórtico como estrutura única: dois
-  suportes simétricos com base no chão, viga em treliça aberta e
-  painel central de luzes de largada com três vermelhas acesas e
-  duas apagadas (contagem em andamento; as luzes são sinal, não
-  iluminação). Três karts em vista traseira 3/4 na grade
-  desencontrada — 1 à frente à direita antes da linha de chegada
-  quadriculada (só dentro da pista), 2 atrás à esquerda, 3 inteiro
-  atrás no vão entre os dois — com vagas pintadas (laterais e linha
-  traseira) sob cada um. Piloto sentado: banco com encosto e abas,
-  tronco e ombros dentro do banco, braços dobrados com mãos de luva
-  no aro do volante visível na frente do tronco, motor com
-  escapamento à direita do banco, rodas dianteiras menores e mais
-  altas ligadas pelo flanco, eixo e placa montada no para-choque.
-  Pilhas de pneus à direita, longe do poste do refletor; sem
-  pinheiros. Coluna esquerda: logo, pergunta e nota secundária sem
-  voz em peso regular, menor que a pergunta, com a solução na frente
-  ("Sem voz sintetizada aqui. Com SIM, usa seu leitor de tela
-  (NVDA/Orca)."), sem sobrepor os karts. Cartões SIM/NÃO de
-  geometria fixa (460 por 144, x 36 e 528, y 492) nos dois estados:
-  nada muda de tamanho ao focar e as teclas S/N ficam alinhadas.
-  Foco sem depender de cor e sem ponteiro: anel duplo branco e
-  dourado, selo SELECIONADO com check na borda superior do cartão
-  (topo em y 472, abaixo do divisor em 448 e da linha de chegada) e
-  cartão focado mais claro; o não focado mantém texto de contraste
-  alto. ETERNAL e CART com o mesmo contorno, sem halo branco.
-  Rodapé em grade uniforme (margens de 36, espaçamentos iguais de
-  94 entre comandos), setas dentro da cápsula. Prints de validação
-  sempre identificados pelo estado: os dois focos em tamanho cheio
-  e cinza/50/25 por cento todos com o SIM focado.
+- Tela inicial (v9): cena hero noturna em perspectiva de ponto de
+  fuga único, sem estrelas, morros, pinheiros nem filetes neon.
+  Lógica de corrida coerente: três karts de costas na grade
+  desencontrada (1 à frente à direita, 2 atrás à esquerda, 3 atrás
+  no vão entre os dois), cada um sobre sua vaga pintada completa
+  (laterais, traseira e dianteira em perspectiva), todos atrás da
+  linha de chegada quadriculada, que fica à frente deles, só dentro
+  do asfalto, sob o pórtico. Zebra de segmentos alternados vermelho
+  fosco e branco fora do asfalto. Pórtico em treliça aberta com
+  suportes plantados nas bordas da pista na altura da linha e
+  painel central de luzes: três acesas (disco cheio com núcleo
+  claro) e duas apagadas (anel vazado), distinguíveis sem depender
+  só da cor. Uma fonte de luz só: refletor à direita, fora da
+  pista e afastado do kart 1, cone suave em camadas alinhado às
+  luminárias terminando na poça quente sobre a pista, borda quente
+  à direita dos karts, sombras projetadas e de contato para a
+  esquerda; longe é mais escuro. Piloto sentado: banco com encosto
+  e abas, pescoço e gola, ombros e costas em macacão de cor
+  distinta da carroceria (azul-marinho nos karts 1 e 2, roxo no 3),
+  braços dobrados com luvas brancas indo para a frente — sem
+  volante nem viseira à vista, porque de costas eles não existem.
+  Motor de um lado só, à direita do banco, com escapamento com
+  suporte; rodas dianteiras menores, mais altas e para dentro,
+  ligadas pelos flancos e pelo eixo dianteiro; placa de número
+  montada por hastes no para-choque. Uma pilha de pneus fora da
+  pista, longe do poste, sem faixa colorida. Coluna esquerda: logo,
+  pergunta e nota secundária com ícone de informação (não alerta),
+  contexto menor e solução em negrito ("Com SIM, usa seu leitor de
+  tela (NVDA/Orca)."), sem sobrepor a pista. Cartões SIM/NÃO de
+  geometria fixa (460 por 144, x 36 e 528, y 492) nos dois estados,
+  ícones na mesma base óptica e sem véu no não focado. Foco: um
+  anel dourado grosso único, selo SELECIONADO inteiro acima do
+  cartão (topo em y 450, sem encostar no título nem na tecla) e
+  cartão focado mais claro com contraste alto medido (descrição
+  focada 11,1 para 1). Rodapé em grade uniforme (margens de 36,
+  espaçamentos iguais entre comandos), setas dentro da cápsula.
+  Prints de validação sempre identificados pelo estado: os dois
+  focos em tamanho cheio e cinza/50/25 por cento todos com o SIM
+  focado, mais folha do símbolo em 320/192/128/64/32/16 e ícone em
+  128/64/48/32/16.
 
 ## 9. Guia de integração para o desenvolvedor do cliente
 
@@ -502,8 +513,8 @@ Arquivos gerados, todos desenhados por código e redistribuíveis:
 - `logo.png`, 1200 por 520, fundo transparente: lockup principal com
   painel embutido, pronto para divulgação sobre qualquer fundo.
 - `logo-compacto.png`, 1160 por 316: lockup compacto horizontal.
-- `logo-simbolo.png`, 800 por 464, fundo transparente: só a volta
-  infinita.
+- `logo-simbolo.png`, 800 por 464, fundo transparente: só o kart
+  de perfil.
 - `logo-claro.png`, 1160 por 316, fundo transparente: variante para
   fundo claro, sem painel.
 - `logo-mono.png`, 1160 por 316, fundo transparente: variante
@@ -512,8 +523,8 @@ Arquivos gerados, todos desenhados por código e redistribuíveis:
   azul-marinho.
 - `icone.png`, 512 por 512, e `icone-256.png`, `icone-128.png`,
   `icone-64.png`, `icone-48.png`, `icone-32.png` e `icone-16.png`:
-  ícone do jogo em cada escala, com versão simplificada desenhada de
-  verdade em 48, 32 e 16.
+  ícone do jogo em cada escala, com desenho simplificado próprio
+  em 48, 32 e 16.
 - `kart-azul.png` até `kart-verde-limao.png`, 440 por 360, fundo
   transparente: um kart de cada piloto, com padrão, capacete e número.
 - `kart-azul-turbo.png`, 440 por 580 (canvas alto para as chamas), e
