@@ -696,7 +696,19 @@ def _one_pole_lowpass_channel(samples, channel, frames, cutoff):
         rate = _SAMPLE_RATE / decimation
     else:
         data, rate = [float(v) for v in chan], float(_SAMPLE_RATE)
-    alpha = 1.0 - math.exp(-2.0 * math.pi * min(cutoff, rate * 0.45) / rate)
+    effective = cutoff
+    if decimation > 1:
+        # Compensa a atenuação da caixa anti-alias no corte para a
+        # resposta combinada ficar em -3 dB em fc (sem isso, -3,8 dB
+        # em fc=450 Hz no caminho sem numpy).
+        denom = decimation * math.sin(math.pi * cutoff / _SAMPLE_RATE)
+        ma_gain = abs(math.sin(math.pi * cutoff * decimation
+                               / _SAMPLE_RATE) / denom) if denom else 1.0
+        target_power = 0.5 / max(ma_gain * ma_gain, 1e-9)
+        if target_power < 1.0:
+            effective = cutoff / math.sqrt(1.0 / target_power - 1.0)
+    alpha = 1.0 - math.exp(
+        -2.0 * math.pi * min(effective, rate * 0.45) / rate)
     state = 0.0
     filtered = []
     for value in data:
