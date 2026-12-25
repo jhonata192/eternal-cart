@@ -671,5 +671,181 @@ class TestJudgeRegressionsHeadless(unittest.TestCase):
         self.assertTrue(fake._render3d_failed)
 
 
+class TestPolishRegressions(unittest.TestCase):
+    """Polimento pós-aprovação 7,8 (meta-julgamento: óleo, auto, medium)."""
+
+    def test_auto_starts_low_and_reacts_in_few_frames(self):
+        renderer = render3d.Renderer3D()
+        self.assertEqual(
+            render3d.AUTO_LEVELS[renderer._auto_level], "low")
+        # Lentidão sustentada: alívio em poucos quadros, não em 96.
+        for _ in range(5):
+            renderer._adapt(60.0)
+        self.assertLess(renderer._auto_effective_scale(), 0.55)
+        for _ in range(8):
+            renderer._adapt(60.0)
+        self.assertEqual(
+            render3d.AUTO_LEVELS[renderer._auto_level], "minimo")
+        # Máquina rápida: low -> medium em 12 quadros, high em 72.
+        fast = render3d.Renderer3D()
+        for _ in range(12):
+            fast._adapt(5.0)
+        self.assertEqual(
+            render3d.AUTO_LEVELS[fast._auto_level], "medium")
+        for _ in range(60):
+            fast._adapt(5.0)
+        self.assertEqual(render3d.AUTO_LEVELS[fast._auto_level], "high")
+        self.assertEqual(fast._auto_scale, 1.0)
+
+    def test_auto_level_change_preserves_effective_scale(self):
+        # Sem reset de escala: sob lentidão a resolução efetiva nunca
+        # sobe ao trocar de degrau; sob rapidez, nunca cai.
+        renderer = render3d.Renderer3D()
+        renderer._auto_level = render3d.AUTO_LEVELS.index("medium")
+        renderer._auto_scale = 0.55
+        previous = renderer._auto_effective_scale()
+        for _ in range(80):
+            renderer._adapt(45.0)
+            effective = renderer._auto_effective_scale()
+            self.assertLessEqual(effective, previous + 1e-9)
+            previous = effective
+        self.assertEqual(
+            render3d.AUTO_LEVELS[renderer._auto_level], "minimo")
+        for _ in range(400):
+            renderer._adapt(4.0)
+            effective = renderer._auto_effective_scale()
+            self.assertGreaterEqual(effective, previous - 1e-9)
+            previous = effective
+        self.assertEqual(
+            render3d.AUTO_LEVELS[renderer._auto_level], "high")
+
+    def test_auto_single_hitch_does_not_plunge(self):
+        renderer = render3d.Renderer3D()
+        renderer._adapt(60.0)  # engasgo isolado
+        for _ in range(11):
+            renderer._adapt(6.0)
+        self.assertGreaterEqual(renderer._auto_scale, 1.0)
+        self.assertIn(render3d.AUTO_LEVELS[renderer._auto_level],
+                      ("low", "medium"))
+
+    def test_flame_geometry_clears_number_digits(self):
+        # Topo da chama abaixo da base dos dígitos (0,605 no kart).
+        self.assertLess(render3d._FLAME_Y + render3d._FLAME_RADIUS, 0.605)
+        self.assertGreater(render3d._FLAME_X, 0.3)  # flanqueia a placa
+
+    def test_gantry_banner_is_checker_only(self):
+        # Fundo vai na estrutura; a malha da faixa é só quadriculado
+        # (senão o centroide do fundo cobre os quadrados da direita).
+        banner = render3d.build_scenery_mesh("gantry-banner")
+        materials = {face.material for face in banner.faces}
+        self.assertEqual(materials,
+                         {"quadriculado", "quadriculado-claro"})
+        frame = render3d.build_scenery_mesh("gantry-frame")
+        self.assertIn("faixa-fundo",
+                      {face.material for face in frame.faces})
+        full = render3d.build_scenery_mesh("gantry")
+        self.assertEqual(full.polygon_count,
+                         frame.polygon_count + banner.polygon_count)
+        self.assertGreater(full.signed_volume(), 0.0)
+
+
+@unittest.skipIf(pygame is None, "pygame não instalado")
+class TestPolishRegressionsHeadless(unittest.TestCase):
+    setUpClass = classmethod(TestRenderHeadless.setUpClass.__func__)
+    render = TestRenderHeadless.render
+    pixels = staticmethod(TestRenderHeadless.pixels)
+    count_color = staticmethod(TestRenderHeadless.count_color)
+
+    def test_medium_costs_much_less_than_high(self):
+        # Grade cheia: medium <= 82% das faces do high (antes ~95%),
+        # ainda acima do low, com oponentes longe no LOD barato.
+        opponents = [_opponent(name="P%d" % i, distance=606 + i * 2.2,
+                               lateral=-0.7 + i * 0.18, color_index=i + 1)
+                     for i in range(8)]
+        view = _view(self.tracks[0], 0, opponents=opponents)
+        _s, low = self.render(view, size=(1024, 720), quality="low")
+        _s, medium = self.render(view, size=(1024, 720),
+                                 quality="medium")
+        _s, high = self.render(view, size=(1024, 720), quality="high")
+        self.assertLess(medium["faces_processed"],
+                        high["faces_processed"] * 0.82)
+        self.assertGreater(medium["faces_processed"],
+                           low["faces_processed"])
+        self.assertGreaterEqual(
+            sum(1 for lod in medium["kart_lods"] if lod == 2), 3)
+        self.assertEqual(medium["kart_lods"][-1], 0)  # jogador detalhado
+
+    def test_oil_readable_at_decision_distance(self):
+        # Poça a 32 m (~1 s a 34 m/s): massa violeta com brilho claro
+        # bem acima do ruído da cena sem óleo.
+        def violet(surface):
+            return self.count_color(
+                surface,
+                lambda c: c[2] > 110 and c[2] > c[0] + 25 and c[0] > c[1],
+                region=(250, 300, 780, 520))
+        with_oil, _ = self.render(
+            _view(self.tracks[0], 0, lateral=0.0,
+                  pools=[{"distance": 632.0, "lateral": -0.2}]),
+            size=(1024, 720), quality="high")
+        without, _ = self.render(
+            _view(self.tracks[0], 0, lateral=0.0),
+            size=(1024, 720), quality="high")
+        # count_color amostra de 2 em 2 px: >40 amostras = >160 px.
+        self.assertGreater(violet(with_oil), 40)
+        self.assertEqual(violet(without), 0)
+        # Alto contraste: contorno amarelo também aparece.
+        contrast, _ = self.render(
+            _view(self.tracks[0], 0, lateral=0.0,
+                  pools=[{"distance": 616.0, "lateral": -0.2}]),
+            size=(1024, 720), quality="high", high_contrast=True)
+        yellow = self.count_color(
+            contrast, lambda c: c[0] > 200 and c[1] > 170 and c[2] < 90,
+            region=(300, 320, 720, 480))
+        self.assertGreater(yellow, 5)
+
+    def test_boost_flame_does_not_cover_number(self):
+        # Oponente em boost a 9 m: dígitos escuros da placa continuam
+        # visíveis (antes a chama apagava a placa inteira).
+        def dark_digit_pixels(surface):
+            return self.count_color(
+                surface, lambda c: max(c) < 60,
+                region=(470, 385, 560, 445))
+        plain, _ = self.render(
+            _view(self.tracks[0], 0, lateral=0.0,
+                  opponents=[_opponent(distance=609.0, lateral=0.0)]),
+            size=(1024, 720), quality="high")
+        boosted, _ = self.render(
+            _view(self.tracks[0], 0, lateral=0.0,
+                  opponents=[_opponent(distance=609.0, lateral=0.0,
+                                       boost=1.0)]),
+            size=(1024, 720), quality="high")
+        self.assertNotEqual(self.pixels(plain), self.pixels(boosted))
+        self.assertGreaterEqual(dark_digit_pixels(boosted),
+                                dark_digit_pixels(plain) * 0.6)
+        orange = self.count_color(
+            boosted, lambda c: c[0] > 200 and 60 < c[1] < 170
+            and c[2] < 80, region=(430, 380, 600, 500))
+        self.assertGreater(orange, 20)  # chama continua visível
+
+    def test_gantry_checker_and_start_line_both_sides(self):
+        track = self.tracks[0]
+        surface, _ = self.render(
+            _view(track, 0, distance=track.lap_length - 38.0,
+                  lateral=0.0),
+            size=(1024, 720), quality="high")
+        for region in ((400, 250, 505, 300), (520, 250, 625, 300)):
+            white = self.count_color(
+                surface, lambda c: min(c) > 215, region=region)
+            black = self.count_color(
+                surface, lambda c: max(c) < 45, region=region)
+            self.assertGreater(white, 8, region)
+            self.assertGreater(black, 8, region)
+        # Linha de largada: quadriculado + filetes dourados na pista.
+        gold = self.count_color(
+            surface, lambda c: c[0] > 200 and c[1] > 160 and c[2] < 110,
+            region=(350, 330, 680, 380))
+        self.assertGreater(gold, 5)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -141,24 +141,31 @@ _FALLBACK_THEME = {
 
 #: Níveis de qualidade: distância de desenho, passo da fita da pista,
 #: espaçamento do cenário, distância do LOD completo dos karts e teto de
-#: objetos de cenário por quadro.
+#: objetos de cenário por quadro. O medium é um degrau de verdade
+#: (~3/4 das faces do high na grade cheia): oponente além de 15 m já
+#: entra no LOD longe (identidade preservada) e estrada/cenário/caixas
+#: simplificam mais cedo — antes ele processava ~95% das faces do high.
 QUALITY_LEVELS = {
     # Degrau abaixo do low: o auto não fica preso no piso quando nem o
     # low sustenta o quadro (máquina fraca / grade cheia).
     "minimo": {"draw_distance": 115.0, "step": 7.5,
                "scenery_spacing": 72.0, "kart_detail": 10.0,
                "max_scenery": 5, "label_distance": 40.0, "label_max": 3,
-               "render_scale": 0.42},
+               "render_scale": 0.42, "scenery_detail": 18.0,
+               "box_detail": 35.0},
     "low": {"draw_distance": 145.0, "step": 5.8, "scenery_spacing": 56.0,
             "kart_detail": 14.0, "max_scenery": 8, "label_distance": 50.0,
-            "label_max": 3, "render_scale": 0.55},
-    "medium": {"draw_distance": 225.0, "step": 3.6,
-               "scenery_spacing": 40.0, "kart_detail": 30.0,
-               "max_scenery": 16, "label_distance": 65.0, "label_max": 4,
-               "render_scale": 0.75},
+            "label_max": 3, "render_scale": 0.55, "scenery_detail": 26.0,
+            "box_detail": 50.0},
+    "medium": {"draw_distance": 205.0, "step": 4.2,
+               "scenery_spacing": 46.0, "kart_detail": 15.0,
+               "max_scenery": 12, "label_distance": 65.0, "label_max": 4,
+               "render_scale": 0.75, "scenery_detail": 26.0,
+               "box_detail": 60.0},
     "high": {"draw_distance": 320.0, "step": 2.8, "scenery_spacing": 32.0,
              "kart_detail": 42.0, "max_scenery": 26,
-             "label_distance": 85.0, "label_max": 4, "render_scale": 1.0},
+             "label_distance": 85.0, "label_max": 4, "render_scale": 1.0,
+             "scenery_detail": 38.0, "box_detail": 95.0},
 }
 #: Escada do modo automático, do mais leve ao mais pesado.
 AUTO_LEVELS = ("minimo", "low", "medium", "high")
@@ -941,6 +948,15 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
     return b.mesh
 
 
+#: Chama do turbo: centro/raio no referencial do kart. O topo da
+#: chama (0,38 + 0,22 = 0,60) fica ABAIXO da base dos dígitos da
+#: placa traseira (0,605) e o centro sai para os lados: as duas
+#: chamas flanqueiam o número em vez de cobri-lo (antes um borrão
+#: laranja único apagava a placa do oponente em boost).
+_FLAME_X = 0.38
+_FLAME_Y = 0.38
+_FLAME_RADIUS = 0.22
+
 #: Posições (x, y, z), raio e largura das rodas no kart.
 WHEEL_LAYOUT = (
     # (x, y, z, raio, largura, dianteira?)
@@ -1110,32 +1126,61 @@ def _lighthouse(b, detail):
            segments=10 if detail else 8)
 
 
-def _gantry(b, detail):
+def _gantry_banner(b):
+    """Faixa quadriculada do pórtico, larga e emissiva dos dois lados.
+
+    Malha separada da estrutura de propósito: no painter's algorithm o
+    centroide da caixa da faixa ordenava depois dos quadrados da
+    direita e cobria metade do quadriculado (a faixa lia como um
+    retângulo cinza). O renderizador desenha esta malha com viés de
+    profundidade próprio, depois da estrutura. Preto E branco são
+    quads emissivos: o branco não vira cinza sombreado à distância.
+    """
+    # Só os quadrados aqui: fundo/filetes vão na malha da estrutura,
+    # senão o centroide da caixa do fundo cobre os quadrados da
+    # direita mesmo dentro da mesma malha (painter's algorithm).
+    squares, rows = 14, 2
+    width, height = 12.4, 1.34
+    for i in range(squares):
+        for row in range(rows):
+            x = -width / 2 + width * (i + 0.5) / squares
+            y = 5.92 - height / 2 + height * (row + 0.5) / rows
+            hw, hh = width / squares / 2 - 0.012, height / rows / 2 - 0.012
+            dark = (i + row) % 2 == 0
+            b.quad([(x - hw, y - hh, -0.1), (x - hw, y + hh, -0.1),
+                    (x + hw, y + hh, -0.1), (x + hw, y - hh, -0.1)],
+                   (14, 14, 20) if dark else (248, 248, 250),
+                   "quadriculado" if dark else "quadriculado-claro")
+
+
+def _gantry(b, detail, banner=True):
     """Pórtico de largada/chegada sobre a pista (largura da pista)."""
     for side in (-1, 1):
-        b.box((side * (ROAD_HALF_WIDTH + 1.2), 3.4, 0), (0.55, 6.8, 0.55),
-              (40, 46, 66), "torre")
-        b.box((side * (ROAD_HALF_WIDTH + 1.2), 0.4, 0), (1.3, 0.8, 1.3),
-              (60, 66, 86), "base")
-    b.box((0, 6.9, 0), (2 * ROAD_HALF_WIDTH + 3.4, 0.7, 0.6),
-          (40, 46, 66), "viga")
-    b.box((0, 6.05, -0.1), (9.6, 1.05, 0.18), _WHITE, "faixa")
-    squares = 12
-    for i in range(squares):
-        for row in range(2):
-            if (i + row) % 2:
-                continue
-            x = -4.4 + i * 0.8
-            y = 5.8 + row * 0.5
-            b.quad([(x - 0.39, y - 0.24, -0.22), (x - 0.39, y + 0.24, -0.22),
-                    (x + 0.39, y + 0.24, -0.22), (x + 0.39, y - 0.24, -0.22)],
-                   (18, 18, 24), "quadriculado")
+        tower_x = side * (ROAD_HALF_WIDTH + 1.2)
+        b.box((tower_x, 3.4, 0), (0.6, 6.8, 0.6), (34, 40, 60), "torre")
+        # Listra clara na frente da torre: separa o pórtico da colina.
+        b.box((tower_x, 3.4, -0.32), (0.2, 6.8, 0.06), _WHITE, "filete")
+        b.box((tower_x, 0.4, 0), (1.35, 0.8, 1.35), (60, 66, 86), "base")
+        b.box((tower_x, 0.86, -0.5), (1.0, 0.14, 0.4), _GOLD, "filete")
+    b.box((0, 6.95, 0), (2 * ROAD_HALF_WIDTH + 3.6, 0.75, 0.65),
+          (34, 40, 60), "viga")
+    b.box((0, 6.95, -0.36), (2 * ROAD_HALF_WIDTH + 3.6, 0.18, 0.06),
+          _GOLD, "filete")
+    # Fundo e filetes da faixa (estrutura); quadrados são malha à parte.
+    b.box((0, 5.92, 0), (12.7, 1.5, 0.16), (16, 18, 28), "faixa-fundo")
+    for trim_y in (6.72, 5.12):
+        b.box((0, trim_y, -0.04), (12.7, 0.14, 0.2), _GOLD, "filete")
+    if banner:
+        _gantry_banner(b)
 
 
 _SCENERY_BUILDERS = {
     "tree": _tree, "pine": _pine, "palm": _palm, "lamp": _lamp,
     "rock": _rock, "bush": _bush, "tires": _tires,
     "lighthouse": _lighthouse, "gantry": _gantry,
+    # Partes do pórtico p/ o renderizador ordenar faixa após estrutura.
+    "gantry-frame": lambda b, detail: _gantry(b, detail, banner=False),
+    "gantry-banner": lambda b, detail: _gantry_banner(b),
 }
 
 
@@ -1767,7 +1812,8 @@ def _theme_light(theme):
 
 
 _EMISSIVE_MATERIALS = frozenset(
-    ("placa-numero", "numero", "placa", "seta", "filete"))
+    ("placa-numero", "numero", "placa", "seta", "filete",
+     "quadriculado", "quadriculado-claro"))
 
 
 class _FaceBatch:
@@ -2138,10 +2184,15 @@ class Renderer3D:
         self._color_cache = {}
         self._buffer_cache = {}
         self._quit_registered = False
-        self._auto_level = AUTO_LEVELS.index("medium")
+        # Auto começa em low e SOBE se a máquina aguentar: começar em
+        # medium punia máquina fraca nos primeiros segundos, justo na
+        # largada com a grade cheia. A promoção é rápida (ver _adapt).
+        self._auto_level = AUTO_LEVELS.index("low")
         self._auto_scale = 1.0  # escala dinâmica dentro do nível
         self._frame_ema_ms = None
         self._frames_since_change = 0
+        self._slow_streak = 0  # quadros lentos seguidos (anti-engasgo)
+        self._auto_warmup = 3  # quadros de cache não contam p/ o auto
         self.last_stats = None
 
     def clear_caches(self):
@@ -2395,13 +2446,15 @@ class Renderer3D:
             # perto, perfil completo subdividido (ordem do painter);
             # longe, grama/asfalto/grama bastam e cortam ~80% das
             # faces do terreno, que dominavam o quadro.
-            far_at = {"minimo": 55.0, "low": 70.0, "medium": 100.0,
+            far_at = {"minimo": 50.0, "low": 65.0, "medium": 78.0,
                       "high": 130.0}[quality_name]
+            full_at = {"minimo": 16.0, "low": 20.0, "medium": 22.0,
+                       "high": 30.0}[quality_name]
             if frame.offset > far_at:
                 strips = ((0, _ASPHALT_STRIP, "grass"),
                           (_ASPHALT_STRIP, _ASPHALT_STRIP + 1, "asphalt"),
                           (_ASPHALT_STRIP + 1, len(_PROFILE) - 1, "grass"))
-            elif frame.offset > 30.0:
+            elif frame.offset > full_at:
                 strips = ((0, 4, "grass"), (4, 6, "dirt"),
                           (6, 7, "rumble"), (7, 8, "line"),
                           (_ASPHALT_STRIP, _ASPHALT_STRIP + 1, "asphalt"),
@@ -2448,26 +2501,43 @@ class Renderer3D:
             if rel < -16.0 or rel > centerline.offsets[-1]:
                 continue
             frame = centerline.frame_at(rel)
-            squares = 10
-            for row in range(2):
+            # Quadriculado fundo (3 fileiras), emissivo e emoldurado
+            # por filetes claros: a 40 m a linha antiga era um fio de
+            # traços; agora lê como faixa de chegada de longe e de
+            # noite, sem depender só do contraste com o asfalto.
+            squares, rows, row_depth = 12, 3, 1.15
+            total_depth = rows * row_depth
+            for edge in (-total_depth / 2 - 0.32, total_depth / 2 + 0.05):
+                batch.add_world_polygon([
+                    frame.point(-ROAD_HALF_WIDTH, 0.018, edge),
+                    frame.point(-ROAD_HALF_WIDTH, 0.018, edge + 0.27),
+                    frame.point(ROAD_HALF_WIDTH, 0.018, edge + 0.27),
+                    frame.point(ROAD_HALF_WIDTH, 0.018, edge)],
+                    (255, 214, 64), depth_bias=-0.48, emissive=True)
+            for row in range(rows):
                 for i in range(squares):
                     left = -ROAD_HALF_WIDTH + 2 * ROAD_HALF_WIDTH * i / squares
                     right = left + 2 * ROAD_HALF_WIDTH / squares
-                    color = (18, 18, 24) if (i + row) % 2 == 0 \
-                        else (245, 245, 245)
-                    ahead0 = -1.2 + row * 1.2
+                    color = (12, 12, 18) if (i + row) % 2 == 0 \
+                        else (250, 250, 252)
+                    ahead0 = -total_depth / 2 + row * row_depth
                     batch.add_world_polygon([
                         frame.point(left, 0.02, ahead0),
-                        frame.point(left, 0.02, ahead0 + 1.2),
-                        frame.point(right, 0.02, ahead0 + 1.2),
+                        frame.point(left, 0.02, ahead0 + row_depth),
+                        frame.point(right, 0.02, ahead0 + row_depth),
                         frame.point(right, 0.02, ahead0)],
-                        color, depth_bias=-0.5)
+                        color, depth_bias=-0.5, emissive=True)
             if rel > -10.0:
-                mesh = self._scenery_mesh("gantry", True)
+                # Estrutura e faixa em malhas separadas: a faixa entra
+                # com viés maior p/ nunca ser coberta pela própria
+                # caixa (centroide do painter apagava a metade direita).
                 basis = _basis_from_rotation(frame)
                 matrix, translation = _instance_matrix(
                     batch.camera, *basis, frame.point(0.0, 0.0))
-                batch.add_mesh(mesh, matrix, translation, depth_bias=-0.1)
+                batch.add_mesh(self._scenery_mesh("gantry-frame", True),
+                               matrix, translation, depth_bias=-0.1)
+                batch.add_mesh(self._scenery_mesh("gantry-banner", True),
+                               matrix, translation, depth_bias=-0.42)
 
 
     # -- cenário, caixas, óleo --------------------------------------------------
@@ -2588,7 +2658,7 @@ class Renderer3D:
             else:
                 height = _terrain_height(theme, frame.distance, lateral)
             origin = frame.point(lateral, height - 0.05)
-            detail = rel < 38.0
+            detail = rel < quality.get("scenery_detail", 38.0)
             mesh = self._scenery_mesh(kind, detail, direction)
             basis = _basis_from_rotation(frame, yaw=yaw, scale=scale)
             matrix, translation = _instance_matrix(
@@ -2600,7 +2670,8 @@ class Renderer3D:
             placed.append((kind, round(lateral, 2), round(rel, 1)))
         return len(placed), tuple(placed)
 
-    def _add_item_boxes(self, batch, centerline, now, reduce_motion):
+    def _add_item_boxes(self, batch, centerline, now, reduce_motion,
+                        quality=None):
         """Caixas de item nas posições reais da física (400 + 800k m)."""
         player_distance = centerline.center_distance
         draw_distance = centerline.offsets[-1]
@@ -2630,16 +2701,30 @@ class Renderer3D:
                                                  pitch=pitch, scale=1.32)
                     matrix, translation = _instance_matrix(
                         batch.camera, *basis, origin)
-                    batch.add_mesh(mesh_detail if rel < 95.0 else mesh_far,
+                    box_detail = (quality or {}).get("box_detail", 95.0)
+                    batch.add_mesh(
+                        mesh_detail if rel < box_detail else mesh_far,
                                    matrix, translation, emissive=True,
                                    depth_bias=-0.2)
                     centers.append(origin)
             box_distance += 800.0
         return centers
 
-    def _add_oil(self, batch, centerline, pools, player_distance):
-        """Poça de óleo grande e legível: aro roxo, centro quase preto
-        e reflexo claro — não um borrão escuro no asfalto."""
+    def _add_oil(self, batch, centerline, pools, player_distance,
+                 high_contrast=False):
+        """Poça de óleo legível à distância, não um fio escuro.
+
+        Deitada no asfalto, a perspectiva achata a poça: o que lê de
+        longe é CONTORNO e BRILHO, não o centro. Camadas emissivas:
+        aro externo claro (quase branco-lavanda; amarelo no alto
+        contraste), aro violeta grosso, centro roxo bem escuro mas
+        não preto, e dois reflexos especulares alongados no sentido
+        da pista. Forma irregular e maior que a física sugere, como
+        item de jogo — quem joga pelo áudio não perde nada e quem vê
+        desvia a tempo. Só +3 polígonos por poça.
+        """
+        outline = (255, 230, 0) if high_contrast else (226, 214, 255)
+        rim = (168, 92, 255) if not high_contrast else (190, 110, 255)
         for pool in pools:
             rel = pool["distance"] - player_distance
             if rel < -10.0 or rel > centerline.offsets[-1]:
@@ -2647,27 +2732,35 @@ class Renderer3D:
             frame = centerline.frame_at(rel)
             center_lat = pool["lateral"] * ROAD_HALF_WIDTH
             rng = random.Random(int(pool["distance"] * 10) + 77)
-            points = []
-            for step in range(12):
-                angle = -step / 12 * math.tau
-                radius = rng.uniform(0.78, 1.12)
-                points.append(frame.point(
-                    center_lat + math.cos(angle) * 2.05 * radius, 0.025,
-                    math.sin(angle) * 2.5 * radius))
-            batch.add_world_polygon(points, (140, 96, 235),
-                                    depth_bias=-0.55, emissive=True)
-            inner = [frame.point(
-                center_lat + math.cos(step / 12 * math.tau) * 1.78,
-                0.035, -math.sin(step / 12 * math.tau) * 2.18)
-                for step in range(12)]
-            batch.add_world_polygon(inner, (20, 17, 42), depth_bias=-0.62)
-            # Reflexo especular deslocado (lê como líquido).
-            shine = [frame.point(
-                center_lat - 0.55 + math.cos(step / 8 * math.tau) * 0.85,
-                0.045, 0.55 - math.sin(step / 8 * math.tau) * 0.5)
-                for step in range(8)]
-            batch.add_world_polygon(shine, (210, 202, 255),
-                                    depth_bias=-0.68, emissive=True)
+            wobble = [rng.uniform(0.82, 1.14) for _ in range(14)]
+
+            def blob(rx, rz, height, bias, color, emissive=True):
+                points = []
+                for step in range(14):
+                    angle = -step / 14 * math.tau
+                    radius = wobble[step]
+                    points.append(frame.point(
+                        center_lat + math.cos(angle) * rx * radius,
+                        height, math.sin(angle) * rz * radius))
+                batch.add_world_polygon(points, color, depth_bias=bias,
+                                        emissive=emissive)
+
+            blob(2.75, 3.4, 0.022, -0.52, outline)    # contorno claro
+            blob(2.38, 3.0, 0.03, -0.56, rim)         # aro violeta
+            # Centro violeta escuro EMISSIVO: preto/cinza fundia com o
+            # asfalto e a poça lia como fio; assim a massa inteira da
+            # poça é colorida e lê na distância de decisão (~30 m).
+            blob(1.9, 2.45, 0.038, -0.62, (52, 34, 104))
+            # Reflexos: faixas claras alongadas (lê como líquido).
+            for dx, dz, rx, rz, color in (
+                    (-0.62, 0.72, 0.78, 1.05, (240, 236, 255)),
+                    (0.55, -0.85, 0.5, 0.72, (196, 178, 255))):
+                shine = [frame.point(
+                    center_lat + dx + math.cos(step / 10 * math.tau) * rx,
+                    0.05, dz - math.sin(step / 10 * math.tau) * rz)
+                    for step in range(10)]
+                batch.add_world_polygon(shine, color, depth_bias=-0.7,
+                                        emissive=True)
 
     # -- karts ------------------------------------------------------------------
     def _add_kart(self, batch, centerline, kart, player_distance, now,
@@ -2740,23 +2833,31 @@ class Renderer3D:
                 batch.camera, *wheel_basis, wheel_origin)
             batch.add_mesh(wheel_mesh, matrix, translation,
                            depth_bias=-0.45)
-        # Chamas do turbo: cone externo laranja + núcleo amarelo,
-        # grandes o bastante para ler a 20 m (antes eram um fio).
+        # Chamas do turbo: dois cones laranja + núcleo amarelo,
+        # baixos, afastados e abertos para fora, flanqueando a placa
+        # do número sem cobri-la (ver _FLAME_*). O tremor mexe só no
+        # COMPRIMENTO (eixo forward), nunca no raio: a chama não
+        # cresce por cima dos dígitos no pico do flicker.
         if kart["boost"] > 0:
             flame = self._mesh("flame", lambda: _Builder("chama").cone(
-                (0, 0, -0.62), 0.31, 1.5, (255, 96, 16), "chama",
-                axis=(0, 0, -1), segments=8).mesh)
+                (0, 0, -0.58), _FLAME_RADIUS, 1.45, (255, 96, 16),
+                "chama", axis=(0, 0, -1), segments=7).mesh)
             core = self._mesh("flame-core", lambda: _Builder("chama").cone(
-                (0, 0, -0.42), 0.15, 1.0, (255, 222, 80), "chama",
-                axis=(0, 0, -1), segments=8).mesh)
+                (0, 0, -0.4), 0.105, 0.95, (255, 222, 80), "chama",
+                axis=(0, 0, -1), segments=7).mesh)
             for side in (-1, 1):
                 flicker = 1.0 if reduce_motion else \
-                    0.85 + 0.4 * abs(math.sin(now * 39.0 + side * 2.0))
+                    0.82 + 0.38 * abs(math.sin(now * 39.0 + side * 2.0))
                 flame_origin = _add(origin, _add(
-                    _scale(right, side * 0.3),
-                    _add(_scale(up, 0.46), _scale(forward, -1.52))))
-                flame_basis = _basis_from_rotation(
-                    frame, yaw=yaw, scale=flicker)
+                    _scale(right, side * _FLAME_X),
+                    _add(_scale(up, _FLAME_Y),
+                         _scale(forward, -1.5))))
+                # Aberta para fora e levemente para baixo, longe da
+                # placa: yaw contrário ao lado gira a ponta p/ fora.
+                f_right, f_up, f_forward = _basis_from_rotation(
+                    frame, yaw=yaw - side * 0.17, pitch=-0.1)
+                flame_basis = (f_right, f_up,
+                               _scale(f_forward, flicker))
                 for flame_mesh in (flame, core):
                     matrix, translation = _instance_matrix(
                         batch.camera, *flame_basis, flame_origin)
@@ -3051,9 +3152,9 @@ class Renderer3D:
             batch, centerline, theme_obj, quality_cfg,
             _track_seed(track_obj), player_lateral_m=lateral_m)
         item_centers = self._add_item_boxes(batch, centerline, now,
-                                            reduce_motion)
+                                            reduce_motion, quality_cfg)
         self._add_oil(batch, centerline, state["pools"],
-                      player["distance"])
+                      player["distance"], high_contrast)
         placed_karts = []
         # Oponentes visíveis (perto demais, no máximo 5, sem parede de
         # karts tapando a pista na largada — mesma regra do pseudo-3D).
@@ -3090,7 +3191,12 @@ class Renderer3D:
 
         frame_ms = (_time.perf_counter() - frame_started) * 1000.0
         if requested == "auto":
-            self._adapt(frame_ms)
+            if self._auto_warmup > 0:
+                # Primeiros quadros pagam céu/malhas/fontes em cache;
+                # sem isto o auto despencava por custo único de partida.
+                self._auto_warmup -= 1
+            else:
+                self._adapt(frame_ms)
         stats = {
             "drawn": True,
             "polygons": polygons,
@@ -3123,36 +3229,70 @@ class Renderer3D:
         self.last_stats = stats
         return stats
 
-    def _adapt(self, frame_ms):
-        """Qualidade automática com histerese e escala dinâmica.
+    def _auto_effective_scale(self):
+        """Resolução interna efetiva: escala do nível x escala dinâmica."""
+        level = AUTO_LEVELS[self._auto_level]
+        return QUALITY_LEVELS[level]["render_scale"] * self._auto_scale
 
-        Escada minimo<low<medium<high; dentro do nível, a escala de
-        resolução interna desce até 0,45x antes de trocar de degrau e
-        sobe de volta antes de promover. Assim o auto nunca fica
-        preso no piso com quadro lento: sempre há um corte a mais.
+    def _set_auto_level(self, new_level):
+        """Troca de degrau PRESERVANDO a resolução efetiva.
+
+        Antes a escala dinâmica resetava para 1,0 ao trocar de nível:
+        medium a 0,75x0,55=0,41 virava low a 0,55x1,0=0,55 — a
+        resolução SUBIA justamente quando a máquina estava sofrendo,
+        e o quadro seguinte pagava o pico. Agora o novo nível herda a
+        mesma resolução efetiva e só então continua descendo/subindo.
         """
+        effective = self._auto_effective_scale()
+        self._auto_level = max(0, min(len(AUTO_LEVELS) - 1, new_level))
+        level_scale = QUALITY_LEVELS[
+            AUTO_LEVELS[self._auto_level]]["render_scale"]
+        self._auto_scale = _clamp(effective / level_scale, 0.45, 1.0)
+
+    def _adapt(self, frame_ms):
+        """Qualidade automática rápida, com histerese e escala dinâmica.
+
+        Escada minimo<low<medium<high, começando em low. Reação em
+        poucos quadros (a versão anterior esperava 12 quadros entre
+        ajustes: a 10-15 fps eram 6-10 s sofrendo antes de aliviar):
+        EMA assimétrica (sobe rápido quando o quadro piora, desce
+        devagar quando melhora), corte a cada 2 quadros se estiver
+        muito lento e a cada 4 se estiver lento, promoção a cada 12
+        quadros rápidos sustentados. Troca de degrau preserva a
+        resolução efetiva (ver :meth:`_set_auto_level`).
+        """
+        frame_ms = min(_finite(frame_ms, 16.0), 60.0)
         if self._frame_ema_ms is None:
             self._frame_ema_ms = frame_ms
         else:
-            self._frame_ema_ms = self._frame_ema_ms * 0.8 \
-                + frame_ms * 0.2
-        self._frames_since_change += 1
-        if self._frames_since_change < 12:
-            return
-        self._frames_since_change = 0
-        if self._frame_ema_ms > 19.0:
+            alpha = 0.45 if frame_ms > self._frame_ema_ms else 0.15
+            self._frame_ema_ms += (frame_ms - self._frame_ema_ms) * alpha
+        # Engasgo isolado (GC, troca de tela) não derruba a qualidade:
+        # o corte exige quadros lentos SEGUIDOS, não só EMA alta.
+        self._slow_streak = self._slow_streak + 1 if frame_ms > 22.0 else 0
+        self._frames_since_change = min(
+            self._frames_since_change + 1, 30)
+        ema = self._frame_ema_ms
+        if ema > 19.0 and self._slow_streak >= 3:
+            interval = 2 if ema > 34.0 else 4
+            if self._frames_since_change < interval:
+                return
+            self._frames_since_change = 0
+            factor = 0.68 if ema > 34.0 else 0.85
             if self._auto_scale > 0.62:
-                self._auto_scale = max(0.45, self._auto_scale * 0.82)
+                self._auto_scale = max(0.45, self._auto_scale * factor)
             elif self._auto_level > 0:
-                self._auto_level -= 1
-                self._auto_scale = 1.0
+                self._set_auto_level(self._auto_level - 1)
             elif self._auto_scale > 0.45:
-                self._auto_scale = max(0.45, self._auto_scale * 0.82)
-        elif self._frame_ema_ms < 9.0:
+                self._auto_scale = max(0.45, self._auto_scale * factor)
+        elif ema < 9.0:
+            if self._frames_since_change < 12:
+                return
+            self._frames_since_change = 0
             if self._auto_scale < 1.0:
-                self._auto_scale = min(1.0, self._auto_scale * 1.18)
+                self._auto_scale = min(1.0, self._auto_scale * 1.2)
             elif self._auto_level < len(AUTO_LEVELS) - 1:
-                self._auto_level += 1
+                self._set_auto_level(self._auto_level + 1)
 
 
 _DEFAULT_RENDERER = Renderer3D()
@@ -3194,12 +3334,14 @@ def render_race_3d(screen, view=None, *, race=None, track=None,
     * ``steer``: volante atual -1..1 (esterça as rodas dianteiras e
       inclina o kart do jogador; ``Game._steer_visual``).
     * ``quality``: ``"low"``/``"medium"``/``"high"`` (ou
-      baixa/media/alta) ou ``"auto"`` (padrão: começa em medium e
-      ajusta pela média de tempo de quadro, com histerese). Low/medium também
-      desenham a cena em resolução interna menor (0,62x/0,8x) e ampliam;
-      nomes, escudo e marcador continuam em resolução cheia.
+      baixa/media/alta) ou ``"auto"`` (padrão: começa em low, sobe
+      rápido se a máquina aguentar e corta em poucos quadros se não
+      aguentar, preservando a resolução efetiva ao trocar de degrau).
+      Minimo/low/medium desenham a cena em resolução interna menor
+      (0,42x/0,55x/0,75x) e ampliam; nomes, escudo e marcador
+      continuam em resolução cheia.
     * ``draw_distance``: metros de pista desenhados (60..520);
-      padrão conforme a qualidade (175/245/330).
+      padrão conforme a qualidade (115/145/205/320).
     * ``show_names``: plaquinhas com o nome dos oponentes próximos.
     * ``high_contrast``/``reduce_motion``: os ajustes visuais já
       existentes do jogo (contraste reforçado; sem balanço, tremor de
