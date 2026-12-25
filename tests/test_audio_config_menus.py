@@ -857,8 +857,12 @@ class DuckRampAndMusicSwapTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"pygame": None}):
             bank = SoundBank(volume=0.8)
         bank.available = True
-        bank.DUCK_RAMP_DOWN_S = 0.09
-        bank.DUCK_RAMP_UP_S = 0.09
+        # Rampa longa o bastante para o teste observar o meio dela
+        # mesmo sob carga (VM disputada): com 0,09 s, um sleep de
+        # 35 ms que acordava tarde já encontrava o alvo e o teste
+        # falhava ~1/4 das vezes sem o comportamento estar errado.
+        bank.DUCK_RAMP_DOWN_S = 0.45
+        bank.DUCK_RAMP_UP_S = 0.45
         bank._DUCK_RAMP_STEP_S = 0.01
         return bank
 
@@ -877,27 +881,53 @@ class DuckRampAndMusicSwapTest(unittest.TestCase):
         bank._engine_channel = SimpleNamespace(
             set_volume=lambda *args: engine_volumes.append(args))
 
+        def ramp_levels(target):
+            """Níveis observados até o alvo (polling com prazo).
+
+            O primeiro nível é o passo síncrono garantido de
+            ``duck()``/``unduck()`` (intermediário, sem esperar a
+            thread); os seguintes vêm da thread da rampa. Nada aqui
+            depende de acordar num instante exato.
+            """
+            levels = [bank._duck_level]
+            deadline = time.monotonic() + 5.0
+            while abs(bank._duck_level - target) > 1e-9 \
+                    and time.monotonic() < deadline:
+                time.sleep(0.005)
+                if bank._duck_level != levels[-1]:
+                    levels.append(bank._duck_level)
+            return levels
+
         bank.duck()
         self.assertEqual(bank._duck_factor, SoundBank.DUCK_FACTOR)
-        time.sleep(0.035)
-        # No meio da rampa: já baixou, ainda não chegou ao alvo.
+        # Passo síncrono: já baixou, ainda não chegou ao alvo --
+        # garantido na volta de duck(), sem depender da thread.
         self.assertLess(bank._duck_level, 1.0)
         self.assertGreater(bank._duck_level, SoundBank.DUCK_FACTOR)
         self.assertGreater(bank._effect_duck_factor, bank._duck_level)
         self.assertLess(bank._music_duck_level, 1.0)
-        time.sleep(0.15)
+        levels = ramp_levels(SoundBank.DUCK_FACTOR)
         self.assertAlmostEqual(bank._duck_level, SoundBank.DUCK_FACTOR)
         self.assertAlmostEqual(bank._music_duck_level,
                                SoundBank.DUCK_FACTOR_MUSIC)
+        # Rampa de verdade: níveis intermediários, descendo sem
+        # voltar (tolerância de leitura concorrente).
+        self.assertTrue(any(
+            SoundBank.DUCK_FACTOR < level < 1.0 for level in levels))
+        for before, after in zip(levels, levels[1:]):
+            self.assertLessEqual(after, before + 1e-9)
 
         bank.unduck()
-        time.sleep(0.035)
         self.assertGreater(bank._duck_level, SoundBank.DUCK_FACTOR)
         self.assertLess(bank._duck_level, 1.0)
-        time.sleep(0.15)
+        levels = ramp_levels(1.0)
         self.assertAlmostEqual(bank._duck_level, 1.0)
         self.assertAlmostEqual(bank._music_duck_level, 1.0)
         self.assertEqual(bank._effect_duck_factor, 1.0)
+        self.assertTrue(any(
+            SoundBank.DUCK_FACTOR < level < 1.0 for level in levels))
+        for before, after in zip(levels, levels[1:]):
+            self.assertGreaterEqual(after, before - 1e-9)
         # Volumes aplicados em passos, não num degrau único.
         self.assertGreater(len(engine_volumes), 3)
         self.assertGreater(len(music_volumes), 3)
@@ -1391,12 +1421,19 @@ class StudioRejudgment65Test(unittest.TestCase):
         self.assertTrue(bank.brake_warning(pan=-0.8, urgency=1.0))
         names = [m["name"] for m in bank._effect_channels.values()]
         self.assertIn("brake_warning", names)
-        # Prioridade alta e suprime curva/ping logo depois.
+        # Prioridade alta; suprime ping e curva fraca logo depois,
+        # mas NUNCA curva forte (o lado dela é necessário para
+        # frear virando; suprimir derrubava o bip forte de 2,94/s
+        # para ~1,7/s na aproximação crítica).
         bank2 = self.make_bank()
         self.assertFalse(bank2._throttled("brake_warning", 0.8, 1.0, 10.0))
-        self.assertTrue(bank2._throttled("curve", 0.8, 0.9, 10.1))
+        self.assertFalse(bank2._throttled("curve", 0.8, 0.9, 10.1))
         self.assertTrue(bank2._throttled("item_near", 0.4, 0.6, 10.2))
-        self.assertFalse(bank2._throttled("curve", 0.8, 0.9, 10.6))
+        # Curva fraca (magnitude ~0,2) cede 0,20 s ao freio.
+        bank3 = self.make_bank()
+        self.assertFalse(bank3._throttled("brake_warning", 0.8, 1.0, 10.0))
+        self.assertTrue(bank3._throttled("curve", 0.39, 0.336, 10.1))
+        self.assertFalse(bank3._throttled("curve", 0.39, 0.336, 10.6))
 
     def test_throttle_preserves_rhythm_modulation(self):
         # Ritmo é informação: forte/perto audível mais rápido que
@@ -1753,3 +1790,232 @@ class StudioRejudgment75Test(unittest.TestCase):
         race_channel = -20.0 + 20 * math.log10(MUSIC_GAIN["race"])
         self.assertGreater(race_channel, -26.0)
         self.assertLess(race_channel, -24.0)
+
+
+class StudioRejudgment80Test(unittest.TestCase):
+    """Correções do re-julgamento 8,0/10 + meta-julgamento (25/12/2026).
+
+    B4 residual era estrutural: tiers por score invertiam o ritmo
+    AUDÍVEL em pontos alcançáveis das pistas atuais (magnitude
+    0,45 a 41-60 m soava 1,25/s e 0,50 só 0,63/s; 41 m mais rápido
+    que 40 m; 70/71 m e 110/111 m invertidos). A correção alinha os
+    intervalos do throttle à grade de pedidos do jogo
+    (``_CURVE_THROTTLE_LEVELS``) e o sweep completo abaixo prova a
+    monotonicidade nos dois eixos, não só em pontos amostrados.
+    """
+
+    # (distância à frente, intervalo de pedido, proximidade) --
+    # exatamente a grade de game.py (_update_guidance_audio),
+    # incluindo os dois lados de cada borda de banda.
+    BANDS = ((0, 0.34, 1.0), (20, 0.40, 1.0), (21, 0.55, 0.8),
+             (40, 0.55, 0.8), (41, 0.80, 0.8), (60, 0.80, 0.8),
+             (61, 0.80, 0.6), (70, 0.80, 0.6), (71, 1.10, 0.6),
+             (110, 1.10, 0.6), (111, 1.50, 0.6), (150, 1.50, 0.6))
+
+    def make_bank(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            return SoundBank(volume=1.0)
+
+    def audible_curve(self, bank, magnitude, band, dur=90.0,
+                      brake=False):
+        _ahead, interval, proximity = band
+        bank._last_play.clear()
+        bank._last_brake_at = -1e9
+        pan = 0.25 + 0.70 * magnitude
+        volume = (0.45 + 0.55 * magnitude) * proximity
+        events = []
+        t = 0.0
+        while t < dur:
+            events.append((t, 1))
+            t += interval
+        if brake:
+            t = 0.0
+            while t < dur:
+                events.append((t, 0))  # freio pedido a cada quadro
+                t += 1.0 / 60.0
+        accepted = brakes = 0
+        for t, kind in sorted(events):
+            if kind:
+                if not bank._throttled("curve", pan, volume, t):
+                    accepted += 1
+            elif not bank._throttled("brake_warning", 1.0, 1.0, t):
+                brakes += 1
+        return accepted / dur, brakes / dur
+
+    def test_b4_full_sweep_monotonic_both_axes(self):
+        bank = self.make_bank()
+        previous_row = None
+        for centi in range(18, 101):
+            magnitude = centi / 100.0
+            row = [self.audible_curve(bank, magnitude, band)[0]
+                   for band in self.BANDS]
+            # Monotônico em distância (bordas incluídas): aproximar
+            # nunca deixa o bip mais lento.
+            self.assertEqual(
+                row, sorted(row, reverse=True),
+                msg=f"distância mag={magnitude} {row}")
+            # Monotônico em magnitude em cada banda.
+            if previous_row is not None:
+                for band, rate, before in zip(
+                        self.BANDS, row, previous_row):
+                    self.assertGreaterEqual(
+                        rate, before,
+                        msg=f"magnitude {magnitude} banda {band}")
+            previous_row = row
+        # Os pontos exatos das inversões do meta-julgamento.
+        at = lambda mag, ahead: self.audible_curve(  # noqa: E731
+            bank, mag,
+            next(b for b in self.BANDS if b[0] == ahead))[0]
+        self.assertLessEqual(at(0.45, 41), at(0.50, 41))
+        self.assertLessEqual(at(0.95, 61), at(0.95, 110) * 2)
+        self.assertGreater(at(0.95, 61), at(0.95, 71))
+        self.assertGreater(at(1.0, 0), 2.8)    # forte dentro
+        self.assertLess(at(0.18, 150), 0.25)    # leve/longe
+
+    def test_brake_does_not_rarefy_strong_curve(self):
+        bank = self.make_bank()
+        for magnitude in (0.55, 0.72, 0.9, 1.0):
+            for band in self.BANDS[:8]:
+                without, _ = self.audible_curve(bank, magnitude, band)
+                with_brake, brake_rate = self.audible_curve(
+                    bank, magnitude, band, brake=True)
+                # Curva forte passa inteira mesmo com freio a
+                # ~1,2/s (antes 2,94 -> ~1,7/s dentro da curva).
+                self.assertAlmostEqual(with_brake, without, places=6)
+                self.assertGreater(brake_rate, 1.0)
+                self.assertLess(brake_rate, 1.35)
+        # Curva fraca cede um pouco, mas não some.
+        weak_without, _ = self.audible_curve(bank, 0.45, self.BANDS[0])
+        weak_with, _ = self.audible_curve(
+            bank, 0.45, self.BANDS[0], brake=True)
+        self.assertLess(weak_with, weak_without)
+        self.assertGreater(weak_with, 0.8)
+
+    def test_positional_grid_covers_whole_quantized_domain(self):
+        from kart_acessivel.audio import (
+            ENGINE_REAL_FILE, ENGINE_REVERSE_FILE, _engine_key_for)
+
+        bank = self.make_bank()
+        # Toda chave que update_positional_engine pode pedir nos
+        # baldes distantes está na grade aquecida: oponente lento
+        # (0,36/0,42), turbo do jogo (1,08), teto da API (1,20) e
+        # ré (0,30/0,36/0,42) incluídos -- nenhum miss garantido.
+        for centi in range(-60, 151):
+            base = _engine_key_for(centi / 100.0)
+            factor = round(round(base[1] / 0.06) * 0.06, 2)
+            if base[0] == ENGINE_REVERSE_FILE:
+                self.assertIn(factor, bank._POSITIONAL_REVERSE_FACTORS)
+            else:
+                self.assertIn(factor, bank._POSITIONAL_ENGINE_FACTORS)
+        for factor in (0.36, 0.42, 1.08):
+            self.assertIn(factor, bank._POSITIONAL_ENGINE_FACTORS)
+
+    def test_warmup_yield_by_elapsed_time_not_per_item(self):
+        bank = self.make_bank()
+        bank._warm_yield_at = 0.0
+        bank._warm_pause_at = 0.0
+        bank._warm_yield_count = 0
+        for _ in range(1000):
+            bank._warm_yield()
+        # Antes: 1000 yields (um por item). Agora: só o primeiro e
+        # os que couberem nos intervalos de 25 ms decorridos.
+        self.assertLess(bank._warm_yield_count, 20)
+        self.assertGreaterEqual(bank._warm_yield_count, 1)
+
+    def test_warmup_positional_ready_stat_and_new_factors(self):
+        bank = self.make_bank()
+        channels = {}
+
+        class FakeChannel:
+            def __init__(self, index):
+                self.busy = False
+
+            def get_busy(self):
+                return self.busy
+
+            def set_volume(self, *args):
+                pass
+
+            def play(self, sound, loops=0, fade_ms=0):
+                self.busy = True
+
+            def stop(self):
+                self.busy = False
+
+            def fadeout(self, ms):
+                self.busy = False
+
+        class FakeMixer:
+            @staticmethod
+            def Channel(index):
+                return channels.setdefault(index, FakeChannel(index))
+
+            @staticmethod
+            def Sound(buffer=None):
+                return ("sound", bytes(buffer or b""))
+
+            @staticmethod
+            def get_num_channels():
+                return 24
+
+        bank.available = True
+        bank._pygame = type("P", (), {"mixer": FakeMixer})()
+        bank._effect_pcm = lambda name, filename=None: \
+            b"\x10\x00\x10\x00" * 11025
+        bank._file_pcm = lambda filename: b"\x10\x00\x10\x00" * 22050
+        bank._warm_sound_cache()
+        from kart_acessivel.audio import (
+            ENGINE_REAL_FILE, ENGINE_REVERSE_FILE)
+        for bucket in (25, 45, 65):
+            for factor in (0.36, 0.42, 1.08, 1.20):
+                key = (ENGINE_REAL_FILE, factor, bucket)
+                self.assertIn(key, bank._engine_pcm_cache)
+                self.assertIn(key, bank._pinned_engine_keys)
+            for factor in bank._POSITIONAL_REVERSE_FACTORS:
+                key = (ENGINE_REVERSE_FILE, factor, bucket)
+                self.assertIn(key, bank._engine_pcm_cache)
+        # Baldes posicionais prontos antes do fim do warmup, com
+        # poucos yields (por tempo, não por item).
+        self.assertIn("positional_s", bank._warmup_stats)
+        self.assertLessEqual(bank._warmup_stats["positional_s"],
+                             bank._warmup_stats["total_s"])
+        self.assertLess(bank._warmup_stats["yields"], 200)
+
+    def test_shield_turbo_variants_played_rms_on_target(self):
+        # RMS TOCADO (depois do teto de pico de _effect_pcm), não só
+        # o do arquivo: shield_3/turbo tinham pico acima do teto e o
+        # arquivo inteiro era atenuado (-18,8/-18,2 dB tocados contra
+        # alvos -17,5/-17,3). Remasterizados da mesma gravação real
+        # com limitador suave + makeup, pico abaixo do teto.
+        os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+        try:
+            import pygame
+        except Exception:
+            self.skipTest("pygame indisponível para decodificar ogg")
+        try:
+            if pygame.mixer.get_init() is None:
+                pygame.mixer.init(frequency=44100, size=-16,
+                                  channels=2, buffer=512)
+        except Exception:
+            self.skipTest("mixer indisponível para decodificar ogg")
+        from kart_acessivel.audio import (
+            SOUND_TARGET_RMS_DB, SOUND_VARIANTS)
+        audio_dir = (Path(__file__).resolve().parent.parent
+                     / "assets" / "audio")
+        for name in ("shield", "turbo"):
+            for filename in SOUND_VARIANTS[name]:
+                raw = pygame.mixer.Sound(
+                    str(audio_dir / filename)).get_raw()
+                samples = array.array("h")
+                samples.frombytes(raw[:len(raw) - (len(raw) % 2)])
+                if sys.byteorder != "little":
+                    samples.byteswap()
+                rms_db = 20 * math.log10(
+                    rms(list(samples)) / 32768)
+                peak = max(abs(v) for v in samples) / 32768
+                played_db = rms_db + min(
+                    0.0, 20 * math.log10(0.44 / peak))
+                with self.subTest(filename=filename):
+                    self.assertLessEqual(peak, 0.46)
+                    self.assertLessEqual(
+                        abs(played_db - SOUND_TARGET_RMS_DB[name]), 0.5)

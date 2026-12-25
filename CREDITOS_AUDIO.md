@@ -45,6 +45,15 @@ próprios: `reverse_beep`, `back_on_track`, `curve_end`).
   variantes collision/shield/oil/menu_move/turbo/offroad com RMS e
   centroide casados por inclinação espectral + limitador suave
   (ΔRMS ≤ 0,3 dB, centroide ≤ 1,1x após o codec), loops
+  Re-masterização de 25/12/2026 (re-julgamento 8,0/10): `shield_3`
+  e `turbo` tinham pico acima do teto de pico do mixer (0,44 FS,
+  -7,1 dBFS) e o arquivo inteiro era atenuado ao tocar (RMS tocado
+  -18,8/-18,2 dB contra alvos -17,5/-17,3 dB); as mesmas gravações
+  reais receberam limitador suave (teto 0,39 FS, ataque 0,5 ms,
+  release 15 ms) + makeup (+0,65/+0,40 dB) e reencode Vorbis
+  192 kb/s -- RMS tocado medido após o codec -17,49 dB (pico
+  -7,51 dBFS) e -17,34 dB (pico -7,48 dBFS), dentro de ±0,5 dB do
+  alvo, sem síntese nova e sem mudar a origem/crédito abaixo.
   skid/offroad e as cinco músicas com crossfade circular
   (emenda < 0,01 FS; skid/offroad também fecham a emenda no PCM
   decodificado, porque o Vorbis não preserva o ponto de loop de
@@ -255,10 +264,10 @@ ba19965c5079d1c2dee76a1e95f33ff554da931251fa880a45aea42a64da496c  position_down.
 2ab58ae59872753e7940b3a5e2caa9e591b599a0c69ba8db983be8cfdb3c49cf  reverse_beep.ogg
 07e9702f45df762c335a912c38dd6883e00cd985de737d2dbf1e9a6ded3a8bb6  shield.ogg
 7f02df6fe96a3c78cbcc396ccf5feeb07e9d3487fd2f8b35cd15611733398e4c  shield_2.ogg
-8a03598d241954bf02a1077b60e6c35682b335f1fc37cc80bbce9943920d5704  shield_3.ogg
+341a03387c01394f6f1c8c81b02ee1b772e3b1b9e4bf60b8cca12e3d7ab1cda3  shield_3.ogg
 2167d1b4b7074343be92378beecfafb0b1af674378a54ea0bd7fbe93af0c7681  skid.ogg
 c5b856577b8fdd9304c3253be38f5a9c0ada99b05031855bc0c45984abe91042  skid_2.ogg
 0616cda5b1d705ea03e7b08d2d98e4394a49c37d85ebcbff5c26eeda6ee6347b  skid_3.ogg
-d1ecbbaa2d16424ba5639b1195fdf9cbf03cc694f0a1f80db1910270a4944793  turbo.ogg
+4f456688df4c277b2ddd63fb5b38a94a65107c84dde9adfcca80a5cba3945d05  turbo.ogg
 1f1c010f7397c936feab1dea8bbca34f14ba200465b4947551352add8bc09a92  turbo_2.ogg
 ```

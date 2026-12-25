@@ -261,9 +261,11 @@ _SAMPLE_RATE = 44100
 _MAX_SAMPLE = 32767
 
 #: Teto de pico de qualquer som depois do ganho: 0,44 do fundo de
-#: escala (-6,0 dBFS). O pygame não tem limitador de barramento, então
-#: o headroom é por voz (arquivos masterizados com pico <= ~-7 dBFS,
-#: teto de -6 dBFS no PCM) mais compensação dinâmica de ganho pela
+#: escala (-7,1 dBFS). O pygame não tem limitador de barramento, então
+#: o headroom é por voz (arquivos masterizados com pico <= ~-7,5 dBFS
+#: -- acima do teto, ``_effect_pcm`` atenua o arquivo inteiro e o RMS
+#: tocado cai abaixo do alvo, como acontecia com shield_3/turbo) mais
+#: compensação dinâmica de ganho pela
 #: quantidade de vozes simultâneas em ``play`` (1/sqrt(n)) e tetos de
 #: vozes por evento/categoria -- a soma plausível não clipa.
 _PEAK_LIMIT = 0.44
@@ -479,6 +481,43 @@ _SOUND_THROTTLE = {
     "menu_move": (0.07, 0.07),
     "brake_warning": (0.85, 0.45),
 }
+
+#: Intervalos do throttle do bip de curva, alinhados à grade de
+#: pedidos do jogo -- a correção estrutural do aliasing de ritmo.
+#:
+#: O jogo pede bip a cada 0,34 s (dentro), 0,40 s (<=20 m), 0,55 s
+#: (21-40 m), 0,80 s (41-70 m), 1,10 s (71-110 m) e 1,50 s (>110 m),
+#: com proximidade de volume 1,0/0,8/0,6. O período AUDÍVEL é
+#: ``ceil(intervalo/pedido)*pedido``: um intervalo qualquer entre
+#: dois pedidos adjacentes inverte o ritmo em alguma banda (ex.:
+#: intervalo 0,78 s soa a cada 1,10 s com pedido de 0,55 s, mas a
+#: cada 0,80 s com pedido de 0,80 s -- mais rápido longe que perto;
+#: tiers por score sozinhos não garantem monotonicidade audível).
+#:
+#: Cada linha é ``(magnitude mínima, intervalo prox=1,0,
+#: intervalo prox=0,8, intervalo prox=0,6)`` e cada intervalo foi
+#: escolhido dentro da faixa em que o período audível é monotônico
+#: nos pedidos do seu grupo de proximidade (prox=1,0: pedidos
+#: 0,34/0,40; prox=0,8: 0,55/0,80; prox=0,6: 0,80/1,10/1,50) e
+#: também entre grupos (período do grupo perto <= período do grupo
+#: seguinte em toda linha). Ao enfraquecer a curva, um grupo de cada
+#: vez espaça (longe primeiro, perto por último), então a taxa
+#: audível é monotônica em magnitude E em distância no sweep
+#: completo magnitude 0,18-1,00 x bordas 20/21, 40/41, 60/61, 70/71
+#: e 110/111 m -- verificado por teste com os pedidos reais.
+_CURVE_THROTTLE_LEVELS = (
+    # (magnitude mínima, prox 1,0, prox 0,8, prox 0,6)
+    (0.72, 0.30, 0.50, 0.78),   # forte: ritmo do jogo passa inteiro
+    (0.64, 0.30, 0.50, 1.55),   # longe espaça primeiro
+    (0.57, 0.30, 1.00, 1.55),
+    (0.50, 0.55, 1.00, 1.55),
+    (0.44, 0.55, 1.00, 3.10),
+    (0.38, 0.55, 1.63, 3.10),
+    (0.32, 0.90, 1.63, 3.10),
+    (0.27, 0.90, 1.90, 3.10),
+    (0.22, 0.90, 1.90, 3.60),
+    (0.00, 0.90, 1.90, 4.65),   # leve/longe: quase silêncio
+)
 #: Sons de orientação com compensação de barramento mais leve e
 #: sidechain sobre motor/música (canal principal do jogador cego).
 _GUIDANCE_SOUNDS = frozenset(
@@ -3432,10 +3471,12 @@ class SoundBank:
     ``pygame.mixer.music``, fora dos canais de efeitos.
 
     PCM do motor: a grade do jogador (fator em passos de 0,02) e os
-    baldes posicionais prováveis (25/45/65 m nos fatores de corrida)
-    são pré-computados na thread de warmup, essencial primeiro e
-    cedendo CPU entre itens; no quadro, o PCM só é buscado quando o
-    loop vai reiniciar de verdade -- e, num cache-miss, a geração
+    baldes posicionais completos (25/45/65 m em toda a grade de
+    fatores quantizada, oponente lento/turbo/ré incluídos) são
+    pré-computados na thread de warmup, essencial primeiro e
+    cedendo CPU por tempo de CPU decorrido; no quadro, o PCM só é
+    buscado quando o loop vai reiniciar de verdade -- e, num
+    cache-miss, a geração
     vai para uma fila de fundo única que descarta pedidos obsoletos
     (fator que a aceleração já deixou para trás) enquanto o loop
     atual -- ou o PCM em cache mais próximo, se ainda não há loop --
@@ -3595,6 +3636,10 @@ class SoundBank:
         self._loop_voices = {}        # skid/offroad: loop contínuo por estado
         self._loop_watchdog = None
         self._loop_pcm_cache = {}     # loop com emenda fechada (PCM)
+        # Composto do motor por fator posicional, reaproveitado
+        # entre baldes no warmup (só o passa-baixas/crossfade mudam
+        # por balde); limpo ao fim do warmup para não duplicar RAM.
+        self._engine_composite_cache = {}
         self._loop_pcm_pending = set()  # emenda gerando em fundo
         self._sound_pcm_pending = set()  # geração espacial em fundo
         self._sound_gen_queue = collections.deque()
@@ -3635,23 +3680,66 @@ class SoundBank:
         "shield": ((0, 40), (1.0,)),
         "oil": ((0, 40), (1.0,)),
     }
-    #: Fatores prováveis dos motores posicionais (razões de corrida
-    #: ~0,3-1,15) nos baldes de distância que o jogo pede.
-    _POSITIONAL_ENGINE_FACTORS = (0.48, 0.54, 0.60, 0.66, 0.72,
-                                  0.78, 0.84, 0.90, 0.96, 1.02)
+    #: Fatores dos motores posicionais nos baldes de distância que
+    #: o jogo pede: a grade INTEIRA que a quantização de
+    #: ``update_positional_engine`` pode pedir (passos de 0,06),
+    #: do oponente quase parado (0,36) ao turbo do jogo (1,08 em
+    #: ratio 1,3) e ao teto da API (1,20 em ratio 1,5). Antes a
+    #: grade começava em 0,48: oponente lento (0,36/0,42) e turbo
+    #: (1,08) eram miss garantido nos três baldes, e o fallback
+    #: tocava o fator mais próximo em cache (0,48, +5 semitons
+    #: sobre um oponente lento) até a geração em fundo fechar.
+    _POSITIONAL_ENGINE_FACTORS = (0.36, 0.42, 0.48, 0.54, 0.60,
+                                  0.66, 0.72, 0.78, 0.84, 0.90,
+                                  0.96, 1.02, 1.08, 1.14, 1.20)
+    #: Idem para oponente em ré (arquivo próprio, fatores 0,30-0,42
+    #: quantizados em 0,06): sem aquecer, toda ré posicional nos
+    #: baldes distantes era miss (fallback sem o passa-baixas do
+    #: balde até a geração fechar).
+    _POSITIONAL_REVERSE_FACTORS = (0.30, 0.36, 0.42)
     _POSITIONAL_ENGINE_BUCKETS = (25, 45, 65)
 
+    #: Yield do warmup por tempo de CPU decorrido, não por item
+    #: (ver ``_warm_yield``): cede a cada ~50 ms de CPU da thread
+    #: e pausa 1 ms a cada ~500 ms de CPU.
+    _WARM_YIELD_INTERVAL_S = 0.05
+    _WARM_PAUSE_INTERVAL_S = 0.5
+
     def _warm_yield(self):
-        """Cede CPU ao jogo/mixer entre itens do warmup.
+        """Cede CPU ao jogo/mixer entre itens do warmup, por tempo.
 
         Sem numpy o warmup antigo queimava ~2 min de CPU com o GIL,
-        competindo com o buffer de 11,6 ms do mixer; agora cada item
-        é vetorizado (poucos ms) e a thread cede a cada item, com
-        pausa de 1 ms a cada 16 itens.
+        competindo com o buffer de 11,6 ms do mixer. Ceder a cada
+        ITEM (``sleep(0)`` por item, pausa a cada 16) também saiu
+        caro: numa VM carregada cada yield estica a parede (a
+        thread volta só quando o escalonador deixa) e o warmup
+        total levava 10,6 s de parede para 1,85 s de CPU, com os
+        baldes posicionais prontos só aos 5-8 s. Agora o yield é
+        por tempo de CPU decorrido da própria thread
+        (``thread_time``): no máximo um ``sleep(0)`` a cada
+        ~50 ms de CPU consumida e uma pausa de 1 ms a cada
+        ~500 ms -- dezenas de yields no warmup inteiro, não
+        centenas. Tempo de parede não serve aqui: sob contenção
+        a thread já está faminta e yield por parede só a atrasa
+        mais; e o GIL já preempta a thread a cada poucos ms para
+        o jogo/mixer, então segurar entre yields não trava quadro.
         """
+        # Só consulta o relógio a cada 8 itens: item vetorizado leva
+        # poucos ms e thread_time() por item também custa sob carga.
+        self._warm_yield_items = getattr(
+            self, "_warm_yield_items", 0) + 1
+        if self._warm_yield_items % 8:
+            return
+        now = time.thread_time()
+        last = getattr(self, "_warm_yield_at", 0.0)
+        if now - last < self._WARM_YIELD_INTERVAL_S:
+            return
+        self._warm_yield_at = now
         self._warm_yield_count = getattr(
             self, "_warm_yield_count", 0) + 1
-        if self._warm_yield_count % 16 == 0:
+        if now - getattr(self, "_warm_pause_at", 0.0) \
+                >= self._WARM_PAUSE_INTERVAL_S:
+            self._warm_pause_at = now
             time.sleep(0.001)
         else:
             time.sleep(0)
@@ -3721,9 +3809,12 @@ class SoundBank:
         fechada (antes gerados síncronos no quadro na primeira
         derrapagem: 28-105 ms de hitch), chaves prováveis do motor
         e espacial essencial -- prontidão essencial em poucos
-        segundos -- e só então o restante da grade do jogador, os
-        baldes posicionais prováveis e a grade espacial completa,
-        cedendo CPU entre itens. A chave espacial não carrega pan
+        segundos -- e só então os baldes posicionais completos
+        (antes da grade inteira do jogador: oponente exato cedo,
+        sem esperar ~51 chaves do jogador; os baldes ficavam
+        prontos só aos 5-8 s de parede), a grade do jogador e a
+        grade espacial completa, cedendo CPU por tempo decorrido
+        (``_warm_yield``). A chave espacial não carrega pan
         (PCM simétrico; lateralidade no canal) exceto a varredura
         do opponent_pass, aquecida nos dois sentidos.
         """
@@ -3784,6 +3875,27 @@ class SoundBank:
                     self._warm_effect(name, pitches=False)
                 except Exception:
                     pass
+            # Baldes posicionais completos (frente e ré), antes da
+            # grade inteira do jogador.
+            for bucket in self._POSITIONAL_ENGINE_BUCKETS:
+                for factor in self._POSITIONAL_ENGINE_FACTORS:
+                    key = (ENGINE_REAL_FILE, factor, bucket)
+                    self._pinned_engine_keys.add(key)
+                    try:
+                        self._engine_pcm_for_key(key)
+                    except Exception:
+                        pass
+                    self._warm_yield()
+                for factor in self._POSITIONAL_REVERSE_FACTORS:
+                    key = (ENGINE_REVERSE_FILE, factor, bucket)
+                    self._pinned_engine_keys.add(key)
+                    try:
+                        self._engine_pcm_for_key(key)
+                    except Exception:
+                        pass
+                    self._warm_yield()
+            self._warmup_stats["positional_s"] = \
+                time.monotonic() - started
             # Grade do jogador, fatores de corrida primeiro.
             keys = {_engine_key_for(ratio / 100.0)
                     for ratio in range(-60, 151)}
@@ -3794,17 +3906,6 @@ class SoundBank:
                 except Exception:
                     pass
                 self._warm_yield()
-            # Baldes posicionais prováveis (antes NENHUMA chave
-            # posicional era aquecida: toda uma era miss em corrida).
-            for bucket in self._POSITIONAL_ENGINE_BUCKETS:
-                for factor in self._POSITIONAL_ENGINE_FACTORS:
-                    key = (ENGINE_REAL_FILE, factor, bucket)
-                    self._pinned_engine_keys.add(key)
-                    try:
-                        self._engine_pcm_for_key(key)
-                    except Exception:
-                        pass
-                    self._warm_yield()
             for name, (buckets, pitches) in self._SPATIAL_GRID.items():
                 try:
                     self._warm_spatial(
@@ -3817,9 +3918,14 @@ class SoundBank:
             # gerado; miss futuro decodifica de novo em fundo.
             with self._cache_lock:
                 self._file_pcm_cache.clear()
+            # Compostos por fator já viraram PCM por balde no LRU;
+            # não duplicar a RAM depois do warmup.
+            self._engine_composite_cache.clear()
             self._warmup_stats["total_s"] = time.monotonic() - started
             self._warmup_stats["cpu_s"] = \
                 time.thread_time() - cpu_started
+            self._warmup_stats["yields"] = getattr(
+                self, "_warm_yield_count", 0)
         finally:
             self._in_warmup.active = False
             self._warmup_essential_done.set()
@@ -3984,26 +4090,43 @@ class SoundBank:
             if raw is None:
                 pcm = None
             elif filename == ENGINE_REVERSE_FILE:
-                base = _resample_pcm(raw, factor)
-                frames = int(1.7 * _SAMPLE_RATE)
-                tiled = (base * (frames * 4 // max(1, len(base)) + 1))
-                pcm = _gain_pcm(tiled[:frames * 4],
-                                _REVERSE_ENGINE_GAIN)
-                pcm = _circular_crossfade_pcm(pcm, fade_frames=2048)
-                beep = self._effect_pcm("reverse_beep")
-                if beep:
-                    for offset in (0, int(0.85 * _SAMPLE_RATE)):
-                        pcm = _mix_pcm(pcm, beep, layer_gain=0.85,
-                                       tile=False,
-                                       offset_frames=offset)
+                # O PCM da ré não varia por balde: gera uma vez por
+                # fator e compartilha o mesmo objeto entre baldes.
+                pcm = self._engine_composite_cache.get(key[:2])
+                if pcm is None:
+                    base = _resample_pcm(raw, factor)
+                    frames = int(1.7 * _SAMPLE_RATE)
+                    tiled = (base * (frames * 4 // max(1, len(base)) + 1))
+                    pcm = _gain_pcm(tiled[:frames * 4],
+                                    _REVERSE_ENGINE_GAIN)
+                    pcm = _circular_crossfade_pcm(pcm, fade_frames=2048)
+                    beep = self._effect_pcm("reverse_beep")
+                    if beep:
+                        for offset in (0, int(0.85 * _SAMPLE_RATE)):
+                            pcm = _mix_pcm(pcm, beep, layer_gain=0.85,
+                                           tile=False,
+                                           offset_frames=offset)
+                    if factor in self._POSITIONAL_REVERSE_FACTORS:
+                        self._engine_composite_cache[key[:2]] = pcm
             else:
-                pcm = _gain_pcm(_resample_pcm(raw, factor),
-                                _ENGINE_GAIN)
-                layer = self._file_pcm(ENGINE_KART_LAYER_FILE)
-                if layer:
-                    pcm = _mix_pcm(
-                        pcm, _resample_pcm(layer, factor),
-                        layer_gain=_ENGINE_KART_LAYER_GAIN)
+                # Composto (base+camada) por fator posicional é o
+                # mesmo nos três baldes: reaproveitar evita repetir
+                # reamostragem/mixagem 3x por fator no warmup (a
+                # grade posicional completa custava ~1/3 da CPU do
+                # warmup só nisso). Saída idêntica, byte a byte.
+                pcm = self._engine_composite_cache.get(key[:2]) \
+                    if factor in self._POSITIONAL_ENGINE_FACTORS \
+                    else None
+                if pcm is None:
+                    pcm = _gain_pcm(_resample_pcm(raw, factor),
+                                    _ENGINE_GAIN)
+                    layer = self._file_pcm(ENGINE_KART_LAYER_FILE)
+                    if layer:
+                        pcm = _mix_pcm(
+                            pcm, _resample_pcm(layer, factor),
+                            layer_gain=_ENGINE_KART_LAYER_GAIN)
+                    if factor in self._POSITIONAL_ENGINE_FACTORS:
+                        self._engine_composite_cache[key[:2]] = pcm
                 # Motor posicional distante perde agudos (ar/oclusão):
                 # chave com 3º elemento = distância-balde; o
                 # passa-baixas entra antes do crossfade circular para
@@ -4178,44 +4301,52 @@ class SoundBank:
         Curva: a força é recuperada do pedido real do jogo
         (``pan = lado*(0,25+0,70*magnitude)``,
         ``volume = (0,45+0,55*magnitude)*proximidade``, proximidade
-        1,0/0,8/0,6) e o intervalo é monotônico em força e
-        proximidade, compatível com a grade de pedidos do jogo
-        (0,34 s dentro, 0,40/0,55/0,80/1,10/1,50 s por distância):
-        forte dentro da curva não coalesce (intervalo 0,30 s),
-        leve/longe espaça para ~4,6 s. Ping: intervalos logo abaixo
-        dos pedidos do jogo (0,55/0,90/1,40 s por distância), para o
-        ritmo pedido passar inteiro e monotônico. Troca de lado
-        passa na hora; ``brake_warning`` suprime curva/ping 0,35 s.
+        1,0/0,8/0,6) e o intervalo vem de
+        ``_CURVE_THROTTLE_LEVELS``: valores alinhados à grade de
+        pedidos do jogo (0,34 s dentro, 0,40/0,55/0,80/1,10/1,50 s
+        por distância) para o período AUDÍVEL
+        (``ceil(intervalo/pedido)*pedido``) ser monotônico em força
+        e em distância no sweep completo -- tiers por score
+        invertiam o ritmo alcançável nas pistas (magnitude 0,45 a
+        41-60 m soava 1,25/s e magnitude 0,50 só 0,63/s; a 41 m
+        soava mais rápido que a 40 m). Forte dentro da curva não
+        coalesce (intervalo 0,30 s), leve/longe espaça para ~4,7 s.
+        Ping: intervalos logo abaixo dos pedidos do jogo
+        (0,55/0,90/1,40 s por distância), para o ritmo pedido
+        passar inteiro e monotônico. Troca de lado passa na hora.
+
+        ``brake_warning`` continua prioritário e distinto (prioridade
+        de voz 92, ~1,2/s), mas não rarefaz mais o bip de curva
+        FORTE (magnitude >= 0,55, o limiar de curva forte do jogo):
+        suprimir 0,35 s a cada freio derrubava o bip forte de
+        2,94/s para ~1,7/s justamente na aproximação crítica, e o
+        lado da curva é a informação que o jogador precisa para
+        frear virando. Só curva fraca (0,20 s) e ping de item
+        (0,35 s) cedem a janela ao freio.
         """
-        if name in ("curve", "item_near") \
-                and now - self._last_brake_at < 0.35:
-            return True
         if name == "curve":
             magnitude = _clamp((abs(pan) - 0.25) / 0.70, 0.0, 1.0)
+            if magnitude < 0.55 \
+                    and now - self._last_brake_at < 0.20:
+                return True
             proximity = _clamp(
                 volume / max(0.05, 0.45 + 0.55 * magnitude), 0.5, 1.05)
-            proximity_norm = _clamp((proximity - 0.6) / 0.4, 0.0, 1.0)
-            score = 0.55 * magnitude + 0.45 * proximity_norm
-            if score >= 0.85:
-                interval = 0.30
-            elif score >= 0.65:
-                interval = 0.50
-            elif score >= 0.50:
-                interval = 0.85
-            elif score >= 0.44:
-                # Forte longe: 0,78 s casa com o pedido a 70 m sem
-                # inverter o ritmo audível entre 70/110/150 m.
-                interval = 0.78
-            elif score >= 0.40:
-                interval = 1.25
-            elif score >= 0.30:
-                interval = 1.70
-            elif score >= 0.20:
-                interval = 3.10
-            else:
-                interval = 4.60
-            rule = (interval, max(0.28, interval * 0.65))
+            group = 0 if proximity >= 0.9 else \
+                1 if proximity >= 0.7 else 2
+            interval = _CURVE_THROTTLE_LEVELS[-1][1 + group]
+            for level in _CURVE_THROTTLE_LEVELS:
+                if magnitude >= level[0]:
+                    interval = level[1 + group]
+                    break
+            # Sem encurtamento por "informação nova" de pan/volume:
+            # o intervalo já é função da magnitude atual (curva que
+            # fortalece passa no pedido seguinte) e encurtar 35%
+            # reintroduziria aliasing contra a grade. Troca de lado
+            # continua imediata (abaixo).
+            rule = (interval, interval)
         elif name == "item_near":
+            if now - self._last_brake_at < 0.35:
+                return True  # ping cede a janela ao freio
             # volume = nível posicional comprimido do ping
             # (~0,84 a 10 m, 0,72 a 25 m, 0,52 a 55 m, 0,33 a 90 m).
             if volume >= 0.65:
@@ -4256,8 +4387,10 @@ class SoundBank:
         ``velocidade > velocidade_segura(curva forte à frente)``,
         com ``pan`` = lado da curva (-1 esquerda, +1 direita) e
         ``urgency`` 0..1 = excesso relativo de velocidade. O mixer
-        coalesce para no máximo ~1,2 avisos/s, suprime curva/ping
-        por 0,35 s e abaixa motor/música (sidechain): o sinal é um
+        coalesce para no máximo ~1,2 avisos/s, suprime ping por
+        0,35 s e curva fraca por 0,20 s (curva forte nunca é
+        suprimida: o lado dela é necessário para frear virando) e
+        abaixa motor/música (sidechain): o sinal é um
         zumbido triplo descendente, família distinta do pluck da
         curva, do ping de vidro do item e do bong duplo da ré.
         Retorna ``True`` se tocou/coalesceu, ``False`` sem áudio.
