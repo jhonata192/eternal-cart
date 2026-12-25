@@ -1299,8 +1299,8 @@ class StudioRejudgmentTest(unittest.TestCase):
 
     def test_unique_signals_back_on_track_and_curve_end(self):
         bank, _channels = self.fake_bank()
-        self.assertTrue(bank.play("lap", volume=0.5))
-        self.assertTrue(bank.play("curve", pan=0.0, volume=0.35))
+        self.assertTrue(bank.play("back_on_track"))
+        self.assertTrue(bank.play("curve_end"))
         names = [m["name"] for m in bank._effect_channels.values()]
         self.assertIn("back_on_track", names)
         self.assertIn("curve_end", names)

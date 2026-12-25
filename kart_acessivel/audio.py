@@ -3954,16 +3954,8 @@ class SoundBank:
         except (TypeError, ValueError):
             return False
         # Sinais únicos (crítico p/ jogador cego: nenhum som com dois
-        # significados). O jogo ainda pede volta-à-pista como
-        # play("lap", volume=0.5) e fim-de-curva como
-        # play("curve", pan=0, volume=0.35) -- assinaturas exatas que
-        # nenhum outro disparo usa; aqui viram os sons próprios
-        # back_on_track/curve_end. (Ponto p/ game.py: chamar os nomes
-        # novos direto e remover esta tradução.)
-        if name == "lap" and effect_volume == 0.5 and pan == 0.0:
-            name, effect_volume = "back_on_track", 0.9
-        elif name == "curve" and pan == 0.0 and effect_volume == 0.35:
-            name, effect_volume = "curve_end", 0.85
+        # significados): game.py chama back_on_track/curve_end/
+        # brake_warning direto pelos nomes próprios.
         if name in ("skid", "offroad") and _spatial is None:
             return self._update_loop_voice(name, pan, effect_volume)
         floor = _GUIDANCE_VOLUME_FLOOR.get(name)
