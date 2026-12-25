@@ -4786,7 +4786,7 @@ class Game:
         return True
 
     def _draw_logo_panel(self, top=18, subtitle=True, logo_w=540,
-                         logo_h=150):
+                         logo_h=150, x=30):
         """Logo direto sobre o céu da cena hero, sem caixa empilhada.
 
         A cena de fundo já é azul-marinho no topo, então o lockup
@@ -4807,9 +4807,9 @@ class Game:
                 lambda surf: draw_compact(
                     surf, (0, 0, logo_w, logo_h), subtitle=subtitle,
                     panel=False))
-            self.screen.blit(surface, (30, top))
+            self.screen.blit(surface, (x, top))
             return top + logo_h
-        if self._draw_logo((30, top, logo_w, logo_h),
+        if self._draw_logo((x, top, logo_w, logo_h),
                            subtitle=subtitle):
             return top + logo_h
         return None
@@ -5977,17 +5977,6 @@ class Game:
                     surf, high_contrast=self._hc()),
                 cache_attr="_bg_cache", cap=2)
             self.screen.blit(surface, (0, 0))
-            if not self._reduce_motion():
-                # Estrias de velocidade discretas sobre a pista.
-                now = time.monotonic()
-                streaks = pygame.Surface(WINDOW_SIZE, pygame.SRCALPHA)
-                for i in range(5):
-                    y = 356 + i * 22
-                    x = int((now * (260 + i * 60) + i * 240) % 1200) - 180
-                    pygame.draw.line(
-                        streaks, (190, 235, 255, 70), (x, y),
-                        (x + 90, y - 6), 3)
-                self.screen.blit(streaks, (0, 0))
             return
         if scroll is None:
             scroll = 0.0 if self._reduce_motion() else time.monotonic() * 14.0
@@ -6071,9 +6060,9 @@ class Game:
         Antialiasing: corpo desenhado em superamostragem 3x e
         reduzido com ``smoothscale``.
         """
-        font = self._font(max(27, int(height * 0.52)))
+        font = self._font(max(27, int(height * 0.60)))
         text_w = font.size(str(label))[0]
-        width = max(height, text_w + 26)
+        width = max(height, text_w + 20)
         ss = 3
         cap = pygame.Surface((width * ss, height * ss), pygame.SRCALPHA)
         rect = cap.get_rect()
@@ -6100,7 +6089,8 @@ class Game:
                           int(y) + height // 2 - surface.get_height() // 2))
         return width
 
-    def _draw_command_bar(self, commands, y=None, uniform=False):
+    def _draw_command_bar(self, commands, y=None, uniform=False,
+                          slim=False):
         """Barra de comandos do rodapé: teclas + rótulos grandes.
 
         ``commands`` é uma lista de (tecla, rótulo, destaque). Fonte
@@ -6112,36 +6102,40 @@ class Game:
         3x e reduzido (antialiasing). A barra fica dentro da tela,
         sem sobrepor painéis/cartões.
         """
-        label_font = self._font(28, bold=False)
-        gap_key, gap_cmd = 10, 34
-        rough = sum(max(42, self._font(27).size(str(k))[0] + 26) + 10
+        label_font = self._font(27 if slim else 28, bold=False)
+        gap_key, gap_cmd = 10, 30 if slim else 34
+        rough = sum(max(42, self._font(27).size(str(k))[0] + 20) + 10
                     + label_font.size(l)[0] for k, l, _a in commands)
         if rough + gap_cmd * (len(commands) - 1) + 56 > 1008:
             gap_cmd = 18
             label_font = self._font(26, bold=False)
         widths = []
         for key, label, _accent in commands:
-            key_w = max(42, self._font(27).size(str(key))[0] + 26)
+            key_w = max(42, self._font(27).size(str(key))[0] + 20)
             widths.append(key_w + gap_key + label_font.size(label)[0])
         total = sum(widths) + gap_cmd * (len(commands) - 1)
-        bar_h = 62
+        bar_h = 52 if slim else 62
         if y is None:
             y = WINDOW_SIZE[1] - 24 - bar_h
         bar = pygame.Rect(512 - (total + 56) // 2, y, total + 56, bar_h)
         ss = 3
         bg = pygame.Surface((bar.width * ss, bar.height * ss),
                             pygame.SRCALPHA)
-        pygame.draw.rect(bg, (6, 10, 30, 246), bg.get_rect(),
-                         border_radius=18 * ss)
-        pygame.draw.rect(bg, (72, 122, 172, 255), bg.get_rect(),
-                         width=2 * ss, border_radius=18 * ss)
+        pygame.draw.rect(bg, (6, 10, 30, 196 if slim else 246),
+                         bg.get_rect(), border_radius=18 * ss)
+        if not slim:
+            pygame.draw.rect(bg, (72, 122, 172, 255), bg.get_rect(),
+                             width=2 * ss, border_radius=18 * ss)
         self.screen.blit(
             pygame.transform.smoothscale(bg, bar.size), bar.topleft)
         x = bar.x + 28
         for (key, label, accent), width in zip(commands, widths):
             key_w = self._draw_keycap(
-                x, y + 10, key, accent=accent and not uniform)
-            self._draw_text(label, y + 15, label_font, (255, 255, 255),
+                x, y + (8 if slim else 10), key,
+                accent=accent and not uniform,
+                height=36 if slim else 42)
+            self._draw_text(label, y + (11 if slim else 15), label_font,
+                            (255, 255, 255),
                             x=x + key_w + gap_key)
             x += width + gap_cmd
         return bar
@@ -6498,127 +6492,98 @@ class Game:
         self._draw_notice()
 
     def _draw_focus_ring(self, rect):
-        """Anel de foco inequívoco sem nenhum selo escrito.
+        """Foco com exatamente dois sinais, ambos fortes p/ baixa visão.
 
-        O foco se lê pela forma, não por uma etiqueta "FOCO": o
-        cartão focado é desenhado maior e mais brilhante (ver
-        ``_draw_accessibility_screen``) e ganha brilho externo,
-        anel ciano, anel branco grosso e cantoneiras douradas
-        grandes nos quatro cantos. Sem chip sobre a borda, nada
-        colide com o RECOMENDADO (faixa interna do cartão SIM) e
-        foco, recomendação e atalho continuam sinais distintos.
-        Desenhado em superamostragem 3x e reduzido (antialiasing).
+        1) anel branco grosso (6 px) afastado do cartão; 2) cantoneiras
+        douradas externas, simétricas nos quatro cantos, fora do anel.
+        Sem brilho, sem anel duplo, sem cartão maior/mais claro e sem
+        selo escrito — o RECOMENDADO (pílula dentro do cartão) nunca
+        compete com o foco. Superamostragem 4x (antialiasing).
         """
-        ss = 3
-        pad = 22
+        ss = 4
+        pad = 26
         layer = pygame.Surface(((rect.width + pad * 2) * ss,
                                 (rect.height + pad * 2) * ss),
                                pygame.SRCALPHA)
-
-        def scaled(r):
-            return pygame.Rect((r.x - rect.x + pad) * ss,
-                               (r.y - rect.y + pad) * ss,
-                               r.width * ss, r.height * ss)
-
-        outer = scaled(rect.inflate(18, 18))
-        # Brilho externo suave atrás dos anéis.
-        for grow, alpha in ((30, 34), (24, 52)):
-            pygame.draw.rect(layer, (0, 186, 255, alpha),
-                             scaled(rect.inflate(grow, grow)),
-                             width=5 * ss, border_radius=32 * ss)
-        pygame.draw.rect(layer, (0, 186, 255), outer, width=3 * ss,
-                         border_radius=30 * ss)
-        inner = scaled(rect.inflate(10, 10))
-        pygame.draw.rect(layer, (255, 255, 255), inner, width=6 * ss,
-                         border_radius=27 * ss)
-        arm, thick = 40, 8
-        for cx, cy, dx, dy in ((outer.x, outer.y, 1, 1),
-                               (outer.right, outer.y, -1, 1),
-                               (outer.x, outer.bottom, 1, -1),
-                               (outer.right, outer.bottom, -1, -1)):
-            pygame.draw.line(layer, (255, 196, 0), (cx, cy),
-                             (cx + dx * arm * ss, cy), thick * ss)
-            pygame.draw.line(layer, (255, 196, 0), (cx, cy),
-                             (cx, cy + dy * arm * ss), thick * ss)
+        ring = pygame.Rect((pad - 9) * ss, (pad - 9) * ss,
+                           (rect.width + 18) * ss,
+                           (rect.height + 18) * ss)
+        pygame.draw.rect(layer, (255, 255, 255, 255), ring,
+                         width=6 * ss, border_radius=28 * ss)
+        arm, thick, off = 34, 9, 18
+        for cx, cy, dx, dy in (
+                (pad - off, pad - off, 1, 1),
+                (pad + rect.width + off, pad - off, -1, 1),
+                (pad - off, pad + rect.height + off, 1, -1),
+                (pad + rect.width + off, pad + rect.height + off, -1, -1)):
+            pygame.draw.line(layer, (255, 196, 0, 255),
+                             (cx * ss, cy * ss),
+                             ((cx + dx * arm) * ss, cy * ss), thick * ss)
+            pygame.draw.line(layer, (255, 196, 0, 255),
+                             (cx * ss, cy * ss),
+                             (cx * ss, (cy + dy * arm) * ss), thick * ss)
         layer = pygame.transform.smoothscale(
             layer, (rect.width + pad * 2, rect.height + pad * 2))
         self.screen.blit(layer, (rect.x - pad, rect.y - pad))
 
     def _draw_accessibility_screen(self):
-        """Primeira tela: pergunta sobre a cena, cartões no terço inferior.
+        """Primeira tela (v4): grade comum, hierarquia única, sem mortos.
 
-        Composição integrada e sem redundância: logo maior sem slogan
-        à esquerda no céu, pergunta em duas linhas pensadas (nunca
-        separando "leitor de / tela") e nada mais repetindo a
-        pergunta — sem selo de estado no canto superior e sem a
-        descrição repetida sob a pergunta (ela vive uma única vez,
-        dentro do cartão SIM). Kart hero visível à direita, com as
-        rodas bem acima dos cartões. Dois cartões equilibrados
-        embaixo: o NÃO tem o mesmo peso visual do SIM (não parece
-        desabilitado nem erro), o RECOMENDADO é uma faixa dourada
-        interna na base do cartão SIM e o foco é forma pura —
-        cartão maior e mais brilhante, anel duplo e cantoneiras,
-        sem selo escrito e sem colidir com o recomendado. S/N são
-        teclas grandes integradas ao cartão, sem rótulo solto. A
-        barra inferior é curta e uniforme. A falta de voz é uma nota
-        secundária, não uma faixa de erro. Nenhum texto abaixo de
-        27 px nesta tela.
+        Grade: margem de 48 px dos dois lados para logo, pergunta,
+        nota e cartões (48..976). Logo no topo-esquerda, pergunta em
+        duas linhas logo abaixo e a nota de sem voz integrada sob a
+        pergunta como linha secundária — sem faixa atravessando a
+        cena, sem alto-falante repetido (o ícone vive no cartão SIM)
+        e sem cobrir o pórtico. Cartões do mesmo tamanho, sem faixa
+        inferior: o conteúdo ocupa o cartão inteiro em três linhas
+        (título, explicação, pílula RECOMENDADO ou nota equivalente),
+        ícone à esquerda e tecla S/N grande à direita. Foco = anel
+        branco grosso + cantoneiras douradas externas (dois sinais).
+        Rodapé leve, sem caixa pesada, só comandos essenciais.
+        Nenhum texto abaixo de 25 px nesta tela.
         """
+        margin = 48
         self._draw_background()
         header_bottom = self._draw_logo_panel(
-            top=14, subtitle=False, logo_w=580, logo_h=128)
+            top=12, subtitle=False, logo_w=520, logo_h=112, x=margin)
         if header_bottom is None:
             header_bottom = self._draw_title("Bem-vindo!", top=14)
 
         # Pergunta: quebra manual em frases completas, fonte grande.
         question_lines = ["Você quer ativar as opções",
                           "de acessibilidade?"]
-        headline_font = self._font(46)
-        while headline_font.size(question_lines[0])[0] > 620 and \
+        headline_font = self._font(44)
+        while headline_font.size(question_lines[0])[0] > 600 and \
                 headline_font.get_height() > 34:
             headline_font = self._font(
                 max(30, int(headline_font.get_height() * 0.9)))
-        y = max(header_bottom + 12, 154)
+        y = max(header_bottom + 14, 132)
         for line in question_lines:
-            self._draw_text(line, y + 3, headline_font, (4, 8, 24), x=51)
-            self._draw_text(line, y, headline_font, (255, 255, 255), x=48)
+            self._draw_text(line, y + 3, headline_font, (4, 8, 24),
+                            x=margin + 3)
+            self._draw_text(line, y, headline_font, (255, 255, 255),
+                            x=margin)
             y += headline_font.get_linesize()
-        y += 12
+        y += 10
 
-        # Nota secundária de sem voz (só quando não há voz): uma
-        # linha legível com ícone, sem faixa vermelha dominante.
+        # Nota de sem voz: linha secundária sob a pergunta, marcador
+        # dourado pequeno (sem alto-falante repetido), sem caixa nem
+        # faixa sobre a cena. O espaço é reservado sempre, para o
+        # layout não pular quando há voz.
         if not self._speech_available():
-            note_font = self._font(28, bold=False)
-            note = "Sem voz detectada: ative o NVDA ou o Orca."
-            note_w = note_font.size(note)[0] + 78
-            note_rect = pygame.Rect(48, y, note_w, 50)
-            ss = 3
-            bg = pygame.Surface((note_rect.width * ss,
-                                 note_rect.height * ss), pygame.SRCALPHA)
-            pygame.draw.rect(bg, (6, 10, 30, 238), bg.get_rect(),
-                             border_radius=25 * ss)
-            pygame.draw.rect(bg, (72, 122, 172, 255), bg.get_rect(),
-                             width=2 * ss, border_radius=25 * ss)
-            self.screen.blit(pygame.transform.smoothscale(
-                bg, note_rect.size), note_rect.topleft)
-            sx, sy = note_rect.x + 24, note_rect.centery
-            pygame.draw.polygon(self.screen, (255, 255, 255), [
-                (sx, sy - 7), (sx + 9, sy - 7), (sx + 19, sy - 16),
-                (sx + 19, sy + 16), (sx + 9, sy + 7), (sx, sy + 7)])
-            pygame.draw.line(self.screen, (255, 196, 0),
-                             (sx + 26, sy - 12), (sx + 41, sy + 12), 5)
-            self._draw_text(note, y + 9, note_font, (255, 255, 255),
-                            x=note_rect.x + 72)
+            note_font = self._font(26, bold=False)
+            note = "Sem voz detectada — ative o NVDA ou o Orca."
+            pygame.draw.circle(self.screen, (255, 196, 0),
+                               (margin + 7, y + 17), 7)
+            self._draw_text(note, y + 2, note_font, (4, 8, 24),
+                            x=margin + 26)
+            self._draw_text(note, y, note_font, (255, 232, 170),
+                            x=margin + 24)
 
-        # Cartões SIM/NÃO: mesmo tamanho e peso, conteúdo distribuído
-        # (ícone simples, texto e tecla integrada) e faixa de base
-        # reservada nos dois — dourada com RECOMENDADO no SIM,
-        # discreta no NÃO. O focado cresce e clareia (escala+brilho
-        # fazem parte do sinal de foco, junto do anel/cantoneiras).
+        # Cartões SIM/NÃO: mesmo tamanho e peso, sem faixa de base.
         items = self._menu_items(self.menu)
         current = getattr(self.menu, "current", None)
-        card_y, card_w, card_h, gap = 456, 444, 156, 40
-        strip_h = 36
+        card_y, card_w, card_h, gap = 462, 444, 154, 40
         details = {
             True: ("SIM", "voice",
                    ["Leitor de tela, voz", "e áudio posicional"]),
@@ -6629,25 +6594,22 @@ class Game:
             enabled = getattr(item, "action", "") == "accessibility_on"
             label, icon_kind, detail_lines = details[enabled]
             selected = item is current
-            base_card = pygame.Rect(48 + index * (card_w + gap), card_y,
-                                    card_w, card_h)
+            card = pygame.Rect(margin + index * (card_w + gap), card_y,
+                               card_w, card_h)
             self._click_rects.append(
-                (tuple(base_card), ("accessibility", enabled)))
-            card = base_card.inflate(14, 10) if selected else base_card
+                (tuple(card), ("accessibility", enabled)))
             recommended = bool(getattr(item, "recommended", enabled))
-            # Corpo do cartão superamostrado: sombra, degradê, borda
-            # e faixa de base (recomendado) numa superfície só.
-            ss = 3
+            # Corpo superamostrado 4x: sombra, degradê e borda fina.
+            # Mesmo preenchimento nos dois cartões (foco não é cor).
+            ss = 4
             body = pygame.Surface(((card.width + 16) * ss,
                                    (card.height + 16) * ss),
                                   pygame.SRCALPHA)
             inner = pygame.Rect(8 * ss, 4 * ss,
                                 card.width * ss, card.height * ss)
-            shadow = inner.move(0, 8 * ss)
-            pygame.draw.rect(body, (0, 0, 0, 130), shadow,
-                             border_radius=24 * ss)
-            top_color = (38, 56, 112) if selected else (26, 40, 88)
-            bottom_color = (26, 40, 92) if selected else (18, 30, 70)
+            pygame.draw.rect(body, (0, 0, 0, 120), inner.move(0, 8 * ss),
+                             border_radius=22 * ss)
+            top_color, bottom_color = (34, 52, 104), (22, 36, 84)
             for row in range(card.height):
                 frac = row / max(1, card.height - 1)
                 color = tuple(int(top_color[c] + (bottom_color[c]
@@ -6657,43 +6619,19 @@ class Game:
                     body, color + (252,),
                     (inner.x, inner.y + row * ss),
                     (inner.right, inner.y + row * ss), ss)
-            # Recorta o degradê nos cantos arredondados do cartão.
             mask = pygame.Surface(body.get_size(), pygame.SRCALPHA)
             pygame.draw.rect(mask, (255, 255, 255, 255), inner,
-                             border_radius=24 * ss)
+                             border_radius=22 * ss)
             body.blit(mask, (0, 0),
                       special_flags=pygame.BLEND_RGBA_MULT)
-            # Faixa de base: RECOMENDADO dourado no SIM; linha
-            # discreta no NÃO (mesma geometria, sinais distintos).
-            strip = pygame.Rect(inner.x, inner.bottom - strip_h * ss,
-                                inner.width, strip_h * ss)
-            if recommended:
-                pygame.draw.rect(body, (255, 196, 0, 255), strip)
-                pygame.draw.line(body, (196, 128, 0, 255),
-                                 strip.topleft, strip.topright, 3 * ss)
-            else:
-                pygame.draw.rect(body, (14, 22, 52, 255), strip)
-                pygame.draw.line(body, (72, 122, 172, 255),
-                                 strip.topleft, strip.topright, 2 * ss)
-            body.blit(mask, (0, 0),
-                      special_flags=pygame.BLEND_RGBA_MULT)
-            pygame.draw.rect(
-                body,
-                (150, 200, 240, 255) if selected else (96, 140, 190, 255),
-                inner, width=(3 if selected else 2) * ss,
-                border_radius=24 * ss)
+            pygame.draw.rect(body, (110, 160, 205, 255), inner,
+                             width=2 * ss, border_radius=22 * ss)
             body = pygame.transform.smoothscale(
                 body, (card.width + 16, card.height + 16))
             self.screen.blit(body, (card.x - 8, card.y - 4))
-            if recommended:
-                tag_font = self._font(27)
-                self._text_center(
-                    "RECOMENDADO", card.bottom - strip_h + 3, tag_font,
-                    (10, 14, 36), x=card.centerx, shadow=False)
-            # Ícone simples dentro de um círculo ciano.
-            content_cy = card.y + (card.height - strip_h) // 2
-            icon_c = (card.x + 74, content_cy)
-            icon_r = 50 if selected else 48
+            # Ícone no círculo, centrado na altura total do cartão.
+            icon_c = (card.x + 70, card.centery)
+            icon_r = 46
             ring = pygame.Surface(((icon_r + 4) * 2 * ss,
                                    (icon_r + 4) * 2 * ss),
                                   pygame.SRCALPHA)
@@ -6712,37 +6650,54 @@ class Game:
                     hasattr(_art_mod, "draw_choice_icon"):
                 _art_mod.draw_choice_icon(
                     self.screen,
-                    (icon_c[0] - 44, icon_c[1] - 44, 88, 88), icon_kind)
-            # Texto: SIM/NÃO grande + explicação em duas linhas.
-            text_x = card.x + 144
-            title_font = self._font(56 if selected else 52)
-            title_y = card.y + 16
+                    (icon_c[0] - 39, icon_c[1] - 39, 78, 78), icon_kind)
+            # Texto em três linhas que preenchem o cartão.
+            text_x = card.x + 136
+            title_font = self._font(50)
+            title_y = card.y + 14
             self._draw_text(label, title_y, title_font,
                             (255, 255, 255), x=text_x)
-            detail_font = self._font(29, bold=False)
-            detail_y = title_y + title_font.get_linesize() + 2
+            detail_font = self._font(27, bold=False)
+            detail_y = title_y + title_font.get_linesize()
             for line in detail_lines:
                 self._draw_text(
-                    self._fit_text(line, detail_font, 206), detail_y,
+                    self._fit_text(line, detail_font, 200), detail_y,
                     detail_font, (215, 234, 250), x=text_x)
-                detail_y += detail_font.get_linesize()
-            # Atalho como tecla grande integrada ao cartão — a letra
-            # basta, sem rótulo "tecla" solto embaixo.
+                detail_y += detail_font.get_linesize() - 4
+            # Terceira linha, alinhada nos dois cartões: pílula
+            # RECOMENDADO no SIM; nota equivalente no NÃO.
+            third_y = card.bottom - 42
+            if recommended:
+                tag_font = self._font(25)
+                tag_w = tag_font.size("RECOMENDADO")[0] + 28
+                pill = pygame.Surface((tag_w * ss, 34 * ss),
+                                      pygame.SRCALPHA)
+                pygame.draw.rect(pill, (255, 196, 0, 255),
+                                 pill.get_rect(),
+                                 border_radius=17 * ss)
+                self.screen.blit(
+                    pygame.transform.smoothscale(pill, (tag_w, 34)),
+                    (text_x, third_y))
+                self._text_center("RECOMENDADO", third_y + 3, tag_font,
+                                  (10, 14, 36),
+                                  x=text_x + tag_w // 2, shadow=False)
+            else:
+                self._draw_text("Pode mudar depois (F2)", third_y + 4,
+                                self._font(25, bold=False),
+                                (165, 190, 220), x=text_x)
+            # Atalho: tecla grande, letra grande, pouco respiro interno.
             shortcut = getattr(item, "shortcut", "") or \
                 ("S" if enabled else "N")
-            self._draw_keycap(card.right - 98, content_cy - 35,
-                              shortcut, accent=False, height=70)
+            self._draw_keycap(card.right - 92, card.centery - 34,
+                              shortcut, accent=False, height=68)
             if selected:
                 self._draw_focus_ring(card)
-        # Rodapé curto e uniforme: só o essencial nesta tela (F2 é
-        # redundante aqui, a própria tela é a escolha), teclas todas
-        # no mesmo estilo e sem sobrepor os cartões.
+        # Rodapé leve: só o essencial, sem caixa pesada.
         self._draw_command_bar([
             ("Setas", "Escolher", False), ("Enter", "Confirmar", False),
             ("F3", "Repetir", False), ("F4", "Calar", False)],
-            y=634, uniform=True)
+            y=634, uniform=True, slim=True)
         self._draw_notice()
-
 
     def _draw_tutorial_screen(self):
         self._draw_background()
