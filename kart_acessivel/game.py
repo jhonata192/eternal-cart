@@ -2026,6 +2026,40 @@ class Game:
             pan = max(-0.6, min(0.6, curve * 0.6))
         self.play("skid", pan=pan, volume=0.55 + 0.45 * strength)
 
+    def _update_brake_warning(self, view):
+        """Tom de freio enquanto acima da segura da curva forte.
+
+        Usa o helper do gameplay (``Race.brake_warning_cue`` offline
+        ou ``race.brake_warning_cue(track, ...)`` online) quando ele
+        existir; sem helper, silêncio — nunca inventa velocidade
+        segura aqui. Pode chamar todo quadro: o mixer coalesce.
+        """
+        if view.get("race_state") != "racing":
+            return
+        cue = None
+        race = getattr(self, "race", None)
+        method = getattr(race, "brake_warning_cue", None) \
+            if race is not None else None
+        try:
+            if callable(method):
+                cue = method()
+            elif _race_mod is not None and hasattr(
+                    _race_mod, "brake_warning_cue"):
+                cue = _race_mod.brake_warning_cue(
+                    view["track"], view["distance"], view["speed"],
+                    view["lateral"])
+        except Exception:
+            cue = None
+        if not cue:
+            return
+        brake = getattr(self.sounds, "brake_warning", None)
+        if callable(brake):
+            try:
+                brake(pan=cue.get("pan", 0.0),
+                      urgency=cue.get("urgency", 1.0))
+            except Exception:
+                pass
+
     def _update_positional_audio(self):
         """Áudio posicional com teto global (sem parede de ruído).
 
@@ -2047,6 +2081,7 @@ class Game:
         self._update_skid_audio(view, now)
         if not self.accessibility_on:
             return
+        self._update_brake_warning(view)
         self._update_guidance_audio(view, now)
 
         # --- whoosh: um só, o mais relevante, com teto global ---
@@ -3286,6 +3321,19 @@ class Game:
             self._go_flash_until = now + 1.2
             self.play("go")
             self.speak("Vai!", priority="urgent", key="countdown")
+        elif code == "brake_warning":
+            # Tom de freio do evento (uma vez por aproximação); a
+            # repetição por quadro fica em _update_brake_warning,
+            # enquanto acima da velocidade segura. O mixer coalesce.
+            if not self.accessibility_on:
+                return
+            brake = getattr(self.sounds, "brake_warning", None)
+            if callable(brake):
+                try:
+                    brake(pan=data.get("pan", 0.0),
+                          urgency=data.get("urgency", 1.0))
+                except Exception:
+                    pass
         elif code == "curve_warning":
             # Bipes contínuos por proximidade ficam na orientação
             # (_update_guidance_audio); aqui, a voz nomeia a curva.
@@ -3297,16 +3345,13 @@ class Game:
             strength = data.get("strength", 0.5)
             magnitude = strength if isinstance(strength, (int, float)) \
                 else 0.8 if strength in ("strong", "forte", "high") else 0.5
+            # Fala de curva só nas fortes: curva média já informa
+            # pelo bip posicional, sem ocupar a voz.
             if magnitude >= 0.65:
                 self.speak_throttled(
                     "curve_speech",
                     f"Curva forte para a {side_word} à frente!",
                     6.0, priority="urgent")
-            elif magnitude >= 0.45:
-                self.speak_throttled(
-                    "curve_speech",
-                    f"Curva para a {side_word} à frente.",
-                    10.0, priority="normal")
         elif code == "item_box":
             self.play_positional("item_box", 0.0, 0.0)
             name = item_name(data.get("item"))
@@ -3358,11 +3403,12 @@ class Game:
                         and position > previous:
                     self.play("position_down")
                 self._last_position = position
-                # Urgente, mas com teto: na largada as posições mudam a
-                # cada instante e só a mais nova importa.
+                # Throttle de 5 s: posição muda a cada instante na
+                # largada e a fala não pode virar metralhadora; vale
+                # sempre a mais nova (Tab consulta na hora).
                 self.speak_throttled(
                     "position", f"Posição {position} de {total_karts}.",
-                    2.0, priority="urgent")
+                    5.0, priority="urgent")
         elif code == "lap":
             lap = data.get("lap")
             self.play("lap")
