@@ -485,36 +485,31 @@ if __name__ == "__main__":
 
 
 class EnginePitchTest(unittest.TestCase):
-    """B1: fundamental real das bandas e tom monotônico com a velocidade."""
+    """Motor real: gravação de carro + kart, tom monotônico, sem emenda."""
 
-    def test_bands_sorted_by_measured_fundamental_without_loop6(self):
-        from kart_acessivel.audio import ENGINE_BANDS
+    def test_real_engine_recording_no_synthetic_bands(self):
+        from kart_acessivel.audio import ENGINE_BANDS, ENGINE_REAL_FILE
 
-        fundamentals = [hz for hz, _name in ENGINE_BANDS]
-        self.assertEqual(fundamentals, sorted(fundamentals))
-        self.assertEqual(
-            fundamentals, [59.5, 64.5, 70.2, 72.3, 76.3])
-        names = [name for _hz, name in ENGINE_BANDS]
-        # loop_0/engine_loop_6 (42,9 Hz reais, não 86) foi removido:
-        # como banda aguda fazia o motor cair uma oitava ao acelerar.
-        self.assertNotIn("engine_loop_6.wav", names)
+        self.assertEqual(ENGINE_BANDS, ((999.0, ENGINE_REAL_FILE),))
         audio_dir = (Path(__file__).resolve().parent.parent
                      / "assets" / "audio")
-        self.assertFalse((audio_dir / "engine_loop_6.wav").exists())
+        self.assertTrue((audio_dir / ENGINE_REAL_FILE).is_file())
+        self.assertTrue((audio_dir / "engine_kart_loop.ogg").is_file())
+        for i in range(1, 7):
+            self.assertFalse(
+                (audio_dir / f"engine_loop_{i}.wav").exists())
 
     def test_pitch_rises_monotonically_from_idle_to_turbo(self):
-        from kart_acessivel.audio import ENGINE_BANDS, _engine_band_for
+        from kart_acessivel.audio import _engine_target_hz
 
-        band_hz = {name: hz for hz, name in ENGINE_BANDS}
         previous = 0.0
         for step in range(0, 151):
-            ratio = step / 100.0
-            filename, factor = _engine_band_for(ratio)
-            pitch = band_hz[filename] * factor
-            self.assertGreater(pitch, previous, f"ratio={ratio}")
+            pitch = _engine_target_hz(step / 100.0)
+            self.assertGreater(pitch, previous, f"ratio={step / 100}")
             previous = pitch
-        # Turbo não satura: em 1,5 o tom passa do de 1,0 (máxima normal).
-        self.assertGreater(previous, 200.0)  # turbo ~225 Hz (kart gira alto)
+        # Combustão ouvida: lenta ~340 Hz, máxima ~919 Hz, turbo >1 kHz.
+        self.assertAlmostEqual(_engine_target_hz(0.0), 340.0, delta=5)
+        self.assertGreater(previous, 1100.0)
 
     def test_reverse_pitch_rises_with_reverse_speed(self):
         from kart_acessivel.audio import _engine_band_for
@@ -523,32 +518,35 @@ class EnginePitchTest(unittest.TestCase):
         self.assertEqual(factors, sorted(factors, reverse=True))
         self.assertEqual(_engine_band_for(-0.3)[0], "engine_reverse.ogg")
 
-    def test_engine_loop_has_harmonics_for_laptop_speakers(self):
-        # Camadas de oitava/terça da própria gravação: energia em 2f/3f
-        # bem acima do loop quase senoidal original.
-        import wave
+    def test_circular_crossfade_seam_below_001_fs(self):
+        from kart_acessivel.audio import _circular_crossfade_pcm
 
-        path = (Path(__file__).resolve().parent.parent / "assets"
-                / "audio" / "engine_loop_3.wav")
-        with wave.open(str(path)) as wav:
-            frames = wav.readframes(wav.getnframes())
-            rate = wav.getframerate()
         samples = array.array("h")
-        samples.frombytes(frames)
+        for i in range(44100):
+            value = int(14000 * math.sin(2 * math.pi * 220 * i / 44100)
+                        + 6000 * math.sin(2 * math.pi * 997 * i / 44100))
+            samples.extend([value, value])
+        out = array.array("h")
+        out.frombytes(_circular_crossfade_pcm(samples.tobytes(), 4096))
+        seam = max(abs(out[0] - out[-2]), abs(out[1] - out[-1])) / 32768
+        self.assertLess(seam, 0.01)
 
-        def goertzel(freq):
-            coeff = 2 * math.cos(2 * math.pi * freq / rate)
-            s_prev = s_prev2 = 0.0
-            for value in samples:
-                s_new = value + coeff * s_prev - s_prev2
-                s_prev2, s_prev = s_prev, s_new
-            return math.sqrt(max(
-                0.0, s_prev2 ** 2 + s_prev ** 2
-                - coeff * s_prev * s_prev2))
+    def test_lowpass_one_pole_minus_3db_at_cutoff(self):
+        from kart_acessivel.audio import _lowpass_pcm
 
-        fundamental = goertzel(70.2)
-        self.assertGreater(goertzel(140.4) / fundamental, 0.12)
-        self.assertGreater(goertzel(210.6) / fundamental, 0.04)
+        for cutoff in (450, 900, 2200):
+            samples = array.array("h")
+            for i in range(44100):
+                value = int(12000 * math.sin(
+                    2 * math.pi * cutoff * i / 44100))
+                samples.extend([value, value])
+            out = array.array("h")
+            out.frombytes(_lowpass_pcm(samples.tobytes(), cutoff))
+            left = out[0::2][11025:]
+            resp = 20 * math.log10(
+                rms(list(left)) / (12000 / math.sqrt(2)))
+            self.assertAlmostEqual(resp, -3.0, delta=0.6,
+                                   msg=f"fc={cutoff} resp={resp}")
 
 
 class PositionalLevelTest(unittest.TestCase):
@@ -559,9 +557,12 @@ class PositionalLevelTest(unittest.TestCase):
 
         levels = {d: positional_level("item_near", d, 0.0)[1]
                   for d in (10, 25, 55, 75, 90)}
-        # Antes: 0,048 a 55 m e silêncio de 80-90 m (teto de 80 m).
-        self.assertGreater(levels[55], 0.20)
-        self.assertGreater(levels[90], 0.07)
+        self.assertGreater(levels[55], 0.14)
+        self.assertGreater(levels[90], 0.05)
+        # Faixa dinâmica perto-longe >= 10 dB (antes só 3,4 dB com o
+        # piso de orientação): distância se ouve no volume.
+        self.assertGreaterEqual(
+            20 * math.log10(levels[25] / levels[90]), 10.0)
         ordered = [levels[d] for d in sorted(levels)]
         self.assertEqual(ordered, sorted(ordered, reverse=True))
 
@@ -569,7 +570,7 @@ class PositionalLevelTest(unittest.TestCase):
         from kart_acessivel.audio import positional_level
 
         self.assertGreater(
-            positional_level("opponent_pass", 38, 0.5)[1], 0.22)
+            positional_level("opponent_pass", 38, 0.5)[1], 0.18)
         self.assertGreater(
             positional_level("opponent_pass", 5, 0.5)[1], 0.6)
 
@@ -691,11 +692,12 @@ class MusicAndDuckingTest(unittest.TestCase):
             self.assertTrue((audio_dir / filename).is_file(), filename)
         self.assertEqual(MUSIC_FILES["menu"], MUSIC_FILES["intro"])
         self.assertLess(MUSIC_GAIN["menu"], MUSIC_GAIN["intro"])
-        # Audível (menu era -33,7 dB RMS, enterrada), sem competir com
-        # a voz: ganhos sobre arquivos de RMS ~-13 a -15 dB.
+        # Arquivos com passa-altas (corrida RMS ~-20,7 dB): ganhos
+        # recolocam abertura ~-19,6, menu ~-23,4, corrida ~-26,7 e
+        # resultado ~-21,3 dB RMS -- audível sem competir com a voz.
         self.assertGreaterEqual(MUSIC_GAIN["menu"], 0.25)
-        self.assertLess(MUSIC_GAIN["race"], MUSIC_GAIN["menu"])
-        self.assertLessEqual(MUSIC_GAIN["intro"], 0.55)
+        self.assertLess(MUSIC_GAIN["race"], MUSIC_GAIN["intro"])
+        self.assertLess(MUSIC_GAIN["menu"], MUSIC_GAIN["intro"])
 
     def test_play_stop_music_headless_state(self):
         bank = self.make_bank()
@@ -753,7 +755,7 @@ class CreditsAndPackagingTest(unittest.TestCase):
                        "music_intro.ogg", "Juhani Junkala",
                        "music_race_1.ogg", "music_results.ogg",
                        "engine_kart_loop.ogg", "qubodup",
-                       "42,9 Hz"):
+                       "engine_real_loop.ogg", "Car Engine Loop"):
             self.assertIn(needle, credits)
 
     def test_credits_included_in_all_packages(self):
@@ -776,9 +778,9 @@ class ReverseGridAndPcmThreadingTest(unittest.TestCase):
 
         grid = {_engine_key_for(r / 100.0) for r in range(-60, 151)}
         reverse = sorted(k for k in grid if "reverse" in k[0])
-        # Passos de 0,05: 10 chaves (fator 0,80-1,25; ré gerada da
-        # banda grave + bip, sem arquivo sci-fi próprio).
-        self.assertEqual(len(reverse), 10)
+        # Passos de 0,01: 15 chaves (fator 0,30-0,44; ré = motor
+        # real em tom baixo + bip duplo próprio reverse_beep).
+        self.assertEqual(len(reverse), 15)
         factors = [factor for _name, factor in reverse]
         self.assertEqual(factors, sorted(factors))
         # Tom da ré sobe monotonicamente com a velocidade de ré.
@@ -802,7 +804,7 @@ class ReverseGridAndPcmThreadingTest(unittest.TestCase):
             return b"pcm"
 
         bank._generate_engine_pcm = slow_generate
-        key = ("engine_loop_3.wav", 1.5)
+        key = ("engine_real_loop.ogg", 0.92)
         started = time.monotonic()
         result = bank._engine_pcm_for_key(key, background=True)
         # Não espera a geração: devolve pendente na hora (quadro livre).
@@ -912,19 +914,27 @@ class DuckRampAndMusicSwapTest(unittest.TestCase):
         bank._pygame = SimpleNamespace(
             mixer=SimpleNamespace(music=fake_music))
         bank.current_music = "intro"
+        bank._music_file = "music_intro.ogg"
 
+        # intro->menu é o mesmo arquivo: só ganho, sem restart.
         self.assertTrue(bank.play_music("menu", fade_ms=60))
-        # Fade-out começou, mas o load NÃO cortou o fade: espera.
+        self.assertEqual(bank.current_music, "menu")
+        self.assertEqual(calls, [])
+
+        # Troca de arquivo: fade-out completo antes do load.
+        self.assertTrue(bank.play_music("results", fade_ms=60))
         self.assertEqual([c[0] for c in calls], ["fadeout"])
         time.sleep(0.15)
         self.assertEqual([c[0] for c in calls],
                          ["fadeout", "load", "play"])
-        self.assertTrue(calls[1][1].endswith("music_intro.ogg"))  # tema do menu
+        self.assertTrue(calls[1][1].endswith("music_results.ogg"))
         self.assertEqual(calls[2], ("play", -1, 60))
 
         # Stop durante o fade-out cancela a faixa a caminho.
         calls.clear()
-        self.assertTrue(bank.play_music("intro", fade_ms=60))
+        self.assertTrue(bank.play_music("menu", fade_ms=60))
+        self.assertEqual(bank.current_music, "results")  # guard
+        self.assertTrue(bank.play_music("menu", fade_ms=60))
         self.assertTrue(bank.stop_music(fade_ms=10))
         time.sleep(0.15)
         self.assertNotIn("load", [c[0] for c in calls])
@@ -1091,12 +1101,12 @@ class StudioMixTest(unittest.TestCase):
 
         # Menu move/select nivelados (antes 8,8 dB de diferença).
         self.assertLessEqual(abs(T["menu_move"] - T["menu_select"]), 1.5)
-        # Orientação acima do motor contínuo (~-16 dB RMS).
-        self.assertGreater(T["curve"], -16.0)
-        self.assertGreater(T["item_near"], -16.0)
+        # Orientação acima do motor contínuo (~-17,4 dB RMS no canal).
+        self.assertGreater(T["curve"], -17.4)
+        self.assertGreater(T["item_near"], -17.4)
         # Críticos no topo; música de corrida por baixo de tudo.
-        self.assertEqual(max(T, key=T.get), "collision")
-        self.assertLess(MUSIC_GAIN["race"], MUSIC_GAIN["menu"])
+        self.assertEqual(max(T, key=T.get), "go")
+        self.assertLess(MUSIC_GAIN["race"], MUSIC_GAIN["intro"])
         self.assertGreaterEqual(MUSIC_GAIN["menu"], 0.25)
 
     def test_throttle_coalesces_stable_repetition_counts(self):
@@ -1196,3 +1206,117 @@ class StudioMixTest(unittest.TestCase):
         self.assertNotEqual(bank._current_race_file, first)
         self.assertTrue(bank.play_music("resultado"))
         self.assertEqual(bank.current_music, "results")
+
+
+class StudioRejudgmentTest(unittest.TestCase):
+    """Correções do re-julgamento 5,0/10 + motor real (25/12/2026)."""
+
+    def make_bank(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            return SoundBank(volume=1.0)
+
+    def fake_bank(self, num_channels=12):
+        bank = self.make_bank()
+        channels = {}
+
+        class FakeChannel:
+            def __init__(self, index):
+                self.index = index
+                self.busy = False
+                self.played = []
+                self.faded = []
+                self.volumes = []
+
+            def get_busy(self):
+                return self.busy
+
+            def set_volume(self, *args):
+                self.volumes.append(args)
+
+            def play(self, sound, loops=0, fade_ms=0):
+                self.busy = True
+                self.played.append((loops, fade_ms))
+
+            def stop(self):
+                self.busy = False
+
+            def fadeout(self, ms):
+                self.faded.append(ms)
+                self.busy = False
+
+        class FakeMixer:
+            @staticmethod
+            def Channel(index):
+                return channels.setdefault(index, FakeChannel(index))
+
+            @staticmethod
+            def Sound(buffer=None):
+                return ("sound", len(buffer or b""))
+
+            @staticmethod
+            def get_num_channels():
+                return num_channels
+
+        bank.available = True
+        bank._pygame = type("P", (), {"mixer": FakeMixer})()
+        bank._effect_pcm = lambda name, filename=None: \
+            b"\x10\x00\x10\x00" * 4410
+        return bank, channels
+
+    def test_music_state_machine_results_pause_rotation(self):
+        bank = self.make_bank()
+        self.assertTrue(bank.play_music("race"))
+        first = bank._current_race_file
+        # Pausa: menu não troca o tema; retomar não avança rodízio.
+        self.assertTrue(bank.play_music("menu"))
+        self.assertEqual(bank.current_music, "race")
+        self.assertTrue(bank.play_music("race"))
+        self.assertEqual(bank._current_race_file, first)
+        # Resultado: menu de resultado não sobrescreve; o próximo troca.
+        self.assertTrue(bank.play_music("results"))
+        self.assertTrue(bank.play_music("menu"))
+        self.assertEqual(bank.current_music, "results")
+        self.assertTrue(bank.play_music("menu"))
+        self.assertEqual(bank.current_music, "menu")
+        # Nova corrida avança o rodízio.
+        self.assertTrue(bank.play_music("race"))
+        self.assertNotEqual(bank._current_race_file, first)
+
+    def test_stealing_never_takes_equal_or_higher_priority(self):
+        bank, _channels = self.fake_bank(num_channels=11)
+        self.assertTrue(bank.play("go"))  # prioridade 100, único canal
+        # Colisão (94) NÃO rouba o go: descartada, mas tratada.
+        self.assertTrue(bank.play("collision"))
+        names = [m["name"] for m in bank._effect_channels.values()]
+        self.assertEqual(names, ["go"])
+
+    def test_unique_signals_back_on_track_and_curve_end(self):
+        bank, _channels = self.fake_bank()
+        self.assertTrue(bank.play("lap", volume=0.5))
+        self.assertTrue(bank.play("curve", pan=0.0, volume=0.35))
+        names = [m["name"] for m in bank._effect_channels.values()]
+        self.assertIn("back_on_track", names)
+        self.assertIn("curve_end", names)
+        self.assertNotIn("lap", names)
+
+    def test_skid_offroad_continuous_loop_no_restart(self):
+        bank, channels = self.fake_bank()
+        self.assertTrue(bank.play("skid", pan=0.3, volume=0.8))
+        self.assertTrue(bank.play("skid", pan=-0.3, volume=0.9))
+        self.assertTrue(bank.play("skid", pan=0.0, volume=1.0))
+        played = [c for c in channels.values() if c.played]
+        self.assertEqual(len(played), 1)  # um loop só, sem restart
+        self.assertEqual(played[0].played, [(-1, 80)])
+        self.assertTrue(bank.set_loop("skid", False))
+        self.assertEqual(played[0].faded, [140])
+
+    def test_all_variant_files_exist(self):
+        from kart_acessivel.audio import SOUND_FILES, SOUND_VARIANTS
+
+        audio_dir = (Path(__file__).resolve().parent.parent
+                     / "assets" / "audio")
+        for filename in SOUND_FILES.values():
+            self.assertTrue((audio_dir / filename).is_file(), filename)
+        for variants in SOUND_VARIANTS.values():
+            for filename in variants:
+                self.assertTrue((audio_dir / filename).is_file(), filename)

@@ -6,42 +6,48 @@ oficiais e nos arquivos `License.txt`/`INFO.txt` dentro dos pacotes
 oficiais. **Nenhum efeito é sintetizado ou gerado por código.** O código
 (`kart_acessivel/audio.py`) só carrega os arquivos de `assets/audio/`,
 aplica ganho de mixagem, panorâmica/volume posicional (com
-passa-baixas por distância, atraso interaural e Doppler) e, no motor,
-troca de banda de loop, ajuste de tom por reamostragem da gravação e
-camada de presença de kart real.
+passa-baixas de um polo por distância, atraso interaural e Doppler
+por objeto) e, no motor, ajuste de tom por reamostragem da gravação
+real conforme a velocidade.
 
-**Identidade sonora (revisão de estúdio de 25/12/2026): kart real +
-arcade chiptune.** Eventos físicos são gravações de campo (motor,
-derrapagem, colisão, óleo, escudo de metal, turbo, passagem, fora da
-pista); interface, power-ups e jingles são da Kenney; **toda a música é
-de um compositor só** (Juhani Junkala). Os sons sci-fi da versão
-anterior (explosão como colisão, campo de força, slime, propulsor e o
-zumbido da ré, do pack Sci-fi Sounds) e as músicas de dois compositores
-diferentes (Pixel Sprinter/Zane Little e Menu Music/mrpoly) foram
-**removidos** nessa revisão.
+**Identidade sonora única (revisão de estúdio de 25/12/2026,
+re-julgamento 5,0/10 + feedback direto do Jonathan jogando — o motor
+anterior não soava motor de carro real): kart/carro real + arcade
+chiptune, escala de kart.** O motor é gravação real de carro
+(qubodup, CC-BY 3.0, abaixo) com kart real (CC0) em nível comparável;
+derrapagem, colisão, óleo, escudo, turbo, passagem e fora-da-pista
+são gravações de campo na mesma cadeia de masterização; interface,
+power-ups e jingles são da Kenney; **toda a música é de um compositor
+só** (Juhani Junkala). Removidos nessa revisão: as bandas de motor
+quase senoidais `engine_loop_1..5.wav`, a passagem de carro em pista
+molhada (fora da escala de kart) e qualquer som com dois
+significados (ré, volta-à-pista e fim-de-curva ganharam sinais
+próprios: `reverse_beep`, `back_on_track`, `curve_end`).
 
 - **Datas do download e da verificação de licenças:** 24/12/2026
   (base) e 25/12/2026 (revisão de estúdio).
 - **Licença:** Creative Commons Zero (CC0 1.0, domínio público) — uso
   pessoal e comercial livre, crédito não obrigatório —, **exceto
-  `skid.ogg` (derrapagem), CC-BY 3.0**, cujo crédito é obrigatório e
-  está dado abaixo. Nenhum som é NC, ND ou sem licença. Os créditos são
+  `skid.ogg` (derrapagem) e `engine_real_loop.ogg` (motor), CC-BY
+  3.0**, cujos créditos são obrigatórios e estão dados abaixo. Nenhum som é NC, ND ou sem licença. Os créditos são
   dados mesmo assim, por justiça e para rastreabilidade. Textos:
   https://creativecommons.org/publicdomain/zero/1.0/ e
   https://creativecommons.org/licenses/by/3.0/
-- **Masterização de estúdio (25/12/2026):** todos os efeitos foram
-  masterizados no arquivo (compressão suave + limitador, pico
-  ≤ ~-1 dB) para o RMS alvo de cada evento, documentado em
-  `SOUND_TARGET_RMS_DB` no `audio.py` (colisão -12,5 dB, curva
-  -14,5 dB, menu move/select nivelados em -18/-17 dB etc.). Recortes
-  têm fades curtos; variantes em rodízio (`_2`/`_3`) são gravações
-  diferentes do mesmo evento. Em tempo de execução o jogo aplica
-  ganho/pan/ducking/rodízio de tom e, no motor, reamostragem — isso
-  não altera os arquivos.
+- **Masterização de estúdio (25/12/2026, re-julgamento):** cadeia
+  única em todos os efeitos — passa-altas (DC/subgrave fora:
+  `collision_2` tinha 25,5% da energia abaixo de 20 Hz, hoje 0%),
+  onset aparado no transiente, duração/RMS/centroide casados entre
+  variantes (onset < 10 ms, RMS ±0,5 dB), balanceamento L/R
+  (`menu_move` era 2,9 dB à esquerda, hoje < 0,1 dB), compressão
+  suave + limitador com pico ≤ -6 dBFS no PCM tocado, fades de
+  4/25 ms. RMS de cada evento em `SOUND_TARGET_RMS_DB` no
+  `audio.py`. Variantes `_2`/`_3`: gravações diferentes do mesmo
+  evento (colisão/escudo/óleo) ou trechos/tons da mesma gravação
+  real (curva, ping, menu, skid, offroad), sempre casadas.
 - **Este arquivo acompanha todos os pacotes do jogo** (.deb, zip
-  portátil e instalador do Windows): o crédito do `skid.ogg`
-  (CC-BY 3.0) é obrigatório pela licença. `CREDITOS_SONS.md` é só um
-  ponteiro para cá.
+  portátil e instalador do Windows): os créditos CC-BY 3.0 do
+  `skid.ogg` e do `engine_real_loop.ogg` são obrigatórios pela
+  licença. `CREDITOS_SONS.md` é só um ponteiro para cá.
 
 ## Fontes
 
@@ -59,8 +65,20 @@ declara "License (Creative Commons Zero, CC0)"):
 
 ### OpenGameArt
 
-- **domasx2** — "racing car engine sound loops" (loops de motor),
-  CC0: https://opengameart.org/content/racing-car-engine-sound-loops
+- **qubodup (Iwan Gabovitch)** — "Car Engine Loop 96kHz, 4s"
+  (`engine_real_loop.ogg`, motor do jogo), **CC-BY 3.0** (a página
+  oferece CC-BY 3.0 / GPL 3.0; usamos sob CC-BY 3.0):
+  https://opengameart.org/content/car-engine-loop-96khz-4s — arquivo:
+  https://opengameart.org/sites/default/files/engine-loop.7z
+  (`engine-loop-1-normalized.wav`, motor de carro real a ~7470 rpm,
+  pico de combustão ~999 Hz medido pelo autor).
+  Crédito exigido: "Car Engine Loop 96kHz, 4s" by qubodup
+  (Iwan Gabovitch), via OpenGameArt, CC-BY 3.0
+  (https://creativecommons.org/licenses/by/3.0/). Modificações:
+  passa-altas 45 Hz, masterização RMS -14,1 dB/pico ≤ -7 dB,
+  balanceamento, loop com crossfade circular; em jogo, trecho
+  estável de 1,4 s reamostrado pelo tom da velocidade + camada de
+  kart real.
 - **audible-edge (Tom Haigh)**, enviado por qubodup — "Car tire squeal
   skid loop" (`skid.ogg`), **CC-BY 3.0**:
   https://opengameart.org/content/car-tire-squeal-skid-loop — arquivo:
@@ -89,7 +107,7 @@ indicado nas tabelas.
 | `menu_move.ogg` | mover foco no menu | Kenney UI Audio, `Audio/rollover1.ogg`, CC0 | compressão + masterização (RMS -18 dB) |
 | `menu_select.ogg` | confirmar opção | Kenney Interface Sounds, `Audio/confirmation_001.ogg`, CC0 | masterização (RMS -17 dB, nivelado com o move) |
 | `menu_back.ogg` | voltar no menu | Kenney Interface Sounds, `Audio/back_002.ogg`, CC0 | masterização |
-| `countdown.ogg` | contagem regressiva | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 | masterização |
+| `countdown.ogg` | contagem regressiva | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 | cauda com ecos do próprio bong (0,42 s), passa-altas 140 Hz + masterização |
 | `go.ogg` | largada | Kenney Digital Audio, `Audio/highUp.ogg`, CC0 | silêncio inicial aparado + masterização |
 | `curve.ogg` | bip de curva (pan = lado) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | reamostrado para 0,78x do tom (~975 Hz, distinto do ping de item) + masterização |
 | `item_box.ogg` | pegou caixa de item | Kenney Digital Audio, `Audio/powerUp9.ogg`, CC0 | silêncio inicial aparado + masterização |
@@ -111,11 +129,16 @@ indicado nas tabelas.
 | `oil_3.ogg` | óleo (variante 3) | Freesound "Water Splash", CountryRoadFilms, CC0 — https://freesound.org/s/449005/ | recorte 6,62-7,62 s + masterização |
 | `turbo.ogg` | turbo (variante 1) | Freesound "quick woosh", florianreichelt, CC0 — https://freesound.org/s/683101/ + camada de kart (abaixo) | whoosh 0-0,95 s com camada de motor de kart (passa-altas) + masterização |
 | `turbo_2.ogg` | turbo (variante 2) | Freesound "flyBy", BaDoink, CC0 — https://freesound.org/s/536017/ + camada de kart | idem, outro whoosh/trecho de kart |
-| `opponent_pass.ogg` | oponente passando (posicional) | Freesound "Passing Car (Wet road)", Breviceps, CC0 — https://freesound.org/s/462862/ | recorte da passagem (1,85-3,15 s) + masterização |
+| `opponent_pass.ogg` | oponente passando (posicional) | Freesound "Indoor Go-Kart", qubodup, CC0 — https://freesound.org/s/189629/ | trecho de kart (mesma gravação da variante 2, outro trecho); o carro em pista molhada saiu por escala/identidade; pan animado em jogo |
 | `opponent_pass_2.ogg` | oponente passando (variante 2) | Freesound "Indoor Go-Kart", qubodup, CC0 — https://freesound.org/s/189629/ | recorte de passagem de kart (61,75-63,05 s) + masterização |
 | `offroad.ogg` | fora da pista (terra/cascalho) | Freesound "Car driving at fast speed on dirt road", felix.blume, CC0 — https://freesound.org/s/685233/ | recorte em loop com crossfade + masterização |
 | `skid.ogg` | derrapagem (pneu cantando) | OpenGameArt, audible-edge (Tom Haigh) via qubodup, **CC-BY 3.0** (acima) | recorte 0,4-1,6 s com fades + masterização |
-| `engine_kart_loop.ogg` | camada de presença do motor | Freesound "Go Kart Racing", qubodup, CC0 — https://freesound.org/s/189622/ | recorte 8,0-10,4 s, passa-altas 280 Hz, loop com crossfade de 0,4 s, RMS -19 dB |
+| `engine_kart_loop.ogg` | camada de presença do motor (kart real) | Freesound "Go Kart Racing", qubodup, CC0 — https://freesound.org/s/189622/ | recorte 8,0-10,4 s, passa-altas, centroide ~923 Hz, loop circular, RMS -17,6 dB, nível comparável ao motor (-3,6 dB relativos) |
+| `engine_real_loop.ogg` | motor (base) | OpenGameArt "Car Engine Loop 96kHz, 4s", qubodup, **CC-BY 3.0** (acima) | ver fonte acima |
+| `reverse_beep.ogg` | aviso de ré (sinal único) | Kenney Interface Sounds, `Audio/glass_003.ogg`, CC0 (mesma origem do ping) | bip duplo grave (tom 0,72x, dois pulsos) — padrão/tom distintos do ping de item |
+| `back_on_track.ogg` | voltou para a pista (sinal único) | Kenney Interface Sounds, `confirmation_001.ogg` + `pluck_002.ogg`, CC0 | montagem das duas gravações (confirmação + nota aguda) |
+| `curve_end.ogg` | fim da curva (sinal único) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | pluck duplo centrado, segundo 0,8x do tom |
+| `curve_2/3`, `item_near_2/3`, `menu_*_2/3`, `skid_2/3`, `offroad_2/3` | variantes em rodízio | mesmas gravações dos arquivos-base acima | trechos/tons (±5%) da mesma gravação, onset/RMS/centroide casados; skid/offroad em loop circular |
 
 Previews HQ baixados do Freesound (padrão
 `https://cdn.freesound.org/previews/<id>/...-hq.mp3` de cada página
@@ -125,11 +148,14 @@ acima), em 24-25/12/2026.
 
 Juhani Junkala, "5 Chiptunes (Action)" (Retro Game Music Pack),
 OpenGameArt, **CC0** (página e `INFO.txt` do pacote verificados em
-25/12/2026). Modificações: crossfade circular de 0,1 s na emenda do
-loop, normalização de pico (-2,5 dB antes do encode) e reencode em Ogg
-Vorbis. Em tempo de execução: ganho audível por contexto
-(`MUSIC_GAIN`: abertura ~-19 dB RMS, menu ~-23 dB, corrida ~-25 dB,
-resultado ~-20 dB) e ducking forte sob a voz.
+25/12/2026). Modificações: crossfade circular na emenda do loop, passa-altas
+(120 Hz nos temas de corrida — energia abaixo de 120 Hz caiu de
+~75% para ~30%, sem competir com o motor real; 55 Hz em
+abertura/resultado) e reencode em Ogg Vorbis. Em tempo de execução:
+ganho por contexto (`MUSIC_GAIN`: abertura ~-19,6 dB RMS, menu
+~-23,4 dB, corrida ~-26,7 dB, resultado ~-21,3 dB), máquina de
+estados (resultado/pausa não são sobrescritos pelo menu; tema fixo
+por corrida) e ducking forte sob a voz.
 
 | Arquivo no jogo | Uso | Faixa original |
 |---|---|---|
@@ -141,69 +167,85 @@ resultado ~-20 dB) e ducking forte sob a voz.
 
 ## Motor
 
-Cinco loops reais de motor de corrida (domasx2, OpenGameArt, CC0), do
-mais grave ao mais agudo (fundamental remedida por FFT/autocorrelação;
-o jogo escolhe a banda mais próxima do tom da velocidade — marcha
-lenta ~62 Hz, máxima ~185 Hz, turbo ~225 Hz — e reamostra o restante,
-com o tom final subindo monotonicamente). O sexto loop do pacote
-(`loop_0.wav`) foi removido: a fundamental real dele é **42,9 Hz** (os
-~86 Hz antes registrados eram o 2º harmônico), mais grave que a marcha
-lenta. Cada loop leva camadas de oitava (x2) e terça (x3) da própria
-gravação e, em tempo de execução, a camada de presença de kart real
-(`engine_kart_loop.ogg`, acima). A **ré** não tem arquivo próprio: é a
-banda mais grave reamostrada para baixo com o bip de item por cima a
-cada ~0,85 s (aviso sonoro de ré), gerada em tempo de execução.
+Gravação real de motor de carro + kart real, nenhuma banda
+sintetizada (feedback direto do Jonathan jogando em 25/12/2026: o
+motor anterior, de bandas quase senoidais de 59-76 Hz com camada
+decorativa a -9,3 dB, não soava motor de carro de verdade — as
+bandas `engine_loop_1..5.wav` foram removidas).
 
-| Arquivo no jogo | Fundamental | Arquivo original | Autor / licença |
-|---|---|---|---|
-| `engine_loop_1.wav` | 59,5 Hz | `loop_1.wav` (https://opengameart.org/sites/default/files/loop_1_0.wav) | domasx2, CC0 1.0 |
-| `engine_loop_2.wav` | 64,5 Hz | `loop_2.wav` (https://opengameart.org/sites/default/files/loop_2_0.wav) | domasx2, CC0 1.0 |
-| `engine_loop_3.wav` | 70,2 Hz | `loop_3.wav` (https://opengameart.org/sites/default/files/loop_3_0.wav) | domasx2, CC0 1.0 |
-| `engine_loop_4.wav` | 72,3 Hz | `loop_4.wav` (https://opengameart.org/sites/default/files/loop_4_0.wav) | domasx2, CC0 1.0 |
-| `engine_loop_5.wav` | 76,3 Hz | `loop_5.wav` (https://opengameart.org/sites/default/files/loop_5_0.wav) | domasx2, CC0 1.0 |
+- **Base:** `engine_real_loop.ogg` — "Car Engine Loop 96kHz, 4s" de
+  qubodup (Iwan Gabovitch), OpenGameArt, **CC-BY 3.0** (crédito
+  obrigatório acima): motor de carro de verdade a ~7470 rpm
+  (combustão ~999 Hz), 4 s estáveis (RMS uniforme ±0,1 dB).
+- **Presença:** `engine_kart_loop.ogg` — kart de verdade (qubodup,
+  Freesound, CC0) mixado em nível comparável (-3,6 dB RMS relativos
+  à base), raspado de escape na escala do kart.
+- **Em jogo:** trecho estável de 1,4 s da base reamostrado pelo tom
+  da velocidade (marcha lenta fator 0,34 ≈ 2540 rpm, máxima 0,92 ≈
+  6870 rpm, turbo até 1,18 ≈ 8820 rpm), camada de kart no mesmo
+  fator, composto fechado com crossfade circular — emenda medida
+  pior caso 0,0020 FS em toda a grade -0,6..1,5 (ré incluída),
+  pico ≤ -6,4 dBFS, RMS composto ~-16,0 dB, centroide 188 Hz
+  (lenta) a 695 Hz (turbo). Crossfade de 140 ms entre tomes.
+- **Ré:** o mesmo motor real em tom baixo (fator 0,30-0,44) com o
+  bip duplo próprio `reverse_beep.ogg` a cada 0,85 s — sinal único,
+  nunca o ping de item.
 
 ## SHA-256 dos arquivos em `assets/audio/`
 
 ```
-5243356b1bf0ecac6d47cfdd98efd12f3379546fea08eddfd3d132e402475db8  collision.ogg
-92b015ff2c0d7ac2b8fa96a720575dfc52b38a4f9dbd323eae0598051f765aa5  collision_2.ogg
-741fa06e0ea8e69ac0622b37ada66129a26a1d902fc3b0d59e7b6e65f8507932  collision_3.ogg
-61be78a7419e2b71117f5c5efbc7278ec8a9519b3574c0871818dcb69794a030  countdown.ogg
-ecb331c24e5ee57180c73c26065125ca0700784a6f28420b4627f27b80db878c  curve.ogg
-8ba2e939e2638335aaa7b0927387be364137296495d1e0caaecc2bd1257a0a47  engine_kart_loop.ogg
-9e6645ee485d51e1fd8510018020c87cb239779d1b7eb9a7238ed02a720d3af9  engine_loop_1.wav
-5bbff13956bd3881d1f5c91b343ea251d9ad3ee5b263d45d08993b8d469d7af7  engine_loop_2.wav
-5b7094a36d07a1d870377cb592fafce9d3cf4873cfc52a35918e5af21f9f0b55  engine_loop_3.wav
-8fe04cf986c9d8075c1802eee981d058e249c5b2a6e3f868c2d61579629c3c19  engine_loop_4.wav
-90cc94f91b4cf0ae590647dd313ad5db0b18ce35d663ecb9c2f6741fa39b2f05  engine_loop_5.wav
-69ba32331c2305035824f20dcb0b91ce97ddcdcdeee1add509e88216f24bc6d9  error.ogg
-270423b1b1ec7e7834189dfd76b881b17cf75048454de23e8520a884bbc894cc  finish.ogg
-3ef714d639dbec2dfa0383faaeaaf8200f560a928c3887fab77e6b456dcd20b3  go.ogg
-1f7f9e7e8895434ea7400b2c646319bfda12c48aeee7872cd367166574807d15  item_box.ogg
-eb09409f5d9a20d80fa91f31f5a5599b5a0e469e7e93038e802bb177e2e5f9c7  item_near.ogg
-9ebc3a4752b88cb186764fa54905dbfa5318908fa07f8da90c9efce281422437  item_used.ogg
-19bfc948365a6bbfbefe22b74df4266b4b210b29f42f14de512bbe69d938d8b6  lap.ogg
-6eec70a5d21cbbb1b0c9adeee8245217819ba77da158dfa684e0fe0a7acd4f11  menu_back.ogg
-3413f7655a9abb0bcc4f527e1d5706fe1379345fac44bf4634dea0bb2e97a2ad  menu_move.ogg
-5cc522a57e6e55bd7fd4e9b9cf4f99860c45cd55b1daefe754fa1f136f08adc0  menu_select.ogg
-cdd4166dfcf881a04dac6e9845821e87587faf1db6b1c23e1a0a60df895a1e34  music_intro.ogg
-50e0f89e2be48b400ffcd15ac8e60ed118457cfa7b7221f497936df2b9dc1335  music_race_1.ogg
-4059bdbc740358e4644fceb8d9471bb8073233a0d65db3486969a881823804f1  music_race_2.ogg
-3417b0f019c50332853795f561ef6f6161e7c1a8be90e6578885d3713de8b5cf  music_race_3.ogg
-cfce80ae36d0dbf132b415f573a5e0e687d4cae0b6f508b6ae9e324b36839c4a  music_results.ogg
-7143cf393e05d38868e64b4c2556f0a261aeb8af4f1c4155167d5d361a12e6b9  offroad.ogg
-0d5292aae438a0200a51e8bf62934eda7b9e878197b0d60ae135811d4c0755fb  oil.ogg
-423c5c699e955dd7f957cbdc68127f75b077b08136875907a5ee8e70c5ec73d0  oil_2.ogg
-fd21355e9d08735570358917d68efbdb39a6d16c12d7c0dcae38eb7877065bfa  oil_3.ogg
-1c6153a7eadf812786cb5d9ac0040682825a243a836db47547571f85e4d72ded  opponent_pass.ogg
-4551d9cb46db03057146de237d8a2d7819d71599f4fe6c78765d182de7fe0ea0  opponent_pass_2.ogg
-c817fa8b3e82148e1d30c21435aeed6850f2eec8f701ef03d5c7418c02da133f  pause.ogg
-d9fb80f1d7496f27c635b4d349bd84455697de19db12b5cf6c0557911f21e7aa  position_down.ogg
-5664f62ddc5ba35462d63e967b1665aaf30fe95e65761d3a1c2e0c20f4e23bd1  position_up.ogg
-73995fe93ce7595417dd7e771848296404f7e1fe9566be6dfb04d5fb72ab5a84  shield.ogg
-9a587b611b224e78b00415b98e605a3d50b7ca63912b95432267ca9b37b2cf04  shield_2.ogg
-cb0caf71af644d627761c894fed0b997dbd6e3a8d3da5710fe9188c0c23fef59  shield_3.ogg
-6cbc933a0d9f48672af3f8bfb777af0e531d397ac5803b882b9486dc59902676  skid.ogg
-6399fdba53c78a03728e578305a63a63ccf546e79d102f90835ad79a77e82206  turbo.ogg
-dda6035dc192d9d1abdba2bd6cd57ae83082def424638c4245bf632ed3047f2f  turbo_2.ogg
+fb858f5216dbfdd37bde689eb7690cd33040294dfabae0717bc79be742b2d114  back_on_track.ogg
+90d08e6d3732d153a5be4a859b44496643c2e8c2892cf2c17426d4836fd9c3d7  collision.ogg
+5d94c40a4fdb58771579b0e1c71dcbab688a0518655f154b6f4da153a52a91e0  collision_2.ogg
+9267fa7996f6ca534d38860f3c5161f67df5442f9f1100f564e81d2201740f90  collision_3.ogg
+107f4bf0e7d814184f657260bf55884cc6f1e9be2c2e5cfe4bd7a10bf7b6c970  countdown.ogg
+d73dbb26fe4adea1fbcf533aafc00a110f9a0779dd7a671ca8d9c9908d6e7089  curve.ogg
+4bf44822ed604e75999b9e16cee4a071892ee3fbe6b731d752939d336e3cceb9  curve_2.ogg
+c810286a3feb2bf359885c21cd3b38bbab41f1d17de8d06fd586edf248057b08  curve_3.ogg
+605ea8fe9d55baaa01878c8001a5ae9f2118ccd0e6fe45171d16f02e2397b8e6  curve_end.ogg
+e1fbe85446972bcfdf56afa6f06118470abcacdfefd94289b3afbbe6f6f692f9  engine_kart_loop.ogg
+7e71b5b107e7dab03c84f12cb154741506efe7bb4869f66b30d471c5575f92d5  engine_real_loop.ogg
+f76e2ef982506eb0b17b25b529afb5cdd33f97ba1f7c1a133b3aea49a09fa56a  error.ogg
+9e41fecb2d25e66bd757cf4fc6cc020bc3cc730e7cc5b87f95b32a56dee81a62  finish.ogg
+49b0f8d5bb34baf8ff856cbb670b6261bc1e5c0289b160d911feef48d9528fbb  go.ogg
+73af0ec5fcfb360ff92cbc3705e62c582535605229e2cb33b117dcc9bdb06e29  item_box.ogg
+8a926158764f75da976ba6c2bba9561ab70c69b3c7567e0a1f95727340de9d63  item_near.ogg
+9a4813a58fd1bdff5536eec087d8cb7cc881687ad94b6f9d6cb26368add4d361  item_near_2.ogg
+78fac6969f9fc7e463e0d2c313dd263b667678f3f6b3a3c3d5e50ee6683a7534  item_near_3.ogg
+99c1ba5ef2d16066ea13383592647f4201265b8da27c1ce7b07e29a939e8b431  item_used.ogg
+6046afb5d1b05afaa24444034adb687cbb93f52e8f76fd7b038fbf5a8a7f8d9b  lap.ogg
+06b60ce74289668a2e6003300c9a836675a4b4fc2f7d0a838145e3351f094eed  menu_back.ogg
+5c599b80bb72c40a8723fa58121df4c246b76981d8db00d186839496caf9112e  menu_back_2.ogg
+f6b35e4188abec475da9535a32d6d44d3297e5c83a4be8c3ce9fb59caf0a272e  menu_back_3.ogg
+872679e9a0b139c6d65acb5ec16efbd4295e2a5e6fea9f8c65c9b0237a4e3bea  menu_move.ogg
+abbb4a55326ed2715fc5bf4e799e83285ee62233124d620e2e1895e25f4bba3d  menu_move_2.ogg
+9299f487a6cd6d8136a907aefed6a90ebeac93bb9a179840efb8b5fbd99e0f6c  menu_move_3.ogg
+15cac4ed0238c5792b2a9884c2a6d8c5670534fe59992145114080ed49b0846b  menu_select.ogg
+e8d310e8d5f9e656c3a437569c8d005811313a3d826feb39aa5d82b9432eccda  menu_select_2.ogg
+f060792b0d8b64dd13213c5c3aef8383d5bbb51e298cb185691f508f3fe0d431  menu_select_3.ogg
+7f2f3f9d16f522773e7a8f2d8424411d70d4c3d5507d6ec94b19cf51c3f2ab0a  music_intro.ogg
+a425c78392334ae2dbbe6c273d579ac04e4bb1db50a35cf30ce3f694ff7da3a3  music_race_1.ogg
+db1b74c4390feaa2e9b06718ef28534ae56c80aaec3f14de151477f2780f1e2e  music_race_2.ogg
+903b348dc5f92e3ac6e1cdf3be3dfd51c51b23e950945cd73d9a1ff89e1baff1  music_race_3.ogg
+8013ad01af9a04e0a678a4fb04a69ad4a18c6c18b738e91be4fbc97c6951f2ea  music_results.ogg
+974fda9a7280ea17fcfae9261c1f6c0cd8e30e97250a3277971acb8d8cd59226  offroad.ogg
+1e94b291de9080c0cd2f84a8691d5ef2745f0bce0f0dc17edaee8b96da831632  offroad_2.ogg
+cbc6418f77fd6743bc08e2632f8665d616998ee185db0b834099d3680c11ea1a  offroad_3.ogg
+f106411fb730afd0418227046adf4fd98b571317fd0fc3e2844fd1296fbb1d2f  oil.ogg
+5dec6c0caee0e314c6ade41c51c74fe5553de3ba310554aff4c1520840cd36cf  oil_2.ogg
+1af3debc128280b6abe6cff3df7d6e800c7e1e6e3c6255e61116d3ecfc3f822f  oil_3.ogg
+61e17effdd1eb27eadb0b7b07346e3fdd51a72e1d0d5c05b96c752b325f5bab5  opponent_pass.ogg
+b9f2fcbd7c920802d66530df41d45a23a0990b45962f27a7d1575efd9e64faa2  opponent_pass_2.ogg
+806fe0a635bed59ab2657e2e9ea3382606d8dce49ea6376cee084f2b92e85848  pause.ogg
+ba19965c5079d1c2dee76a1e95f33ff554da931251fa880a45aea42a64da496c  position_down.ogg
+6125b92840ce33d2d365b13423c660e52a789d1e9c429f358dc3519b4ea6629b  position_up.ogg
+74f5473b7629afd8933fbd4f8713947a4b4d69bac2f01bb39f50c736d20f8daa  reverse_beep.ogg
+e8dd67c8b66fcdc847f1830feb9a6691dc9e8969d4b13789b65f93198736e2f2  shield.ogg
+2904a9ad4559e6e1e0befa8b3cbfc85ca6ff886a1f7a4d018e3d9a1f253367bc  shield_2.ogg
+bc042972ab6bb5453def9928ca77d0b6262b72a2a1da7dcbfe332b254c78664c  shield_3.ogg
+4623ca7f657970b68c0fb9aabb87468fd485719a706595745905afb6ac8b7c10  skid.ogg
+905e894680c1fecd2311cd2ac300d87baaf041cef3f082c4dd0c51d139d18f7f  skid_2.ogg
+b6af30e40ad44f7bb3a2676c3a34802668e224fb1195ec556180b492874846ea  skid_3.ogg
+bdf138a0bcfd0aa47cb2c3be2e3e02bfcf0cbc341e01f2f752dc4a0b2aa2e8cc  turbo.ogg
+235a07080d49cd330507636db0c3f20769ea3ab101a47caa3c2febf015873cea  turbo_2.ogg
 ```
