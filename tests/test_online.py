@@ -17,6 +17,13 @@ migração de anfitrião refletida no ``NetClient.is_host`` de quem fica
 (e o novo anfitrião consegue iniciar), pista/voltas escolhidas pelo
 anfitrião acessíveis ao convidado (na sala e no snapshot da corrida) e
 desmarcar o ``ready`` quando o cliente expõe essa API.
+
+E os comportamentos aprovados na reavaliação do online (regressão
+permanente): entrar numa sala ``finished`` e já participar da revanche
+(enquanto entrar durante ``racing`` é recusado com erro falável),
+cliente lento que para de ler ser cortado sem derrubar a taxa de
+broadcast do anfitrião e a taxa de broadcast de ``state`` em torno de
+20 Hz (com tolerância larga, para não virar teste instável no CI).
 """
 
 import inspect
@@ -529,6 +536,305 @@ class ServerClientTest(unittest.TestCase):
         self.assertIsNotNone(guest.snapshot)
         self.assertEqual(guest.snapshot.get("track_index"), 2)
         self.assertEqual(guest.snapshot.get("laps"), 5)
+
+    @staticmethod
+    def _state_rate(timestamps):
+        """Taxa (Hz) de uma sequência de chegadas de ``state``.
+
+        Usa (n - 1) / (último - primeiro) para a borda da janela de
+        medição não enviesar a taxa.
+        """
+        if len(timestamps) < 2:
+            return 0.0
+        span = timestamps[-1] - timestamps[0]
+        return (len(timestamps) - 1) / span if span > 0 else 0.0
+
+    def test_join_finished_room_and_rematch_includes_newcomer(self):
+        # Regressão: durante a corrida ninguém entra (erro falável, a
+        # conexão sobrevive); depois que ela termina, a sala fica em
+        # "finished" aguardando revanche e quem chega nessa hora entra
+        # e já participa da revanche que o anfitrião iniciar.
+        host = self.connect()
+        guest = self.connect()
+        late = self.connect()
+        host_inbox = Collector(host)
+        guest_inbox = Collector(guest)
+        late_inbox = Collector(late)
+
+        code = self.create_room(host, "Ana")
+        self.join_room(guest, code, "Bruno")
+        host.send_start()
+        for inbox in (host_inbox, guest_inbox):
+            ok = inbox.wait_until(
+                lambda msgs: any(m.get("type") == "race_started"
+                                 for m in msgs),
+                timeout=3.0,
+            )
+            self.assertTrue(ok, inbox.messages)
+
+        # Join durante "racing" (vale também na contagem regressiva):
+        # recusado com mensagem que dá para falar ao jogador, sem
+        # derrubar a conexão nem colocar a recém-chegada na sala.
+        late.join_room(code, "Carla")
+        reply = late.wait_for(["joined", "error"], timeout=3.0)
+        self.assertIsNotNone(reply, "sem resposta ao join durante a corrida")
+        self.assertEqual(reply["type"], "error", reply)
+        self.assertGreater(len(reply["message"].strip()), 10, reply)
+        self.assertIsNone(late.room_code)
+        self.assertTrue(late.connected)
+
+        def send_inputs():
+            for client in (host, guest):
+                client.send_input(steer=0.0, accelerate=True,
+                                  brake=False, use_item=False)
+
+        # Espera a contagem acabar (snapshot "racing") para encurtar a
+        # corrida: a pista tem quilômetros e levaria minutos de relógio
+        # real, então os karts são colocados perto da chegada direto na
+        # corrida do servidor, como os testes de OnlineRace já fazem.
+        ok = host_inbox.wait_until(
+            lambda msgs: any(
+                m.get("type") == "state"
+                and m["snapshot"]["state"] == "racing"
+                for m in msgs
+            ),
+            timeout=8.0,
+            tick=send_inputs,
+        )
+        self.assertTrue(ok, host_inbox.messages[-3:])
+        room = self.server._rooms[code]
+        with room.lock:
+            race = room.race
+            self.assertIsNotNone(race)
+            for kart in race.players.values():
+                kart.distance = race.total_distance - 2.0
+                kart.lateral = 0.0
+                kart.speed = 40.0
+
+        for inbox in (host_inbox, guest_inbox):
+            ok = inbox.wait_until(
+                lambda msgs: any(m.get("type") == "race_finished"
+                                 for m in msgs),
+                timeout=5.0,
+                tick=send_inputs,
+            )
+            self.assertTrue(ok, inbox.messages[-3:])
+            results = inbox.of_type("race_finished")[0]["results"]
+            self.assertEqual({r["name"] for r in results},
+                             {"Ana", "Bruno"})
+
+        # Agora a sala está "finished": a mesma Carla que foi recusada
+        # durante a corrida entra, já vendo a sala nesse estado.
+        late.join_room(code, "Carla")
+        joined = late.wait_for(["joined", "error"], timeout=3.0)
+        self.assertIsNotNone(joined, "sem resposta ao join em sala finished")
+        self.assertEqual(joined["type"], "joined", joined)
+        self.assertFalse(joined["is_host"])
+        self.assertEqual(joined["room"]["state"], "finished", joined)
+        self.assertEqual(
+            [p["name"] for p in joined["room"]["players"]],
+            ["Ana", "Bruno", "Carla"],
+        )
+        self.assertEqual(late.room_code, code)
+        self.assertFalse(late.is_host)
+        self.assertTrue(late.connected)
+
+        # Quem já estava na sala vê a recém-chegada no room_update.
+        ok = host_inbox.wait_until(
+            lambda msgs: any(
+                m.get("type") == "room_update"
+                and m["room"]["state"] == "finished"
+                and [p["name"] for p in m["room"]["players"]]
+                == ["Ana", "Bruno", "Carla"]
+                for m in msgs
+            ),
+            timeout=3.0,
+        )
+        self.assertTrue(ok, host_inbox.messages[-3:])
+
+        # Revanche: o anfitrião inicia de novo e a recém-chegada está
+        # na corrida (race_started e state com os três jogadores).
+        for client in (host, guest, late):
+            client.send_ready()
+        host.send_start()
+        for inbox, expected_starts in ((host_inbox, 2), (guest_inbox, 2),
+                                       (late_inbox, 1)):
+            ok = inbox.wait_until(
+                lambda msgs, n=expected_starts: sum(
+                    1 for m in msgs if m.get("type") == "race_started"
+                ) >= n,
+                timeout=3.0,
+            )
+            self.assertTrue(ok, inbox.messages[-3:])
+            started = inbox.of_type("race_started")[-1]
+            self.assertEqual(
+                {p["name"] for p in started["snapshot"]["players"]},
+                {"Ana", "Bruno", "Carla"},
+            )
+        ok = late_inbox.wait_until(
+            lambda msgs: any(
+                m.get("type") == "state"
+                and {p["name"] for p in m["snapshot"]["players"]}
+                == {"Ana", "Bruno", "Carla"}
+                for m in msgs
+            ),
+            timeout=3.0,
+        )
+        self.assertTrue(ok, late_inbox.messages[-3:])
+
+    def test_broadcast_rate_is_about_20hz(self):
+        # Regressão: o broadcast de "state" roda a ~20 Hz. Janela curta
+        # (2,5 s) e faixa larga (15-25 Hz) para medir a taxa média sem
+        # virar teste instável em CI carregado; o tick do servidor tem
+        # recuperação de atraso justamente para manter essa média.
+        host = self.connect()
+        guest = self.connect()
+        host_inbox = Collector(host)
+
+        code = self.create_room(host, "Ana")
+        self.join_room(guest, code, "Bruno")
+        host.send_start()
+        ok = host_inbox.wait_until(
+            lambda msgs: any(m.get("type") == "race_started"
+                             for m in msgs),
+            timeout=3.0,
+        )
+        self.assertTrue(ok, host_inbox.messages)
+        host.poll()  # descarta o que já chegou; mede daqui em diante
+
+        window = 2.5
+        timestamps = []
+        deadline = time.monotonic() + window + 5.0
+        last_input = 0.0
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            for message in host.poll():
+                if message.get("type") == "state":
+                    timestamps.append(now)
+            guest.poll()  # drena o convidado, como o jogo faria
+            if timestamps and now - timestamps[0] >= window:
+                break
+            if now - last_input >= 0.25:
+                last_input = now
+                for client in (host, guest):
+                    client.send_input(steer=0.0, accelerate=True,
+                                      brake=False, use_item=False)
+            time.sleep(0.005)
+
+        self.assertGreaterEqual(
+            len(timestamps), 35,
+            f"poucos state em {window} s: {len(timestamps)}")
+        rate = self._state_rate(timestamps)
+        self.assertGreaterEqual(
+            rate, 15.0,
+            f"broadcast lento demais: {rate:.1f} Hz "
+            f"({len(timestamps)} state)")
+        self.assertLessEqual(
+            rate, 25.0,
+            f"broadcast rápido demais: {rate:.1f} Hz "
+            f"({len(timestamps)} state)")
+
+    def test_slow_client_is_cut_without_hurting_host_broadcast(self):
+        # Regressão: cliente que entra na sala e para de ler (socket cru
+        # com SO_RCVBUF pequeno, para a janela TCP fechar logo) é cortado
+        # pelo servidor em poucos segundos, e o anfitrião continua
+        # recebendo "state" na taxa normal enquanto isso acontece — o
+        # cliente lento não pode travar o broadcast da sala.
+        host = self.connect()
+        code = self.create_room(host, "Ana")
+
+        slow = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(slow.close)
+        # Buffer de recepção mínimo ANTES de conectar: é o que faz a
+        # janela fechar depois de poucos state não lidos.
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+        slow.settimeout(3.0)
+        slow.connect((HOST, self.server.port))
+        slow_file = slow.makefile("rwb")
+        self.addCleanup(slow_file.close)
+        slow_file.write((json.dumps({
+            "type": "join_room", "code": code, "name": "Lento",
+            "version": 1,
+        }) + "\n").encode("utf-8"))
+        slow_file.flush()
+        while True:
+            line = slow_file.readline()
+            self.assertTrue(line, "servidor fechou antes do joined")
+            if json.loads(line.decode("utf-8")).get("type") == "joined":
+                break
+        # Daqui em diante o cliente lento NÃO lê mais nada.
+
+        host.poll()  # descarta room_update da entrada do lento
+        host.send_start()
+        timestamps = []
+        started = False
+        removed_at = None
+        deadline = time.monotonic() + 25.0
+        while time.monotonic() < deadline:
+            now = time.monotonic()
+            for message in host.poll():
+                if message.get("type") == "race_started":
+                    started = True
+                    self.assertEqual(
+                        {p["name"]
+                         for p in message["snapshot"]["players"]},
+                        {"Ana", "Lento"},
+                    )
+                elif message.get("type") == "state":
+                    timestamps.append(now)
+                    names = [p["name"]
+                             for p in message["snapshot"]["players"]]
+                    if started and names == ["Ana"] and removed_at is None:
+                        removed_at = now
+                elif message.get("type") == "room_update":
+                    names = [p["name"]
+                             for p in message["room"]["players"]]
+                    if started and names == ["Ana"] and removed_at is None:
+                        removed_at = now
+            # Segue um pouco depois do corte, para provar que o
+            # anfitrião continua recebendo state sem o lento.
+            if removed_at is not None and now >= removed_at + 0.5:
+                break
+            time.sleep(0.005)
+
+        self.assertTrue(started, "corrida não começou")
+        self.assertIsNotNone(
+            removed_at,
+            f"cliente lento não foi cortado em 25 s "
+            f"({len(timestamps)} state recebidos pelo anfitrião)")
+
+        # Taxa do anfitrião enquanto o lento ainda estava na sala (até
+        # o corte): perto dos 20 Hz, com folga para CI carregado. Se o
+        # broadcast travasse no cliente lento, cairia para perto de 0.
+        before_cut = [t for t in timestamps if t <= removed_at]
+        self.assertGreaterEqual(
+            len(before_cut), 5,
+            f"anfitrião recebeu só {len(before_cut)} state até o corte")
+        rate = self._state_rate(before_cut)
+        self.assertGreaterEqual(
+            rate, 14.0,
+            f"broadcast do anfitrião caiu com o cliente lento: "
+            f"{rate:.1f} Hz ({len(before_cut)} state até o corte)")
+        # E continua recebendo depois do corte, ainda na corrida.
+        self.assertTrue(
+            any(t > removed_at for t in timestamps),
+            "anfitrião parou de receber state depois do corte")
+        self.assertTrue(host.connected)
+
+        # O corte é de verdade no TCP: drenando o que ficou no buffer,
+        # o socket do lento chega ao fim (EOF ou reset), não fica aberto.
+        slow.settimeout(5.0)
+        closed = False
+        try:
+            for _ in range(10000):
+                if not slow_file.readline():
+                    closed = True
+                    break
+        except ConnectionResetError:
+            closed = True
+        except socket.timeout:
+            closed = False
+        self.assertTrue(closed, "socket do cliente lento continua aberto")
 
     def test_unready_when_client_supports_it(self):
         # Desmarcar o ready: o protocolo aceita {"ready": false}; este
