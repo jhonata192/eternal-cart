@@ -21,7 +21,8 @@ troca de banda de loop e ajuste de tom por reamostragem da gravação.
   arquivo é a cópia **sem alteração** do original, apenas renomeado.
   Há recortes com fade de gravações longas (turbo, offroad,
   opponent_pass e skid), ganho ajustado (shield, oil), silêncio
-  inicial aparado (go, item_box, item_used), reamostragem de tom
+  inicial aparado (go, item_box, item_used), silêncio inicial e
+  final aparado (lap, position_up, position_down), reamostragem de tom
   (curve, para diferenciar do ping de item), compressão de dinâmica
   (menu_move), reforço de médios (collision; turbo com camada do
   whoosh real de opponent_pass), crossfade de emenda do loop da ré
@@ -73,10 +74,10 @@ OpenGameArt (URLs na tabela do motor abaixo).
 | `turbo.ogg` | turbo ativado | `Audio/thrusterFire_000.ogg` + whoosh de `opponent_pass.ogg` (Breviceps, Freesound, CC0) | Sci-fi Sounds + Freesound | recorte de 1,0 s do propulsor com fades, com camada do whoosh real de passagem por baixo (reforço de médios 300 Hz–4 kHz: 1% → 46% da energia), reencodado em Ogg Vorbis |
 | `collision.ogg` | colisão | `Audio/explosionCrunch_000.ogg` | Sci-fi Sounds | reforço de médios/agudos (shelf acima de ~700 Hz; energia 300 Hz–4 kHz: 10% → 18%) e normalização de pico, reencodado em Ogg Vorbis |
 | `offroad.ogg` | fora da pista (terra/cascalho) | "Car driving at fast speed on dirt road" (gravação de campo) | Freesound, autor felix.blume, CC0 | recorte de 1,7 s a partir de 30 s, loop com crossfade de 0,45 s nas pontas e ganho, reencodado em Ogg Vorbis |
-| `lap.ogg` | volta completada | `Audio/8-Bit jingles/jingles_NES05.ogg` | Music Jingles | nenhuma |
+| `lap.ogg` | volta completada | `Audio/8-Bit jingles/jingles_NES05.ogg` | Music Jingles | silêncio inicial/final aparado (corte em 0,021–0,856 s; primeiro quadro acima de −60 dB em 0,033 s, guarda de 12 ms antes do ataque e de 20 ms após o último quadro acima de −60 dB, em 0,836 s; fade-in de 3 ms e fade-out de 5 ms), reencodado em Ogg Vorbis 192 kb/s |
 | `finish.ogg` | fim da corrida / vitória | `Audio/8-Bit jingles/jingles_NES00.ogg` | Music Jingles | nenhuma |
-| `position_up.ogg` | ganhou posição | `Audio/8-Bit jingles/jingles_NES09.ogg` | Music Jingles | nenhuma |
-| `position_down.ogg` | perdeu posição | `Audio/8-Bit jingles/jingles_NES10.ogg` | Music Jingles | nenhuma |
+| `position_up.ogg` | ganhou posição | `Audio/8-Bit jingles/jingles_NES09.ogg` | Music Jingles | silêncio inicial/final aparado (corte em 0,038–0,409 s; primeiro quadro acima de −60 dB em 0,050 s, guarda de 12 ms antes do ataque e de 20 ms após o último quadro acima de −60 dB, em 0,389 s; fade-in de 3 ms e fade-out de 5 ms), reencodado em Ogg Vorbis 192 kb/s |
+| `position_down.ogg` | perdeu posição | `Audio/8-Bit jingles/jingles_NES10.ogg` | Music Jingles | silêncio inicial/final aparado (corte em 0,020–0,390 s; primeiro quadro acima de −60 dB em 0,032 s, guarda de 12 ms antes do ataque e de 20 ms após o último quadro acima de −60 dB, em 0,370 s; fade-in de 3 ms e fade-out de 5 ms), reencodado em Ogg Vorbis 192 kb/s |
 | `pause.ogg` | pausa/retomar | `Audio/toggle_001.ogg` | Interface Sounds | nenhuma |
 | `error.ogg` | ação inválida | `Audio/error_004.ogg` | Interface Sounds | nenhuma |
 | `opponent_pass.ogg` | oponente passando (posicional) | "Passing Car (Wet road)" (gravação de campo) | Freesound, autor Breviceps, CC0 | recorte de 1,85–3,15 s (trecho da passagem) com fades, reencodado em Ogg Vorbis; whoosh grave-médio confirmado por medição (91% da energia entre 300 Hz e 4 kHz, centroide ~1 kHz) |
@@ -180,7 +181,7 @@ d281552f61e5292d570259fc867d5ee2886a2417cc368b0550d4fffc6076515d  engine_reverse
 398a0371d9064a5c3644a52711d245f06ce4cebe997e7846c396a076fd45adbf  item_box.ogg
 9a6f16e3c2eff6fe5d017a4755a28306b14555728831cd00d70308e8f9689566  item_near.ogg
 e457d41c8ecd3bfee8f5c597b03b9e69aeccb26a66eeedb1bbc0541fbebaccf3  item_used.ogg
-f488e856ca7e01df286c7e3edc853bfa7bfde91e1d39754f611bda2e844ef37d  lap.ogg
+cf09d31b18814bc3f42c2178f70c82128cf2bccea234a01681bae4f19a6bf64c  lap.ogg
 61581c58194e3f19f531072edabbc344204c7e0a2887b8ededce4357bcf09195  menu_back.ogg
 22b22b48f7245f06d98babcaa00be9a84e4f567348084dc7ffed0f3fd0d37bbd  menu_move.ogg
 063564703b6094d70718a3e787a55cc9141611e4ecd6b6637f8828f79b4a8c3a  menu_select.ogg
@@ -190,8 +191,8 @@ ed13eaf10a217c892bc97f688b1b312bd4df4d6a2f19c7b6775124736051419a  offroad.ogg
 be1afd85055bd42c6c3b26bf63dcd3aa5964ce69d34d031767bf94b6cf3608e1  oil.ogg
 198fe94b0810b7b81e6e6242befc326d47f37f8e8c521bfc37a822bfe9a13760  opponent_pass.ogg
 ca1d2dde5f0b286abac4f070e23edab8f30927c8a533665cdf2ac6492a415e49  pause.ogg
-9fb44945db139fcb2ea16ed786d8aff1b44ca6a749828bc433ad19f383de7e1c  position_down.ogg
-4924318115351d89bb69ab719e514933cc7ecac2947570824ed97d162508819e  position_up.ogg
+d8c2344a6a7fc024d70603019dad372dea208d7877e3c435c04751361b8e94ed  position_down.ogg
+683072045d125ef2c2dfd468a1bc6f10f91373525831c5e509b3fb4df4bc1e27  position_up.ogg
 9e427d8067c05460fc3314a47a0cb65ef187735994e196b52410aefe11f78809  shield.ogg
 e1cc6e6b18b96ed74e9220ab30e3834f47e3eb1688be280a56d993cdc498713f  skid.ogg
 afc930d5e17d3c53d1af5fcf9ac6c6df820a8ca000468617afa32227c548dbba  turbo.ogg

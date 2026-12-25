@@ -652,7 +652,8 @@ class EngineCacheAndCrossfadeTest(unittest.TestCase):
 
         bank.available = True
         bank._pygame = type("P", (), {"mixer": FakeMixer})()
-        bank._engine_pcm_for_key = lambda key: calls.append(key) or b"pcm"
+        bank._engine_pcm_for_key = \
+            lambda key, background=False: calls.append(key) or b"pcm"
         bank._engine_channel = FakeChannel(0)
         bank._engine_channel_index = 0
         bank._engine_key = _engine_key_for(0.5)
@@ -752,3 +753,270 @@ class CreditsAndPackagingTest(unittest.TestCase):
             with self.subTest(file=rel):
                 text = (self.root() / rel).read_text(encoding="utf-8")
                 self.assertIn("CREDITOS_AUDIO.md", text)
+
+
+class ReverseGridAndPcmThreadingTest(unittest.TestCase):
+    """Grade da ré enxuta; cache-miss fora do quadro, com trava."""
+
+    def make_bank(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            return SoundBank(volume=0.8)
+
+    def test_reverse_grid_is_coarse_and_monotonic(self):
+        from kart_acessivel.audio import _engine_key_for
+
+        grid = {_engine_key_for(r / 100.0) for r in range(-60, 151)}
+        reverse = sorted(k for k in grid if "reverse" in k[0])
+        # Passos de 0,05: 12 chaves (antes 28, ~22 MB de PCM de ré).
+        self.assertEqual(len(reverse), 12)
+        factors = [factor for _name, factor in reverse]
+        self.assertEqual(factors, sorted(factors))
+        # Tom da ré sobe monotonicamente com a velocidade de ré.
+        by_ratio = [_engine_key_for(r / 100.0)[1]
+                    for r in range(-60, 0)]
+        self.assertEqual(by_ratio, sorted(by_ratio, reverse=True))
+
+    def test_engine_cache_miss_generates_off_frame_without_duplicate(self):
+        import threading
+        import time
+
+        from kart_acessivel.audio import _PCM_PENDING
+
+        bank = self.make_bank()
+        release = threading.Event()
+        calls = []
+
+        def slow_generate(key):
+            calls.append(key)
+            release.wait(2.0)
+            return b"pcm"
+
+        bank._generate_engine_pcm = slow_generate
+        key = ("engine_loop_3.wav", 1.5)
+        started = time.monotonic()
+        result = bank._engine_pcm_for_key(key, background=True)
+        # Não espera a geração: devolve pendente na hora (quadro livre).
+        self.assertIs(result, _PCM_PENDING)
+        self.assertLess(time.monotonic() - started, 0.5)
+        # Segundo pedido da mesma chave não duplica a thread.
+        self.assertIs(bank._engine_pcm_for_key(key, background=True),
+                      _PCM_PENDING)
+        release.set()
+        deadline = time.monotonic() + 2.0
+        while key in bank._engine_pcm_pending \
+                and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(calls, [key])
+        self.assertNotIn(key, bank._engine_pcm_pending)
+
+    def test_effect_decode_is_serialized_by_lock(self):
+        import threading
+        import time
+
+        bank = self.make_bank()
+        decodes = []
+
+        def slow_file_pcm(filename):
+            decodes.append(filename)
+            time.sleep(0.05)
+            return b"\x01\x00\x02\x00" * 100
+
+        bank._file_pcm = slow_file_pcm
+        threads = [threading.Thread(target=bank._effect_pcm,
+                                     args=("skid",))
+                   for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(2.0)
+        # Warmup + quadro pedindo o mesmo efeito: uma decodificação só.
+        self.assertEqual(decodes, ["skid.ogg"])
+
+
+class DuckRampAndMusicSwapTest(unittest.TestCase):
+    """Ducking com rampa suave; troca de música fade-out -> fade-in."""
+
+    def make_bank(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            bank = SoundBank(volume=0.8)
+        bank.available = True
+        bank.DUCK_RAMP_DOWN_S = 0.09
+        bank.DUCK_RAMP_UP_S = 0.09
+        bank._DUCK_RAMP_STEP_S = 0.01
+        return bank
+
+    def test_duck_and_unduck_ramp_smoothly(self):
+        import time
+        from types import SimpleNamespace
+
+        bank = self.make_bank()
+        music_volumes = []
+        fake_music = SimpleNamespace(
+            set_volume=music_volumes.append)
+        bank._pygame = SimpleNamespace(
+            mixer=SimpleNamespace(music=fake_music))
+        bank.current_music = "menu"
+        engine_volumes = []
+        bank._engine_channel = SimpleNamespace(
+            set_volume=lambda *args: engine_volumes.append(args))
+
+        bank.duck()
+        self.assertEqual(bank._duck_factor, SoundBank.DUCK_FACTOR)
+        time.sleep(0.035)
+        # No meio da rampa: já baixou, ainda não chegou ao alvo.
+        self.assertLess(bank._duck_level, 1.0)
+        self.assertGreater(bank._duck_level, SoundBank.DUCK_FACTOR)
+        self.assertGreater(bank._effect_duck_factor, bank._duck_level)
+        self.assertLess(bank._music_duck_level, 1.0)
+        time.sleep(0.15)
+        self.assertAlmostEqual(bank._duck_level, SoundBank.DUCK_FACTOR)
+        self.assertAlmostEqual(bank._music_duck_level,
+                               SoundBank.DUCK_FACTOR_MUSIC)
+
+        bank.unduck()
+        time.sleep(0.035)
+        self.assertGreater(bank._duck_level, SoundBank.DUCK_FACTOR)
+        self.assertLess(bank._duck_level, 1.0)
+        time.sleep(0.15)
+        self.assertAlmostEqual(bank._duck_level, 1.0)
+        self.assertAlmostEqual(bank._music_duck_level, 1.0)
+        self.assertEqual(bank._effect_duck_factor, 1.0)
+        # Volumes aplicados em passos, não num degrau único.
+        self.assertGreater(len(engine_volumes), 3)
+        self.assertGreater(len(music_volumes), 3)
+
+    def test_music_swap_waits_fadeout_before_load(self):
+        import time
+        from types import SimpleNamespace
+
+        bank = self.make_bank()
+        calls = []
+        fake_music = SimpleNamespace(
+            get_busy=lambda: True,
+            fadeout=lambda ms: calls.append(("fadeout", ms)),
+            load=lambda path: calls.append(("load", path)),
+            play=lambda loops=0, fade_ms=0:
+                calls.append(("play", loops, fade_ms)),
+            set_volume=lambda level: None,
+        )
+        bank._pygame = SimpleNamespace(
+            mixer=SimpleNamespace(music=fake_music))
+        bank.current_music = "intro"
+
+        self.assertTrue(bank.play_music("menu", fade_ms=60))
+        # Fade-out começou, mas o load NÃO cortou o fade: espera.
+        self.assertEqual([c[0] for c in calls], ["fadeout"])
+        time.sleep(0.15)
+        self.assertEqual([c[0] for c in calls],
+                         ["fadeout", "load", "play"])
+        self.assertTrue(calls[1][1].endswith("music_menu.ogg"))
+        self.assertEqual(calls[2], ("play", -1, 60))
+
+        # Stop durante o fade-out cancela a faixa a caminho.
+        calls.clear()
+        self.assertTrue(bank.play_music("intro", fade_ms=60))
+        self.assertTrue(bank.stop_music(fade_ms=10))
+        time.sleep(0.15)
+        self.assertNotIn("load", [c[0] for c in calls])
+        self.assertIsNone(bank.current_music)
+
+
+class GameSoundDispatchTest(unittest.TestCase):
+    """Disparo de sons no game.py: skid repetido, shield/oil próprios."""
+
+    def make_game(self):
+        from kart_acessivel import game as game_module
+
+        game = object.__new__(game_module.Game)
+        game.accessibility_enabled = True
+        game.state = game_module.ST_RACE
+        game.race = None
+        game.net = None
+        game._online_snapshot = None
+        game._last_position = 3
+        game._items_announced = set()
+        game._track_announced_at = 0.0
+        game._skid_last = 0.0
+        game._skid_strength = 0.0
+        game._skid_until = 0.0
+        self.played = []
+        self.positional = []
+        game.play = lambda name, pan=0.0, volume=1.0: \
+            self.played.append((name, pan, volume)) or True
+        game.play_positional = \
+            lambda name, d=0.0, lat=0.0, volume=1.0: \
+            self.positional.append((name, d, lat, volume)) or True
+        game.speak = lambda *args, **kwargs: True
+        game.speak_throttled = lambda *args, **kwargs: True
+        game._opponent_relative = lambda name: (10.0, 0.5)
+        game._race_total_laps = lambda: 3
+        game._total_karts = lambda: 8
+        game._race_view = lambda: None
+        return game
+
+    def test_item_shield_oil_spin_have_own_timbres(self):
+        game = self.make_game()
+        game._handle_race_event(("item_used", {"item": "escudo"}))
+        game._handle_race_event(("item_used", {"item": "oleo"}))
+        game._handle_race_event(("item_used", {"item": "turbo"}))
+        game._handle_race_event(("shield_block", {"name": "Você"}))
+        game._handle_race_event(("spin", {"name": "Você"}))
+        game._handle_race_event(("opponent_oil", {"name": "Rival"}))
+        game._handle_race_event(("opponent_spin", {"name": "Rival"}))
+        game._handle_race_event(
+            ("opponent_shield_block", {"name": "Rival"}))
+        names = [name for name, _d, _lat, _v in self.positional]
+        self.assertEqual(names, ["shield", "oil", "turbo", "shield",
+                                 "oil", "oil", "oil", "shield"])
+        # Nada de collision/item_used genérico nesses eventos.
+        self.assertNotIn("collision", names)
+        self.assertNotIn("item_used", names)
+
+    def test_slide_event_plays_skid_immediately(self):
+        import time
+
+        game = self.make_game()
+        game._handle_race_event(("slide", {"strength": 0.8}))
+        self.assertEqual([name for name, _pan, _v in self.played],
+                         ["skid"])
+        self.assertAlmostEqual(self.played[0][2], 0.55 + 0.45 * 0.8)
+        self.assertGreater(game._skid_until, time.monotonic())
+
+    def test_skid_repeats_while_sliding_and_stops_after(self):
+        from types import SimpleNamespace
+
+        game = self.make_game()
+        track = SimpleNamespace(curve_at=lambda distance: 0.5)
+        view = {"race_state": "racing", "slide": 0.8, "track": track,
+                "distance": 0.0}
+        game._update_skid_audio(view, 100.0)
+        game._update_skid_audio(view, 100.5)   # intervalo: não empilha
+        game._update_skid_audio(view, 100.95)  # repete enquanto derrapa
+        self.assertEqual([n for n, _p, _v in self.played],
+                         ["skid", "skid"])
+        self.assertGreater(self.played[0][1], 0.0)  # pan p/ lado da curva
+        view["slide"] = 0.1  # aderência voltou: para de repetir
+        game._update_skid_audio(view, 102.0)
+        self.assertEqual(len(self.played), 2)
+        # Sem acessibilidade o skid continua (som básico), sem pan.
+        game.accessibility_enabled = False
+        view["slide"] = 0.9
+        game._update_skid_audio(view, 103.0)
+        self.assertEqual(len(self.played), 3)
+        self.assertEqual(self.played[-1][1], 0.0)
+
+    def test_skid_online_repeats_inside_event_window(self):
+        from types import SimpleNamespace
+
+        game = self.make_game()
+        track = SimpleNamespace(curve_at=lambda distance: -0.5)
+        # Snapshot online sem slide: vale a janela do evento.
+        view = {"race_state": "racing", "slide": None, "track": track,
+                "distance": 0.0}
+        game._skid_strength = 0.6
+        game._skid_until = 103.0
+        game._update_skid_audio(view, 100.0)
+        game._update_skid_audio(view, 101.0)
+        game._update_skid_audio(view, 104.0)  # janela acabou
+        self.assertEqual([n for n, _p, _v in self.played],
+                         ["skid", "skid"])

@@ -51,8 +51,10 @@ menor -- um aviso urgente não fica atrás de anúncios velhos (detalhes em
 Ducking: enquanto a voz fala, o motor não pode enterrar o TTS.
 ``SoundBank.duck()``/``unduck()`` baixam motor, motores posicionais e
 efeitos -- inclusive efeitos que já estavam tocando -- para uma fração do
-volume; ``Speech.attach_ducking(sound_bank)`` liga isso automaticamente
-durante cada fala. Quando a fila esvazia, o ducking é sempre desfeito.
+volume, com rampa suave (descida ~120 ms, subida ~300 ms, sem clique nem
+"bombeamento"); ``Speech.attach_ducking(sound_bank)`` liga isso
+automaticamente durante cada fala. Quando a fila esvazia, o ducking é
+sempre desfeito.
 
 Volume/velocidade da voz e leitor de tela: os ajustes **não** valem quando
 a fala sai por um leitor de tela (NVDA/JAWS/Orca) -- quem manda é a
@@ -101,7 +103,10 @@ Música: tema real de abertura/logo (``music_intro.ogg``, do início até
 a primeira solicitação -- a pergunta de acessibilidade da primeira
 abertura -- ser respondida) e loop real e discreto de menu
 (``music_menu.ogg``, mais baixo), via ``SoundBank.play_music`` com
-ducking forte sob a voz; ver ``MUSIC_FILES``/``MUSIC_GAIN``.
+ducking forte sob a voz; ver ``MUSIC_FILES``/``MUSIC_GAIN``. Trocar de
+faixa é fade-out completo da atual seguido de fade-in da nova -- o
+``pygame.mixer.music`` é um stream único, então não há crossfade
+simultâneo das duas faixas.
 
 Motor: cinco loops reais de motor de corrida (``engine_loop_1.wav`` ..
 ``engine_loop_5.wav``, do mais grave ao mais agudo) cobrem marcha lenta
@@ -660,9 +665,15 @@ def _engine_key_for(ratio):
     reiniciar de verdade -- nunca a cada quadro.
     """
     filename, factor = _engine_band_for(ratio)
-    # Fator quantizado em passos de 0,02: a grade inteira de chaves
-    # que -0,6..1,5 pode pedir é pequena (108) e cabe pré-computada
-    # no warmup, sem o cache do motor inchar.
+    # Fator quantizado em passos de 0,02 para frente: a grade inteira
+    # de chaves que -0,6..1,5 pode pedir cabe pré-computada no warmup,
+    # sem o cache do motor inchar. A ré quantiza mais grosso (passos
+    # de 0,05): o loop dela é longo (4,75 s, ~0,8 MB de PCM por chave)
+    # e 28 chaves finas custavam ~22 MB de cache para um zumbido de
+    # ré -- com 12 chaves o tom ainda sobe monotonicamente com a
+    # velocidade de ré e o cache cai para menos da metade.
+    if filename == ENGINE_REVERSE_FILE:
+        return (filename, round(factor * 20) / 20)
     return (filename, round(factor * 50) / 50)
 
 
@@ -2144,6 +2155,13 @@ class Speech:
 # Efeitos sonoros posicionais
 # ---------------------------------------------------------------------------
 
+#: Sentinela de "PCM do motor ainda sendo gerado fora do quadro":
+#: quem chamou (update_engine/update_positional_engine) mantém o loop
+#: atual tocando e tenta de novo no próximo quadro, em vez de gerar
+#: PCM síncrono no quadro ou esperar a thread de warmup.
+_PCM_PENDING = object()
+
+
 class SoundBank:
     """Toca os sons reais de ``assets/audio/`` via ``pygame.mixer``.
 
@@ -2162,9 +2180,14 @@ class SoundBank:
     cai para ``DUCK_FACTOR`` (0,3), os efeitos menos (raiz do fator,
     ~0,55: são pistas curtas de acessibilidade) e a música mais
     (``DUCK_FACTOR_MUSIC``, 0,3 sobre um ganho já baixo); :meth:`unduck`
-    restaura. ``Speech.attach_ducking`` faz isso automaticamente, ou a
-    interface pode chamar conforme ``Speech.is_speaking`` -- ambos
-    idempotentes.
+    restaura. A transição é uma rampa suave (smoothstep) fora da
+    thread do jogo: descida em ``DUCK_RAMP_DOWN_S`` (~120 ms, rápido
+    para a voz entrar limpa) e subida em ``DUCK_RAMP_UP_S`` (~300 ms,
+    lenta para não "bombear" entre falas). ``_duck_factor`` é o alvo;
+    ``_duck_level``/``_music_duck_level`` são os fatores já aplicados
+    no instante. ``Speech.attach_ducking`` faz isso automaticamente,
+    ou a interface pode chamar conforme ``Speech.is_speaking`` --
+    ambos idempotentes; um duck/unduck novo cancela a rampa anterior.
 
     Canais do mixer: cada motor tem um *par* de canais para o
     crossfade ao trocar de banda/tom (o loop novo entra com fade-in
@@ -2179,10 +2202,17 @@ class SoundBank:
 
     PCM do motor: a grade inteira de bandas x fatores que
     ``speed_ratio`` -0,6..1,5 pode pedir é pré-computada na thread de
-    warmup (fora do quadro); no quadro, o PCM só é buscado/gerado
-    quando o loop vai reiniciar de verdade. Os caches de PCM do motor
-    e de ``Sound`` com pan são LRU com despejo parcial (sai o item
-    menos usado, nunca o cache inteiro).
+    warmup (fora do quadro); no quadro, o PCM só é buscado quando o
+    loop vai reiniciar de verdade -- e, num cache-miss (warmup ainda
+    rodando ou chave fora da grade), a geração vai para uma thread de
+    fundo e o loop atual segue tocando até o PCM ficar pronto: nunca
+    se gera PCM síncrono no quadro nem se espera a thread de warmup.
+    Toda geração/decodificação de PCM é serializada por uma trava
+    (``_pcm_gen_lock``, com dupla checagem do cache), então warmup e
+    jogo nunca decodificam/geram o mesmo arquivo/chave duas vezes nem
+    disputam os dicionários de cache. Os caches de PCM do motor e de
+    ``Sound`` com pan são LRU com despejo parcial (sai o item menos
+    usado, nunca o cache inteiro).
 
     Áudio posicional: :meth:`play_positional` toca um efeito já com o
     pan/volume de :func:`positional_gain` (item perto, oponente passando),
@@ -2231,6 +2261,13 @@ class SoundBank:
     #: Duração do crossfade ao reiniciar um loop de motor (ms).
     _ENGINE_CROSSFADE_MS = 75
 
+    #: Rampas do ducking (segundos): descida rápida para a voz entrar
+    #: limpa, subida lenta para o volume não "bombear" entre falas.
+    DUCK_RAMP_DOWN_S = 0.12
+    DUCK_RAMP_UP_S = 0.30
+    #: Passo da rampa do ducking (segundos entre aplicações de volume).
+    _DUCK_RAMP_STEP_S = 0.015
+
     def __init__(self, volume=1.0, audio_dir=None):
         """Cria o banco de sons.
 
@@ -2251,9 +2288,26 @@ class SoundBank:
         # LRU (OrderedDict): despejo parcial do menos usado, nunca
         # apagar o cache inteiro no meio da corrida.
         self._engine_pcm_cache = collections.OrderedDict()
-        self._cache_lock = threading.Lock()
+        # RLock: _engine_pcm_for_key consulta o LRU já com a trava.
+        self._cache_lock = threading.RLock()
+        # Trava de geração/decodificação de PCM: warmup (thread de
+        # fundo) e quadro do jogo nunca geram o mesmo PCM ao mesmo
+        # tempo. RLock porque gerar efeito/motor chama _file_pcm.
+        self._pcm_gen_lock = threading.RLock()
+        # Chaves de motor com geração já enfileirada em thread de
+        # fundo (cache-miss no quadro não gera síncrono nem duplica).
+        self._engine_pcm_pending = set()
         self._ducked = False
-        self._duck_factor = 1.0
+        self._duck_factor = 1.0      # alvo do ducking do motor
+        self._duck_level = 1.0       # fator já aplicado (rampa)
+        self._music_duck_level = 1.0  # idem, para a música
+        self._duck_ramp_gen = 0      # cancela rampas substituídas
+        self._duck_lock = threading.Lock()
+        # Troca de música: geração + timer do fade-out->fade-in (o
+        # mixer.music é um stream único, sem crossfade simultâneo).
+        self._music_gen = 0
+        self._music_timer = None
+        self._music_fading_out = False
         self._pygame = None
         self._sound_cache = collections.OrderedDict()
         self._engine_channel = None
@@ -2364,58 +2418,123 @@ class SoundBank:
         44100 Hz/16-bit/estéreo) e guarda em cache. Arquivo ausente,
         formato não suportado ou mixer indisponível: ``None``, sem
         exceção -- quem chama trata como silêncio daquele som.
+
+        A decodificação é serializada por ``_pcm_gen_lock`` com dupla
+        checagem do cache: se a thread de warmup e o quadro pedirem o
+        mesmo arquivo ao mesmo tempo, um decodifica e o outro pega o
+        resultado pronto -- nunca duas decodificações nem escrita
+        disputada no dicionário.
         """
         if filename in self._file_pcm_cache:
             return self._file_pcm_cache[filename]
-        pcm = None
-        if self.available and self._file_exists(filename):
-            try:
-                sound = self._pygame.mixer.Sound(
-                    os.path.join(self.audio_dir, filename)
-                )
-                raw = sound.get_raw()
-                if raw and len(raw) >= 4:
-                    pcm = bytes(raw[:len(raw) - (len(raw) % 4)])
-            except Exception:
-                pcm = None
-        with self._cache_lock:
-            self._file_pcm_cache[filename] = pcm
-        return pcm
+        with self._pcm_gen_lock:
+            if filename in self._file_pcm_cache:
+                return self._file_pcm_cache[filename]
+            pcm = None
+            if self.available and self._file_exists(filename):
+                try:
+                    sound = self._pygame.mixer.Sound(
+                        os.path.join(self.audio_dir, filename)
+                    )
+                    raw = sound.get_raw()
+                    if raw and len(raw) >= 4:
+                        pcm = bytes(raw[:len(raw) - (len(raw) % 4)])
+                except Exception:
+                    pcm = None
+            with self._cache_lock:
+                self._file_pcm_cache[filename] = pcm
+            return pcm
 
     def _effect_pcm(self, name):
-        """PCM do efeito ``name`` já com ganho de mixagem, ou ``None``."""
+        """PCM do efeito ``name`` já com ganho de mixagem, ou ``None``.
+
+        Mesma trava/dupla checagem de :meth:`_file_pcm`: o warmup
+        decodifica os efeitos antes da grade do motor, e um ``play``
+        que chegue no meio espera só aquela decodificação (curta) em
+        vez de decodificar em duplicidade.
+        """
         if name in self._effect_pcm_cache:
             return self._effect_pcm_cache[name]
-        filename = SOUND_FILES.get(name)
-        raw = self._file_pcm(filename) if filename else None
-        pcm = _gain_pcm(raw, _SOUND_GAIN.get(name, 1.0)) if raw else None
-        with self._cache_lock:
-            self._effect_pcm_cache[name] = pcm
-        return pcm
+        with self._pcm_gen_lock:
+            if name in self._effect_pcm_cache:
+                return self._effect_pcm_cache[name]
+            filename = SOUND_FILES.get(name)
+            raw = self._file_pcm(filename) if filename else None
+            pcm = _gain_pcm(raw, _SOUND_GAIN.get(name, 1.0)) \
+                if raw else None
+            with self._cache_lock:
+                self._effect_pcm_cache[name] = pcm
+            return pcm
 
-    def _engine_pcm_for_key(self, key):
+    def _generate_engine_pcm(self, key):
+        """Gera e cacheia o PCM da chave do motor (sob a trava).
+
+        Só chamar de thread de fundo (warmup ou geração enfileirada):
+        reamostrar o loop é trabalho de milissegundos que não pertence
+        ao quadro do jogo.
+        """
+        with self._pcm_gen_lock:
+            pcm, found = self._lru_get(self._engine_pcm_cache, key)
+            if found:
+                return pcm
+            filename, factor = key
+            raw = self._file_pcm(filename)
+            if raw is None:
+                pcm = None
+            else:
+                gain = (_REVERSE_ENGINE_GAIN
+                        if filename == ENGINE_REVERSE_FILE
+                        else _ENGINE_GAIN)
+                pcm = _gain_pcm(_resample_pcm(raw, factor), gain)
+            self._lru_put(self._engine_pcm_cache, key, pcm,
+                          self._ENGINE_CACHE_MAX)
+            return pcm
+
+    def _engine_pcm_for_key(self, key, background=False):
         """PCM do loop do motor para a chave ``(arquivo, fator)``.
 
         Cache LRU com despejo parcial. A gravação real é reamostrada
         para o tom e ganha o ganho do motor (ou o da ré, mais baixo);
-        banda ausente devolve ``None`` (motor mudo, sem exceção). Na
-        prática isto só gera PCM na thread de warmup, que pré-computa
-        a grade inteira; no quadro é uma consulta ao cache.
+        banda ausente devolve ``None`` (motor mudo, sem exceção).
+
+        Com ``background=False`` (warmup, thread de fundo) um
+        cache-miss gera o PCM na hora, sob a trava. Com
+        ``background=True`` (quadro do jogo) um cache-miss **nunca**
+        gera síncrono nem espera o warmup: enfileira a geração numa
+        thread de fundo (uma por chave, sem duplicar) e devolve a
+        sentinela ``_PCM_PENDING`` -- quem chamou mantém o loop atual
+        tocando e tenta de novo no próximo quadro, quando o PCM já
+        estará no cache. Sem isso, um miss com o warmup ainda rodando
+        gerava PCM dentro do quadro, disputando CPU e os caches com a
+        thread de warmup.
         """
         pcm, found = self._lru_get(self._engine_pcm_cache, key)
         if found:
             return pcm
-        filename, factor = key
-        raw = self._file_pcm(filename)
-        if raw is None:
-            pcm = None
-        else:
-            gain = (_REVERSE_ENGINE_GAIN
-                    if filename == ENGINE_REVERSE_FILE else _ENGINE_GAIN)
-            pcm = _gain_pcm(_resample_pcm(raw, factor), gain)
-        self._lru_put(self._engine_pcm_cache, key, pcm,
-                      self._ENGINE_CACHE_MAX)
-        return pcm
+        if not background:
+            return self._generate_engine_pcm(key)
+        with self._cache_lock:
+            if key in self._engine_pcm_pending:
+                return _PCM_PENDING
+            # Outra thread pode ter cacheado entre a consulta e aqui.
+            pcm, found = self._lru_get(self._engine_pcm_cache, key)
+            if found:
+                return pcm
+            self._engine_pcm_pending.add(key)
+
+        def generate():
+            try:
+                self._generate_engine_pcm(key)
+            except Exception:
+                pass
+            finally:
+                with self._cache_lock:
+                    self._engine_pcm_pending.discard(key)
+
+        threading.Thread(
+            target=generate, name="kart-engine-pcm", daemon=True,
+        ).start()
+        return _PCM_PENDING
 
     def _engine_pcm(self, ratio):
         """``(chave, PCM)`` do loop do motor para ``ratio``.
@@ -2580,22 +2699,80 @@ class SoundBank:
 
         Efeito é pista curta de acessibilidade (curva, item, colisão);
         enterrar ele sob a voz como o motor (0,3) esconderia o aviso.
-        Vale a raiz do fator do motor (~0,55 no padrão).
+        Vale a raiz do nível atual da rampa (~0,55 no alvo padrão), de
+        modo que os efeitos acompanham a mesma rampa suave do motor.
         """
-        if not self._ducked:
-            return 1.0
-        return max(self._duck_factor, math.sqrt(self._duck_factor))
+        level = self._duck_level
+        return max(level, math.sqrt(level)) if level < 1.0 else 1.0
+
+    def _apply_duck_volumes(self):
+        """Reaplica os níveis atuais da rampa em tudo que está tocando."""
+        self._apply_engine_volume()
+        for entry in list(self._positional_engines.values()):
+            self._apply_positional_volume(entry)
+        # Efeito que já estava tocando também baixa (não só os próximos).
+        self._apply_effect_volumes()
+        self._apply_music_volume()
+
+    def _start_duck_ramp(self, target, music_target, duration):
+        """Rampa suave (smoothstep) dos níveis de ducking até o alvo.
+
+        Roda numa thread de fundo em passos de ``_DUCK_RAMP_STEP_S``,
+        reaplicando os volumes a cada passo -- nem a thread do jogo
+        nem a de voz esperam a rampa. Um duck/unduck novo incrementa a
+        geração e cancela a rampa anterior a partir do nível em que
+        ela estava (sem salto). Headless (sem mixer) ou duração zero,
+        o nível salta direto ao alvo: não há o que suavizar.
+        """
+        with self._duck_lock:
+            self._duck_ramp_gen += 1
+            generation = self._duck_ramp_gen
+            start_level = self._duck_level
+            start_music = self._music_duck_level
+        if not self.available or duration <= 0 \
+                or (start_level == target and start_music == music_target):
+            self._duck_level = target
+            self._music_duck_level = music_target
+            self._apply_duck_volumes()
+            return
+
+        def ramp():
+            started = time.monotonic()
+            while True:
+                elapsed = time.monotonic() - started
+                progress = min(1.0, elapsed / duration)
+                # Smoothstep: começa e termina devagar, sem clique
+                # de volume nem degrau audível no meio.
+                eased = progress * progress * (3.0 - 2.0 * progress)
+                with self._duck_lock:
+                    if generation != self._duck_ramp_gen:
+                        return  # rampa substituída por duck/unduck novo
+                    self._duck_level = start_level + \
+                        (target - start_level) * eased
+                    self._music_duck_level = start_music + \
+                        (music_target - start_music) * eased
+                self._apply_duck_volumes()
+                if progress >= 1.0:
+                    return
+                time.sleep(min(self._DUCK_RAMP_STEP_S,
+                               max(0.0, duration - elapsed)))
+
+        threading.Thread(
+            target=ramp, name="kart-duck-ramp", daemon=True,
+        ).start()
 
     def duck(self, factor=None):
-        """Baixa motor/efeitos/música enquanto a voz fala.
+        """Baixa motor/efeitos/música enquanto a voz fala, com rampa.
 
-        ``factor`` é a fração do motor (padrão ``DUCK_FACTOR``, 0,3);
-        efeitos baixam menos (raiz do fator) e a música baixa
-        ``DUCK_FACTOR_MUSIC`` sobre o ganho já baixo dela. Para chamar
-        enquanto a voz fala -- ou deixar
+        ``factor`` é a fração-alvo do motor (padrão ``DUCK_FACTOR``,
+        0,3); efeitos baixam menos (raiz do nível) e a música baixa
+        ``DUCK_FACTOR_MUSIC`` sobre o ganho já baixo dela. A descida
+        leva ``DUCK_RAMP_DOWN_S`` (~120 ms) em rampa suave fora da
+        thread de quem chamou -- a voz não espera e o volume não cai
+        num degrau. Para chamar enquanto a voz fala -- ou deixar
         ``Speech.attach_ducking(self)`` chamar sozinho. Alcança o
         motor, os posicionais, a música e os efeitos que já estão
-        tocando. Idempotente. Retorna o fator do motor. Funciona
+        tocando. Idempotente. Retorna o fator-alvo do motor. Funciona
         também headless (só o estado lógico), sem exceção.
         """
         try:
@@ -2606,23 +2783,20 @@ class SoundBank:
         except (TypeError, ValueError):
             self._duck_factor = self.DUCK_FACTOR
         self._ducked = True
-        self._apply_engine_volume()
-        for entry in self._positional_engines.values():
-            self._apply_positional_volume(entry)
-        # Efeito que já estava tocando também baixa (não só os próximos).
-        self._apply_effect_volumes()
-        self._apply_music_volume()
+        self._start_duck_ramp(self._duck_factor, self.DUCK_FACTOR_MUSIC,
+                              self.DUCK_RAMP_DOWN_S)
         return self._duck_factor
 
     def unduck(self):
-        """Restaura o volume cheio após o ducking. Idempotente."""
+        """Restaura o volume cheio após o ducking, com rampa de subida.
+
+        A subida leva ``DUCK_RAMP_UP_S`` (~300 ms, mais lenta que a
+        descida) para o motor não "bombear" de volta entre uma fala e
+        outra. Idempotente; retorna o fator-alvo (1,0).
+        """
         self._ducked = False
         self._duck_factor = 1.0
-        self._apply_engine_volume()
-        for entry in self._positional_engines.values():
-            self._apply_positional_volume(entry)
-        self._apply_effect_volumes()
-        self._apply_music_volume()
+        self._start_duck_ramp(1.0, 1.0, self.DUCK_RAMP_UP_S)
         return self._duck_factor
 
     # -- música (abertura/logo e menu) -------------------------------------
@@ -2634,11 +2808,19 @@ class SoundBank:
         efeito nem decodifica o arquivo inteiro). Volume baixo de
         propósito (``MUSIC_GAIN`` sobre o volume mestre -- respeita a
         configuração de volume/mudo dos efeitos) e ducking forte sob a
-        voz, para nunca atrapalhar o leitor de tela. Trocar de música
-        faz fade-out da atual; pedir a que já está tocando é no-op.
-        Retorna ``True`` se a música ficou (ou já estava) tocando --
-        inclusive headless, onde só o estado lógico é mantido -- e
-        ``False`` para nome desconhecido ou arquivo ausente.
+        voz, para nunca atrapalhar o leitor de tela.
+
+        Trocar de faixa **não** é um crossfade simultâneo: o
+        ``mixer.music`` do pygame é um stream único, então não dá para
+        sobrepor as duas faixas. O que acontece é fade-out completo
+        da faixa atual e só então -- via timer, sem travar quem chamou
+        -- o load e o fade-in da nova. (Antes o ``load`` imediato
+        cortava o fade-out no primeiro instante: a troca era um corte
+        seco disfarçado de fade.) Pedir a faixa que já está tocando
+        (ou já a caminho) é no-op. Retorna ``True`` se a música ficou
+        (ou já estava) tocando -- inclusive headless, onde só o estado
+        lógico é mantido -- e ``False`` para nome desconhecido ou
+        arquivo ausente.
         """
         name = {"abertura": "intro", "logo": "intro"}.get(name, name)
         if name not in MUSIC_FILES:
@@ -2648,25 +2830,77 @@ class SoundBank:
         filename = MUSIC_FILES[name]
         if not self._file_exists(filename):
             return False
+        try:
+            fade_ms = max(0, int(fade_ms))
+        except (TypeError, ValueError):
+            fade_ms = 800
         self.current_music = name
+        if not self.available:
+            return True
+        # Cancela uma troca anterior ainda no fade-out: vale a última
+        # faixa pedida, sem load atrasado atropelando a nova.
+        self._music_gen += 1
+        generation = self._music_gen
+        if self._music_timer is not None:
+            self._music_timer.cancel()
+            self._music_timer = None
+        try:
+            music = self._pygame.mixer.music
+            busy = bool(music.get_busy())
+        except Exception:
+            busy = False
+        if busy and fade_ms > 0:
+            if not self._music_fading_out:
+                try:
+                    music.fadeout(fade_ms)
+                except Exception:
+                    pass
+                self._music_fading_out = True
+            timer = threading.Timer(
+                fade_ms / 1000.0, self._load_music,
+                args=(name, filename, fade_ms, generation))
+            timer.daemon = True
+            self._music_timer = timer
+            timer.start()
+            return True
+        return self._load_music(name, filename, fade_ms, generation)
+
+    def _load_music(self, name, filename, fade_ms, generation):
+        """Carrega e toca a faixa pedida (fim do fade-out da anterior).
+
+        Geração vencida (outra troca ou stop no meio) não carrega
+        nada: a última decisão do jogo é a que vale.
+        """
+        if generation != self._music_gen or self.current_music != name:
+            return False
+        self._music_timer = None
+        self._music_fading_out = False
         if not self.available:
             return True
         try:
             music = self._pygame.mixer.music
-            if music.get_busy():
-                music.fadeout(max(0, int(fade_ms)))
             music.load(os.path.join(self.audio_dir, filename))
             self._apply_music_volume()
-            music.play(loops=-1, fade_ms=max(0, int(fade_ms)))
+            music.play(loops=-1, fade_ms=fade_ms)
             return True
         except Exception:
-            self.current_music = None
+            if self.current_music == name:
+                self.current_music = None
             return False
 
     def stop_music(self, fade_ms=600):
-        """Para a música com fade-out (ex.: ao largar a corrida)."""
+        """Para a música com fade-out (ex.: ao largar a corrida).
+
+        Também cancela uma troca de faixa ainda esperando o fade-out:
+        a faixa a caminho não pode nascer depois do stop.
+        """
         was_playing = self.current_music is not None
         self.current_music = None
+        self._music_gen += 1
+        if self._music_timer is not None:
+            self._music_timer.cancel()
+            self._music_timer = None
+        self._music_fading_out = False
         if self.available:
             try:
                 self._pygame.mixer.music.fadeout(max(0, int(fade_ms)))
@@ -2678,9 +2912,8 @@ class SoundBank:
         """Volume da música: mestre x ganho da faixa x ducking."""
         if not self.available or self.current_music is None:
             return
-        duck = self.DUCK_FACTOR_MUSIC if self._ducked else 1.0
         level = (self._volume * MUSIC_GAIN.get(self.current_music, 0.25)
-                 * duck)
+                 * self._music_duck_level)
         try:
             self._pygame.mixer.music.set_volume(_clamp(level, 0.0, 1.0))
         except Exception:
@@ -2690,7 +2923,7 @@ class SoundBank:
         """Volume/pan do motor do jogador no canal (sem reiniciar o loop)."""
         if self._engine_channel is None:
             return
-        level = self._volume * self._duck_factor * 0.8
+        level = self._volume * self._duck_level * 0.8
         pan = self._engine_pan
         left = level if pan <= 0 else level * (1.0 - pan)
         right = level if pan >= 0 else level * (1.0 + pan)
@@ -2775,7 +3008,9 @@ class SoundBank:
             return  # mesmo loop, tom quase igual: não picota
         if channel_busy and now - self._engine_last_update < 0.09:
             return  # reiniciar no máximo ~11x/s durante a aceleração
-        pcm = self._engine_pcm_for_key(key)
+        pcm = self._engine_pcm_for_key(key, background=True)
+        if pcm is _PCM_PENDING:
+            return  # gerando fora do quadro; loop atual segue tocando
         if pcm is None:
             return  # arquivo do motor ausente: silêncio gracioso
         try:
@@ -2901,7 +3136,9 @@ class SoundBank:
                 return True  # mesmo loop, tom quase igual
             if channel_busy and now - entry["last_update"] < 0.09:
                 return True  # tom atualiza na próxima chamada liberada
-            pcm = self._engine_pcm_for_key(engine_key)
+            pcm = self._engine_pcm_for_key(engine_key, background=True)
+            if pcm is _PCM_PENDING:
+                return True  # gerando fora do quadro; tenta no próximo
             if pcm is None:
                 return True  # motor ausente: oponente mudo, sem erro
             sound = self._pygame.mixer.Sound(buffer=pcm)
@@ -2952,7 +3189,7 @@ class SoundBank:
         channel = entry.get("channel")
         if channel is None:
             return
-        level = self._volume * self._duck_factor * 0.8 * entry["gain"]
+        level = self._volume * self._duck_level * 0.8 * entry["gain"]
         pan = entry["pan"]
         # Mesma lei linear de pan_pcm, via volume esquerdo/direito.
         left = level if pan <= 0 else level * (1.0 - pan)
@@ -2969,6 +3206,12 @@ class SoundBank:
 
     def stop_all(self):
         """Para efeitos, motor, motores posicionais e música."""
+        with self._duck_lock:
+            self._duck_ramp_gen += 1  # nenhuma rampa reaplica volume
+            # Nível assenta no alvo: nada fica preso no meio da rampa.
+            self._duck_level = self._duck_factor
+            self._music_duck_level = \
+                self.DUCK_FACTOR_MUSIC if self._ducked else 1.0
         self.stop_music(fade_ms=0)
         self.stop_engine()
         self.stop_positional_engines()
