@@ -20,12 +20,13 @@ listas em texto puro, sem tabelas nem imagens.
 
 - Nome: Eternal Cart. "Eternal" é a corrida que nunca acaba, a vontade de
   correr mais uma volta; "Cart" é o kart, escrito com C de propósito.
-- Símbolo: a volta infinita. Uma fita de pista em forma de infinito,
-  metade ciano (o jogador) e metade dourada (a vitória), com a faixa
-  central tracejada da pista e um cruzamento em viaduto no centro. É o
-  sinal gráfico do "eternal": sempre mais uma volta, a corrida não
-  termina. O símbolo funciona sozinho, sem o nome, do ícone de 512
-  pixels até o de 16.
+- Símbolo: um kart de perfil, em silhueta simples e grande (rodas,
+  carroceria baixa, banco/tronco encostados no capacete branco de
+  viseira em cunha), correndo sobre a volta infinita — fita de pista
+  em forma de infinito, metade ciano (o jogador) e metade dourada (a
+  vitória). É o sinal gráfico do "eternal": sempre mais uma volta. O
+  símbolo funciona sozinho, sem o nome, do ícone de 512 pixels até o
+  de 16, inclusive em tinta única.
 - Frase de assinatura: "Corrida acessível para todos". Ela resume o jogo:
   quem enxerga vê a corrida pseudo-3D completa e quem não enxerga dirige
   pelo som posicional e pela voz, na mesma corrida.
@@ -48,9 +49,10 @@ O logo tem no máximo dois elementos: o símbolo (volta infinita) e o nome.
 Nada de bandeira, linhas de velocidade e kart disputando espaço — isso
 era o logo antigo e desmoronava nos tamanhos reais de uso. O nome é
 "ETERNAL" em branco e "CART" em dourado, exatamente do mesmo tamanho,
-inclinados para a frente, com contorno suave, extrusão escura e um corte
-de velocidade sublinhando as duas palavras (ciano sob ETERNAL, dourado
-sob CART) como parte do próprio lettering.
+retos e alinhados pela mesma grade, com contorno suave, extrusão escura
+e uma régua-base reta em dois trechos exatamente sob cada palavra
+(ciano sob ETERNAL, dourado sob CART), pontas alinhadas às bordas do
+texto: símbolo, nome e régua formam um conjunto só.
 
 Lockups oficiais:
 
@@ -198,9 +200,9 @@ ultrapassagens e posições pelo nome.
   sistema operacional. Ela viaja com o pygame, então o jogo renderiza
   igual no Windows e no Linux, sem baixar nem embutir fonte de
   terceiros. Não embuta fonte de terceiros no projeto.
-- Lettering do logo: sobre essa fonte, o nome ganha dinâmica por código
-  — inclinação para a frente, contorno suave em superamostragem,
-  extrusão escura e corte de velocidade. É desenho, não outra fonte.
+- Lettering do logo: sobre essa fonte, o nome ganha contorno suave em
+  superamostragem, extrusão escura e a régua-base alinhada sob cada
+  palavra, sem inclinação. É desenho, não outra fonte.
 - Peso: negrito em títulos, HUD e menus. Texto comum também é grande;
   neste jogo, legibilidade vale mais que elegância.
 - Tamanhos de referência na janela lógica de 1024 por 720: título de tela
@@ -357,6 +359,17 @@ se move sozinho, devagar, atrás do logo.
   e chegada ganham a faixa quadriculada de `draw_checkered_strip`.
 - Resultados: painel com a classificação em texto grande, o kart do
   jogador em destaque com `draw_kart` e a posição final falada por voz.
+- Tela inicial (v5): cena hero noturna em perspectiva única — céu com
+  lua no topo-direita, pórtico de largada, refletores com luz suave,
+  barreira de pneus e três karts de costas plantados nos boxes de
+  largada pintados no asfalto, com sombra de contato, capacete de cor
+  própria e placa de número em todos. Anatomia de kart de verdade, sem
+  asa de Fórmula 1. Logo e pergunta no topo-esquerda; nota de sem voz
+  em pílula opaca de alto contraste. Abaixo da linha da prateleira, os
+  cartões SIM/NÃO têm o mesmo tamanho e a mesma grade interna (ícone,
+  título, explicação, tecla S/N e pílula inferior do mesmo peso), e o
+  foco é um único anel dourado grosso ao redor do cartão selecionado,
+  sem cantoneiras nem borda dupla. Nenhum texto abaixo de 25 px.
 
 ## 9. Guia de integração para o desenvolvedor do cliente
 

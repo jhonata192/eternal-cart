@@ -1,6 +1,6 @@
 # Eternal Cart - dependencias do cliente
 #
-# pygame: janela/graficos pseudo-3D, HUD, teclado e audio posicional.
+# pygame: janela/graficos 3D, HUD, teclado e audio posicional.
 # Versao minima 2.5.2, que ja traz correcoes importantes de audio e
 # compatibilidade com Python 3.12+, e teto abaixo da 3.0: uma versao
 # maior nova pode mudar a API e precisa ser testada antes de liberar.
@@ -56,3 +56,15 @@ pygame>=2.5.2,<3.0
 
 # O servidor (run_server.py) usa somente a biblioteca padrao do
 # Python: nao precisa instalar nada para hospedar uma partida online.
+
+# Graficos 3D: o renderizador (kart_acessivel/render3d.py) e 3D de
+# verdade por software -- geometria, camera perspectiva, iluminacao
+# flat, nevoa e LOD -- usando so o pygame acima. PyOpenGL foi avaliado
+# e NAO virou dependencia: seria mais um pacote para empacotar no
+# instalador Windows (PyInstaller) e no .deb (python3-opengl), a
+# janela do jogo e uma superficie 2D (menus/HUD falados) que teria de
+# trocar para contexto GL e voltar, e em maquina/VM sem GPU o GL falha
+# justamente onde o software continua jogavel. Se um dia houver um
+# backend OpenGL opcional, ele entra comentado aqui, como os outros
+# opcionais, e o jogo continua abrindo sem ele.
+#PyOpenGL
