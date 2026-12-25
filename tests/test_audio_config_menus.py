@@ -29,9 +29,9 @@ sys.path.insert(
 from kart_acessivel import menus
 from kart_acessivel.audio import (
     SOUND_DESCRIPTIONS,
+    SOUND_FILES,
     SoundBank,
     Speech,
-    generate_tone,
     pan_pcm,
 )
 from kart_acessivel.config import DEFAULT_KEYS, Settings, default_config_path
@@ -52,72 +52,26 @@ def rms(values):
     return math.sqrt(sum(v * v for v in values) / len(values)) if values else 0.0
 
 
-def zero_crossings(values):
-    return sum(
-        1 for a, b in zip(values, values[1:]) if (a < 0) != (b < 0)
-    )
+def make_stereo_pcm(frames=4410):
+    """PCM 16-bit estéreo construído no próprio teste.
 
-
-class GenerateToneTest(unittest.TestCase):
-    def test_size_and_format(self):
-        pcm = generate_tone(440, 0.1)
-        self.assertIsInstance(pcm, bytes)
-        # 0,1 s a 44100 Hz = 4410 quadros estéreo de 16 bits (4 bytes cada).
-        self.assertEqual(len(pcm), round(0.1 * 44100) * 4)
-        left, right = stereo_samples(pcm)
-        self.assertEqual(len(left), 4410)
-        self.assertEqual(len(right), 4410)
-        # O mesmo sinal vai para os dois canais (pan é aplicado depois).
-        self.assertEqual(left, right)
-        # Volume padrão 0.5: audível, sem estourar o teto de 16 bits.
-        peak = max(abs(v) for v in left)
-        self.assertGreater(peak, 10000)
-        self.assertLessEqual(peak, 32767)
-        self.assertGreater(rms(left), 1000)
-
-    def test_duration_and_sample_rate_scale_size(self):
-        short = generate_tone(440, 0.1)
-        long = generate_tone(440, 0.2)
-        self.assertEqual(len(long), 2 * len(short))
-        half_rate = generate_tone(440, 0.1, sample_rate=22050)
-        self.assertEqual(len(half_rate), len(short) // 2)
-        self.assertEqual(generate_tone(440, 0), b"")
-        self.assertEqual(generate_tone(440, -1.0), b"")
-
-    def test_frequency_changes_the_waveform(self):
-        low, _ = stereo_samples(generate_tone(220, 0.2))
-        high, _ = stereo_samples(generate_tone(880, 0.2))
-        # 220 Hz em 0,2 s ≈ 88 cruzamentos de zero; 880 Hz, o quádruplo.
-        self.assertTrue(70 <= zero_crossings(low) <= 110,
-                        zero_crossings(low))
-        self.assertGreater(zero_crossings(high), 3 * zero_crossings(low))
-        self.assertNotEqual(generate_tone(220, 0.1), generate_tone(880, 0.1))
-
-    def test_volume_controls_amplitude(self):
-        silent, _ = stereo_samples(generate_tone(440, 0.05, volume=0.0))
-        self.assertTrue(all(v == 0 for v in silent))
-        quiet, _ = stereo_samples(generate_tone(440, 0.05, volume=0.25))
-        loud, _ = stereo_samples(generate_tone(440, 0.05, volume=1.0))
-        self.assertGreater(max(abs(v) for v in loud),
-                           3 * max(abs(v) for v in quiet))
-
-    def test_waveforms_slide_and_determinism(self):
-        sine = generate_tone(440, 0.1)
-        self.assertEqual(sine, generate_tone(440, 0.1))
-        for wave in ("square", "saw", "noise"):
-            with self.subTest(wave=wave):
-                pcm = generate_tone(440, 0.1, wave=wave)
-                self.assertEqual(len(pcm), len(sine))
-                left, _ = stereo_samples(pcm)
-                self.assertGreater(rms(left), 1000)
-        sliding = generate_tone(300, 0.2, slide_to=900)
-        self.assertEqual(len(sliding), len(generate_tone(300, 0.2)))
-        self.assertNotEqual(sliding, generate_tone(300, 0.2))
+    Amostras concretas num ``array('h')`` intercalado (L, R, L, R...),
+    com canais esquerdo/direito diferentes e audíveis, para o
+    ``pan_pcm`` operar sobre bytes PCM de verdade -- nenhum som do
+    jogo é sintetizado (os efeitos reais vivem em ``assets/audio/``).
+    """
+    samples = array.array("h")
+    for i in range(frames):
+        samples.append(((i * 37) % 20001) - 10000)  # canal esquerdo
+        samples.append(((i * 53) % 16001) - 8000)   # canal direito
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples.tobytes()
 
 
 class PanPcmTest(unittest.TestCase):
     def setUp(self):
-        self.pcm = generate_tone(440, 0.1, volume=0.8)
+        self.pcm = make_stereo_pcm()
         self.left, self.right = stereo_samples(self.pcm)
 
     def test_center_keeps_signal_unchanged(self):
@@ -232,6 +186,48 @@ class SoundBankHeadlessTest(unittest.TestCase):
         for name, description in SOUND_DESCRIPTIONS.items():
             with self.subTest(sound=name):
                 self.assertTrue(description.strip())
+
+    def test_sound_files_point_to_existing_real_files(self):
+        # Nada sintetizado: cada efeito de SOUND_FILES é um arquivo
+        # real (CC0) presente e não vazio em assets/audio/ do projeto.
+        audio_dir = (Path(__file__).resolve().parent.parent
+                     / "assets" / "audio")
+        self.assertTrue(audio_dir.is_dir(), audio_dir)
+        self.assertEqual(set(SOUND_FILES), set(SOUND_DESCRIPTIONS))
+        for name, filename in SOUND_FILES.items():
+            with self.subTest(sound=name, file=filename):
+                path = audio_dir / filename
+                self.assertTrue(path.is_file(), path)
+                self.assertGreater(path.stat().st_size, 0, path)
+        # Com a pasta real do projeto, nada consta como faltando
+        # (efeitos, bandas do motor e ré) -- mesmo headless, sem pygame.
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            bank = SoundBank(volume=0.8, audio_dir=str(audio_dir))
+        self.assertEqual(bank.missing_sounds, ())
+
+    def test_sound_bank_with_empty_folder_does_not_break(self):
+        # Pasta de sons vazia (instalação sem assets/audio/): o banco
+        # não quebra, reporta tudo em missing_sounds e vira no-op --
+        # sem exceção e sem som substituto sintetizado.
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(sys.modules, {"pygame": None}):
+                bank = SoundBank(volume=0.8, audio_dir=tmp)
+            self.assertFalse(bank.available)
+            missing = bank.missing_sounds
+            self.assertIsInstance(missing, tuple)
+            self.assertTrue(set(SOUND_FILES).issubset(missing),
+                            set(SOUND_FILES) - set(missing))
+            self.assertIn("engine", missing)
+            self.assertIn("engine_reverse", missing)
+            for name in SOUND_FILES:
+                self.assertFalse(bank.play(name), name)
+            self.assertFalse(bank.play("curve", pan=-1.0))
+            bank.set_volume(0.5)
+            bank.start_engine()
+            bank.update_engine(0.0)
+            bank.update_engine(1.0, pan=0.5)
+            bank.stop_engine()
+            bank.stop_all()
 
 
 class SettingsTest(unittest.TestCase):
