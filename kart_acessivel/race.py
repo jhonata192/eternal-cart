@@ -38,32 +38,101 @@ _SPIN_SPEED_FACTOR = 0.5  # fração da velocidade que resta ao girar no óleo
 _OIL_TTL = 25.0  # poça de óleo expira depois de 25 s
 _OIL_LATERAL_TOLERANCE = 0.25
 _ITEM_BOX_FIRST = 400.0  # primeira caixa aos 400 m...
-_ITEM_BOX_INTERVAL = 800.0  # ...e depois uma a cada 800 m
+_ITEM_BOX_INTERVAL = 1400.0  # ...e depois uma a cada 1400 m (spam de itens: rodada 2)
 _CURVE_WARNING_STRENGTH = 0.3  # avisa também curvas leves (bip mais fraco)
-_CURVE_WARNING_MILESTONES = (150.0, 80.0, 40.0)  # marcos de proximidade (m)
-_COLLISION_DISTANCE = 6.0
-_COLLISION_LATERAL = 0.25
+_CURVE_WARNING_MILESTONES = (140.0, 60.0)  # marcos de proximidade (m): aviso + iminente
+_COLLISION_DISTANCE = 5.0
+_COLLISION_LATERAL = 0.2
 _COLLISION_COOLDOWN = 2.5
 _LATERAL_LIMIT = 1.4  # parede lateral: não dá para ir muito além da pista
 _CENTRIFUGAL = 1.15  # empurrão para fora da curva (antes 0.9: fraco demais)
+# Derrapagem por entrar rápido demais na curva. O desenho é: a perda de
+# aderência acumula (build) enquanto o excesso dura, o atrito dos pneus
+# derruba a velocidade para bem abaixo da segura (depth) e a recuperação
+# é lenta -- entrar voando tem que custar mais tempo do que frear um
+# pouco antes, como ensina o tutorial. Se o atrito agisse de imediato
+# como um freio automático eficiente, nunca frear seria a estratégia
+# vencedora (foi o que o juiz gamer mediu na rodada 2).
+_SLIDE_TOLERANCE = 2.0  # folga (m/s) acima da velocidade segura sem derrapar
+_SLIDE_BUILD = 1.2  # velocidade de acumulação por m/s de excesso
+_SLIDE_BUILD_MAX = 10.0  # teto da acumulação (1/s)
+_SLIDE_DEPTH = 0.75  # fração da velocidade segura perdida com slide=1
+_SLIDE_DRAG_BASE = 4.0  # atrito (m/s²) com derrapagem mínima
+_SLIDE_DRAG_PER = 36.0  # atrito extra (m/s²) com slide=1
+_SLIDE_RECOVERY = 0.04  # recuperação da aderência (1/s) fora do excesso
+_SLIDE_STEER_LOSS = 0.6  # perda de resposta do volante com slide=1
+_SLIDE_CENTRIFUGAL_GAIN = 0.9  # empurrão extra para fora com slide=1
+# Atrito ao soltar o acelerador (freio-motor): suave, para "solte o
+# acelerador e freie um pouco" ser uma forma viável de ajustar a
+# velocidade da curva, sem o kart despencar de velocidade ao levantar o pé.
+_COAST_FRICTION_BASE = 1.5
+_COAST_FRICTION_PER = 0.05
 
 _OPPONENT_NAMES = ["Luna", "Theo", "Mia", "Rafa", "Ivy", "Nico", "Bia", "Otto"]
 
 # Velocidade-alvo dos oponentes como fração de MAX_SPEED, por dificuldade.
+# O teto da IA nunca passa do teto do jogador (MAX_SPEED): nem no
+# difícil o oponente mais rápido anda mais que o jogador numa reta. A
+# dificuldade vem do ritmo médio e da precisão nas curvas, não de um teto
+# inalcançável -- com turbo ou pilotando melhor nas curvas, o jogador
+# sempre tem como passar. (Rodada 2: skill até 1,04x MAX_SPEED tornava o
+# difícil quase impossível para humano e o fácil, com a física perdoando,
+# virava passeio.)
 _DIFFICULTY_SPEED = {
-    "facil": (0.855, 0.935),
-    "normal": (0.955, 1.025),
-    "dificil": (0.98, 1.04),
+    "facil": (0.945, 0.985),
+    "normal": (0.968, 0.997),
+    "dificil": (0.978, 1.0),
 }
-# Curvas: velocidade segura cai com a força da curva; o coeficiente por
-# dificuldade diz quanto. No fácil a queda é suave (não pune quem está
-# aprendendo pelos bipes); no difícil, curva 0,8+ exige frear/soltar.
-_DIFFICULTY_CURVE_SCRUB = {"facil": 0.25, "normal": 0.55, "dificil": 0.85}
+# Curvas: velocidade segura cai com a força da curva. A física é a MESMA
+# nas três dificuldades: a dificuldade muda os oponentes, não o kart do
+# jogador. Antes o coeficiente variava por dificuldade (0,25/0,55/0,85),
+# o que somava duas penalidades no difícil (IA acima do teto + curva
+# cobrando muito mais do jogador) e duas facilidades no fácil.
+_CURVE_SCRUB = 0.45
 _CURVE_SCRUB_THRESHOLD = 0.4  # abaixo disso a curva não cobra velocidade
-# Ritmo da IA nas curvas como fração da velocidade segura: no difícil ela
-# entra um pouco acima do seguro (e paga um pouco de derrapagem), no fácil
-# entra abaixo, com folga.
-_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 0.98, "normal": 1.05, "dificil": 1.06}
+# Ritmo da IA nas curvas como fração da velocidade segura: ela freia
+# para perto do limite da curva, um pouco mais perto dele conforme a
+# dificuldade -- rápido, mas freando como o jogador precisa frear, sem
+# ignorar a curva (acima disso ela derraparia como qualquer kart).
+_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 1.03, "normal": 1.045, "dificil": 1.05}
+# Rubber-banding assimétrico (fração de MAX_SPEED pelo gap para o
+# jogador): quem está à frente perde mais ritmo do que quem está atrás
+# ganha -- o líder espera, mas ninguém teleporta para cima do jogador.
+# No fácil ele é forte (assistência: o líder espera o novato, que não
+# fica sempre em último, e o pelotão alcança o treinado, que não
+# passeia); no difícil, discreto. Mesmo com rubber a favor, o teto da
+# IA não passa de _AI_SPEED_CAP.
+_RUBBER_BEHIND_MAX = {"facil": 0.08, "normal": 0.04, "dificil": 0.07}
+_RUBBER_AHEAD_MAX = {"facil": 0.30, "normal": 0.07, "dificil": 0.02}
+_RUBBER_DIVISOR = {"facil": 450.0, "normal": 600.0, "dificil": 500.0}
+# Assistência do fácil: derrapar e sair da pista custam menos, para quem
+# está aprendendo pelos bipes não ser punido como no normal/difícil
+# (cuja física é idêntica entre si).
+_SLIDE_SEVERITY = {"facil": 0.85, "normal": 1.0, "dificil": 1.0}
+_OFFROAD_MAX_BY_DIFFICULTY = {"facil": 19.0, "normal": _OFFROAD_MAX_SPEED,
+                              "dificil": _OFFROAD_MAX_SPEED}
+# No fácil a curva empurra menos o kart para fora: quem está aprendendo
+# pelos bipes fica na pista com mais facilidade.
+_CENTRIFUGAL_BY_DIFFICULTY = {"facil": 0.85, "normal": _CENTRIFUGAL,
+                              "dificil": _CENTRIFUGAL}
+_AI_SPEED_CAP = 1.0  # igual ao jogador, nunca acima
+# Desaceleração assumida no perfil de velocidade da IA: menor que a do
+# freio de verdade (28 m/s²), para ela frear um pouco antes e entrar na
+# curva já na velocidade certa, sem derrapar.
+_AI_BRAKE_PROFILE_DECEL = 26.0
+# Precisão da linha da IA: no difícil ela anda na linha ideal, sem o
+# balanço senoidal e com pouco desvio lateral próprio; no fácil ela
+# serpenteia mais, como um piloto menos experiente.
+_AI_WOBBLE = {"facil": 0.2, "normal": 0.12, "dificil": 0.05}
+_AI_OFFSET_RANGE = {"facil": 0.5, "normal": 0.4, "dificil": 0.3}
+# Retomada da IA saindo das curvas: no difícil ela volta a acelerar
+# mais cedo e mais forte; no fácil, retoma devagar. É reação de piloto,
+# não teto de velocidade -- o teto continua igual ao do jogador.
+_AI_ACCEL_FACTOR = {"facil": 1.0, "normal": 1.42, "dificil": 1.46}
+# Espera da IA para usar o item pego (s): no difícil ela usa quase na
+# hora; no fácil demora, dando tempo de o jogador reagir.
+_AI_ITEM_DELAY = {"facil": (2.0, 5.0), "normal": (1.0, 3.5),
+                  "dificil": (0.4, 1.4)}
 _DIFFICULTY_ALIASES = {
     "facil": "facil", "fácil": "facil", "easy": "facil",
     "normal": "normal", "medio": "normal", "médio": "normal", "medium": "normal",
@@ -76,17 +145,21 @@ def _normalize_difficulty(difficulty):
 
 
 def curve_safe_speed(curve, difficulty="normal"):
-    """Velocidade (m/s) que uma curva aceita sem derrapagem, por dificuldade.
+    """Velocidade (m/s) que uma curva aceita sem derrapagem.
 
     Curvas leves (``|curve| <= 0,4``) aceitam a velocidade máxima. Acima
-    disso a velocidade segura cai linearmente: numa curva 0,9, cerca de
-    36,8 m/s no fácil, 30,5 no normal e 24,2 no difícil. Entrar bem acima
-    disso faz o kart derrapar (perde aderência e velocidade); frear ou
-    soltar o acelerador antes evita a derrapagem.
+    disso a velocidade segura cai linearmente: cerca de 37,3 m/s numa
+    curva 0,65, 34,4 numa 0,8 e 32,5 numa 0,9 -- "freie um pouco antes
+    de virar", como ensina o tutorial. Entrar bem acima disso faz o kart
+    derrapar (perde aderência e velocidade); frear ou soltar o
+    acelerador antes evita a derrapagem e sai da curva mais rápido.
+
+    A física é a mesma em qualquer dificuldade (o parâmetro
+    ``difficulty`` é aceito por compatibilidade, mas não muda o valor):
+    quem muda com a dificuldade são os oponentes.
     """
-    scrub = _DIFFICULTY_CURVE_SCRUB[_normalize_difficulty(difficulty)]
     excess = max(0.0, abs(curve) - _CURVE_SCRUB_THRESHOLD)
-    return MAX_SPEED * max(0.45, 1.0 - scrub * excess)
+    return MAX_SPEED * max(0.45, 1.0 - _CURVE_SCRUB * excess)
 
 
 def _smoothed_curve(track, distance):
@@ -145,7 +218,7 @@ class _OilPool:
 
 
 def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
-              allow_reverse=True, difficulty="normal"):
+              allow_reverse=True, difficulty="normal", accel_factor=1.0):
     """Avança a física de um kart por ``dt`` segundos e retorna eventos.
 
     ``steer`` vai de -1 (esquerda) a 1 (direita). A direção lateral é
@@ -191,22 +264,29 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     safe_speed = curve_safe_speed(curve, difficulty)
     slide = getattr(kart, "slide", 0.0)
     excess = kart.speed - safe_speed
-    if excess > 3.0 and kart.spin_time <= 0:
-        slide = min(1.0, slide + dt * min(4.0, (excess - 2.0) * 0.35))
+    if excess > _SLIDE_TOLERANCE and kart.spin_time <= 0:
+        # A derrapagem sobe rápido quando o excesso é grande: entrar
+        # voando numa curva forte custa mais tempo do que frear antes
+        # (rodada 2: frear como ensina o tutorial era punido, porque
+        # derrapar saía mais barato que frear).
+        severity = _SLIDE_SEVERITY[_normalize_difficulty(difficulty)]
+        slide = min(1.0, slide + dt * severity * min(
+            _SLIDE_BUILD_MAX, (excess - _SLIDE_TOLERANCE + 1.0) * _SLIDE_BUILD))
         if slide > 0.25 and not getattr(kart, "_was_sliding", False):
             events.append(("slide", {"strength": abs(curve)}))
     else:
-        slide = max(0.0, slide - dt * 0.12)
+        slide = max(0.0, slide - dt * _SLIDE_RECOVERY)
     kart.slide = slide
     kart._was_sliding = slide > 0.25
 
     # Velocidade máxima efetiva neste instante (frente e ré). Derrapando,
     # o teto cai: não adianta manter o pé embaixo.
-    effective_max = max_speed * (1.0 - 0.4 * slide)
+    effective_max = max_speed * (1.0 - _SLIDE_DEPTH * slide)
     if kart.boost_time > 0:
         effective_max *= _BOOST_FACTOR
     if offroad:
-        effective_max = min(effective_max, _OFFROAD_MAX_SPEED * (1.3 if kart.boost_time > 0 else 1.0))
+        offroad_cap = _OFFROAD_MAX_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+        effective_max = min(effective_max, offroad_cap * (1.3 if kart.boost_time > 0 else 1.0))
     reverse_max = _OFFROAD_REVERSE_MAX_SPEED if offroad else _REVERSE_MAX_SPEED
 
     if offroad and kart.spin_time <= 0:
@@ -248,11 +328,11 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         else:
             # Acelera forte no início e mais devagar perto da velocidade máxima.
             headroom = max(0.0, 1.0 - kart.speed / effective_max) if effective_max > 0 else 0.0
-            kart.speed += (6.0 + 14.0 * headroom) * dt
+            kart.speed += (6.0 + 14.0 * headroom) * accel_factor * dt
     else:
         # Sem acelerar, o atrito com o ar e o chão reduz a velocidade,
         # nos dois sentidos, até parar.
-        friction = (3.0 + abs(kart.speed) * 0.08) * dt
+        friction = (_COAST_FRICTION_BASE + abs(kart.speed) * _COAST_FRICTION_PER) * dt
         if kart.speed > 0:
             kart.speed = max(0.0, kart.speed - friction)
         else:
@@ -264,11 +344,13 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         # Ré acima do teto (saiu da pista de ré), desacelera gradual.
         kart.speed = min(-reverse_max, kart.speed + 14.0 * dt)
 
-    if slide > 0.0 and kart.speed > safe_speed * (1.0 - 0.3 * slide):
-        # Atrito da derrapagem: derruba a velocidade para abaixo da segura.
-        # É o custo de entrar rápido demais -- maior que o de frear antes.
-        kart.speed = max(safe_speed * (1.0 - 0.3 * slide),
-                         kart.speed - (10.0 + 22.0 * slide) * dt)
+    if slide > 0.0 and kart.speed > safe_speed * (1.0 - _SLIDE_DEPTH * slide):
+        # Atrito da derrapagem: derruba a velocidade para bem abaixo da
+        # segura. É o custo de entrar rápido demais -- maior que o de
+        # frear um pouco antes da curva, como ensina o tutorial.
+        kart.speed = max(safe_speed * (1.0 - _SLIDE_DEPTH * slide),
+                         kart.speed - (_SLIDE_DRAG_BASE
+                                       + _SLIDE_DRAG_PER * slide) * dt)
 
     # Movimento lateral: direção do piloto menos o empurrão centrífugo.
     # Com velocidade negativa (ré), o termo do volante inverte o sinal, como
@@ -277,10 +359,11 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     speed_ratio = kart.speed / MAX_SPEED
     if kart.spin_time <= 0:
         # Derrapando, o volante responde menos (subesterço).
-        kart.lateral += steer * 1.6 * (1.0 - 0.5 * slide) * speed_ratio * dt
+        kart.lateral += steer * 1.6 * (1.0 - _SLIDE_STEER_LOSS * slide) * speed_ratio * dt
     # A curva já vem suavizada entre segmentos; derrapando, o empurrão
     # para fora é ainda maior.
-    kart.lateral -= (curve * _CENTRIFUGAL * (1.0 + 0.6 * slide)
+    centrifugal = _CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+    kart.lateral -= (curve * centrifugal * (1.0 + _SLIDE_CENTRIFUGAL_GAIN * slide)
                      * speed_ratio * speed_ratio * dt)
     kart.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, kart.lateral))
 
@@ -401,7 +484,7 @@ def _curve_warnings(kart, track, warned):
     """Avisa a aproximação de curvas, inclusive leves, por proximidade.
 
     Para cada segmento com ``|curve| >= 0,3`` emite ``curve_warning`` ao
-    cruzar os marcos de 150, 80 e 40 m antes do início da curva, para o
+    cruzar os marcos de 140 e 60 m antes do início da curva, para o
     bip repetir cada vez mais perto (o cliente usa ``strength`` para o
     volume: curva leve, bip fraco; curva forte, bip forte e fala).
     ``warned`` é o conjunto (por kart) de triplas (volta, índice do
@@ -450,8 +533,10 @@ def _curve_warnings(kart, track, warned):
 def _item_box_index(distance):
     """Índice da última caixa de item até ``distance`` (0 = nenhuma ainda).
 
-    Caixas aos 400 m e depois a cada 800 m (400, 1200, 2000, ...): numa
-    corrida de 3 voltas são cerca de 11 caixas, não 22.
+    Caixas aos 400 m e depois a cada 1400 m (400, 1800, 3200, ...): numa
+    corrida de 3 voltas são no máximo 7 caixas por kart -- item é
+    recurso ocasional, não spam (rodada 2: 11 itens do jogador e ~55
+    dos oponentes por corrida).
     """
     if distance < _ITEM_BOX_FIRST:
         return 0
@@ -560,7 +645,8 @@ class Race:
             self._ai.append({
                 "skill": self._rng.uniform(low, high),  # fração de MAX_SPEED
                 "phase": self._rng.uniform(0, math.tau),
-                "offset": self._rng.uniform(-0.35, 0.35),  # lado preferido da pista
+                "offset": self._rng.uniform(-_AI_OFFSET_RANGE[self.difficulty],
+                                        _AI_OFFSET_RANGE[self.difficulty]),
                 "item_delay": None,  # espera antes de usar o item pego
                 "item_waited": 0.0,
             })
@@ -627,14 +713,17 @@ class Race:
         # Rubber-banding leve: quem está longe atrás ganha um pouco de ritmo,
         # quem abriu muita vantagem perde um pouco, para manter a disputa.
         gap = kart.distance - self.player.distance
-        rubber = max(-0.06, min(0.06, -gap / 1400.0))
+        rubber = -gap / _RUBBER_DIVISOR[self.difficulty]
+        rubber = max(-_RUBBER_AHEAD_MAX[self.difficulty],
+                     min(_RUBBER_BEHIND_MAX[self.difficulty], rubber))
         # Ritmo na reta pela habilidade; diante de curva, mira a velocidade
         # segura da curva (com o fator da dificuldade), como o jogador
         # precisa fazer -- a IA também freia e também derrapa se exagerar.
         curve_ahead = self.track.curve_at(kart.distance + 60.0)
-        curve_near = self.track.curve_at(kart.distance + 30.0)
-        strongest = max((curve_near, curve_ahead), key=abs)
-        target_max = MAX_SPEED * max(0.5, min(1.05, ai["skill"] + rubber))
+        # Mesmo com rubber-banding a favor, o teto da IA fica abaixo do
+        # teto do jogador: ninguém anda mais que MAX_SPEED sem turbo.
+        target_max = MAX_SPEED * max(0.5, min(_AI_SPEED_CAP,
+                                              ai["skill"] + rubber))
         # Perfil de velocidade: para cada ponto à frente, a maior
         # velocidade da qual ainda dá para frear até a velocidade segura
         # da curva naquele ponto. A IA freia tarde, como um bom piloto,
@@ -644,16 +733,34 @@ class Race:
             safe = curve_safe_speed(
                 self.track.curve_at(kart.distance + ahead),
                 self.difficulty) * factor
-            allowed = math.sqrt(safe * safe + 2.0 * 20.0 * ahead)
+            allowed = math.sqrt(safe * safe + 2.0 * _AI_BRAKE_PROFILE_DECEL * ahead)
             target_max = min(target_max, allowed)
+
+        # Atrás de outro kart, levanta o pé em vez de bater: acompanha o
+        # ritmo de quem vai à frente até abrir espaço para passar. Sem
+        # isso, o pelotão se batia dezenas de vezes por corrida.
+        for other in [self.player] + self.opponents:
+            if other is kart or other.finished:
+                continue
+            ahead_gap = other.distance - kart.distance
+            if 0.0 < ahead_gap < 12.0 and abs(other.lateral - kart.lateral) < 0.3:
+                target_max = min(target_max, max(10.0, other.speed * 0.98 + 1.0))
 
         # Linha ideal simples: busca o lado interno da curva à frente, com um
         # balanço senoidal individual para não andarem todos colados.
         ideal = max(-0.8, min(0.8, curve_ahead * 0.6))
-        ideal += ai["offset"] + math.sin(self.time * 0.5 + ai["phase"]) * 0.15
+        ideal += ai["offset"] + math.sin(self.time * 0.5 + ai["phase"]) * _AI_WOBBLE[self.difficulty]
         # Desvia do jogador quando estão lado a lado, para não ficar batendo.
         if abs(kart.distance - self.player.distance) < 18.0:
             ideal += 0.55 if kart.lateral >= self.player.lateral else -0.55
+        # E desvia dos outros oponentes: sem isso o pelotão andava colado
+        # na mesma linha ideal e batia dezenas de vezes por corrida
+        # (rodada 2: 21-38 colisões IA x IA). Cada um procura seu espaço.
+        for other in self.opponents:
+            if other is kart or other.finished:
+                continue
+            if abs(kart.distance - other.distance) < 16.0:
+                ideal += 0.5 if kart.lateral >= other.lateral else -0.5
         ideal = max(-0.85, min(0.85, ideal))
         # Compensa a centrífuga virando para dentro da curva, como o jogador.
         steer = (0.72 * _smoothed_curve(self.track, kart.distance)
@@ -664,11 +771,16 @@ class Race:
         if (abs(kart.distance - self.player.distance) < 18.0
                 and abs(kart.lateral - self.player.lateral) < 0.5):
             steer = 1.0 if kart.lateral >= self.player.lateral else -1.0
-        brake = abs(strongest) >= 0.5 and kart.speed > target_max + 2.0
+        # Freia sempre que está acima do perfil de velocidade da curva,
+        # como um piloto treinado. (Antes só freava em curva forte e
+        # muito acima do alvo; no resto acelerava contra o teto e entrava
+        # derrapando, perdendo ritmo em toda curva média.)
+        brake = kart.speed > target_max + 1.0
         # allow_reverse=False: a IA freia para a curva, mas nunca dá ré.
         step_kart(kart, self.track, dt, steer, accelerate=not brake, brake=brake,
                   max_speed=target_max, allow_reverse=False,
-                  difficulty=self.difficulty)
+                  difficulty=self.difficulty,
+                  accel_factor=_AI_ACCEL_FACTOR[self.difficulty])
 
         # Itens da IA: pega nas mesmas caixas que o jogador (mesmo
         # espaçamento e pesos por posição) e usa depois de uma espera,
@@ -678,7 +790,7 @@ class Race:
             position = _position_of(kart, [self.player] + self.opponents)
             weights = _item_weights(position, len(self.opponents) + 1)
             kart.item = self._rng.choices(ITEMS, weights=weights)[0]
-            ai["item_delay"] = self._rng.uniform(1.0, 3.5)
+            ai["item_delay"] = self._rng.uniform(*_AI_ITEM_DELAY[self.difficulty])
             ai["item_waited"] = 0.0
         if kart.item is not None and kart.spin_time <= 0:
             ai["item_waited"] += dt
@@ -758,7 +870,7 @@ class Race:
         events.extend(step_kart(player, self.track, dt, steer, accelerate,
                                 brake, difficulty=self.difficulty))
 
-        # Caixa de item (400 m e depois a cada 800 m), se o jogador
+        # Caixa de item (400 m e depois a cada 1400 m), se o jogador
         # estiver sem item, com pesos conforme a posição dele. A chamada
         # é incondicional para registrar a caixa mesmo com item.
         if _crossed_item_box(player, previous_distance, player.distance) \
@@ -801,7 +913,9 @@ class Race:
                         and abs(kart.lateral - other.lateral)
                         < _COLLISION_LATERAL):
                     _collide(kart, other)
-                    self._ai_collision_cooldowns[key] = _COLLISION_COOLDOWN
+                    # Espera maior entre oponentes: contato repetido no
+                    # pelotão não vira sequência de batidas.
+                    self._ai_collision_cooldowns[key] = _COLLISION_COOLDOWN * 3.0
                     if min(abs(kart.distance - player.distance),
                            abs(other.distance - player.distance)) < 60.0:
                         events.append(("opponent_collision",

@@ -154,5 +154,125 @@ class HardBalanceTest(unittest.TestCase):
         )
 
 
+class ProfileBalanceTest(unittest.TestCase):
+    """Perfis do juiz gamer (rodada 2): frear tem que vencer, novato
+    compete no fácil e o spam de itens/avisos fica sob teto.
+
+    Perfis com volante de teclado (esquerda/reto/direita), reação e
+    ruído: ``treinado`` freia para perto da velocidade segura da curva,
+    ``nunca`` é o mesmo piloto sem nunca frear e ``novato`` reage
+    devagar, com muito ruído e freando tarde. Poucas seeds para a
+    suíte não travar; os limites são folgados de propósito -- o teste
+    pega regressão grosseira, não calibra fino.
+    """
+
+    SEEDS = range(6)
+
+    def _run_profile(self, seed, difficulty, profile):
+        import math
+        import random
+
+        from kart_acessivel.race import curve_safe_speed
+
+        params = {
+            "treinado": dict(margin=2.0, noise=0.15, react=0.18,
+                             decel=18.0, deadband=0.12, lateral_gain=1.25),
+            "nunca": dict(margin=None, noise=0.15, react=0.18,
+                          decel=18.0, deadband=0.12, lateral_gain=1.25),
+            "novato": dict(margin=0.0, noise=0.65, react=0.55,
+                           decel=9.0, deadband=0.45, lateral_gain=0.8),
+        }[profile]
+        track = get_tracks()[0]
+        race = Race(track, difficulty=difficulty, laps=LAPS,
+                    num_opponents=NUM_OPPONENTS, seed=seed)
+        rng = random.Random(10000 + seed)
+        decision = (0.0, True, False)
+        t_decide = 0.0
+        counts = {"item_box": 0, "curve_warning": 0}
+        steps = 0
+        while race.state != "finished" and steps < 20000:
+            player = race.player
+            t_decide -= DT
+            if t_decide <= 0:
+                t_decide = params["react"]
+                steer = (0.62 * track.curve_at(player.distance + 30.0)
+                         * (max(0.0, player.speed) / MAX_SPEED)
+                         - params["lateral_gain"] * player.lateral
+                         + rng.gauss(0, params["noise"]))
+                steer = (1.0 if steer > params["deadband"]
+                         else -1.0 if steer < -params["deadband"] else 0.0)
+                accelerate, brake = True, False
+                if params["margin"] is not None:
+                    target = MAX_SPEED
+                    for ahead in (0.0, 25.0, 50.0, 80.0, 120.0):
+                        safe = (curve_safe_speed(
+                            track.curve_at(player.distance + ahead),
+                            difficulty) + params["margin"])
+                        target = min(target, math.sqrt(
+                            safe * safe + 2.0 * params["decel"] * ahead))
+                    if player.speed > target + 1.0:
+                        accelerate, brake = False, True
+                    elif target < MAX_SPEED - 0.5 \
+                            and player.speed > target - 0.5:
+                        accelerate = False
+                decision = (steer, accelerate, brake)
+            events = race.update(
+                DT, steer=decision[0], accelerate=decision[1],
+                brake=decision[2], use_item=player.item is not None)
+            for code, _data in events:
+                if code in counts:
+                    counts[code] += 1
+            steps += 1
+        if race.state != "finished":
+            raise AssertionError(f"corrida {profile}/{difficulty} "
+                                 f"seed={seed} não terminou")
+        return race.position, race.time, counts
+
+    @classmethod
+    def setUpClass(cls):
+        cls.treinado_normal = [cls._run_profile(cls, s, "normal", "treinado")
+                               for s in cls.SEEDS]
+        cls.nunca_normal = [cls._run_profile(cls, s, "normal", "nunca")
+                            for s in cls.SEEDS]
+        cls.novato_facil = [cls._run_profile(cls, s, "facil", "novato")
+                            for s in cls.SEEDS]
+
+    def test_braking_beats_never_braking(self):
+        # Frear como ensina o tutorial é a estratégia vencedora: o
+        # mesmo piloto sem nunca frear é mais lento (mediana) e não
+        # vence mais que quem freia.
+        trained_time = statistics.median(
+            t for _p, t, _c in self.treinado_normal)
+        never_time = statistics.median(
+            t for _p, t, _c in self.nunca_normal)
+        self.assertLess(
+            trained_time, never_time,
+            f"quem freia ({trained_time:.1f}s) não é mais rápido que "
+            f"quem nunca freia ({never_time:.1f}s) no normal: frear "
+            f"voltou a ser punido")
+        trained_wins = sum(1 for p, _t, _c in self.treinado_normal
+                           if p == 1)
+        never_wins = sum(1 for p, _t, _c in self.nunca_normal if p == 1)
+        self.assertLessEqual(never_wins, trained_wins + 1)
+
+    def test_novice_competes_on_easy(self):
+        # No fácil o novato não é sempre o último: termina fora da
+        # última posição na maioria das corridas.
+        not_last = sum(1 for p, _t, _c in self.novato_facil if p < 6)
+        positions = [p for p, _t, _c in self.novato_facil]
+        self.assertGreaterEqual(
+            not_last, len(self.novato_facil) // 2,
+            f"novato no fácil ficou em último em "
+            f"{len(positions) - not_last}/{len(positions)} corridas "
+            f"(posições {positions}): fácil não acolhe o novato")
+
+    def test_item_and_warning_spam_has_a_ceiling(self):
+        # Corrida de 3 voltas: no máximo 7 itens para o jogador e 60
+        # avisos de curva (rodada 2: eram 11 itens e 90 avisos).
+        for _p, _t, counts in self.treinado_normal:
+            self.assertLessEqual(counts["item_box"], 7)
+            self.assertLessEqual(counts["curve_warning"], 60)
+
+
 if __name__ == "__main__":
     unittest.main()
