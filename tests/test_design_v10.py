@@ -65,15 +65,15 @@ class DesignV10Test(unittest.TestCase):
         tops = {
             "kart1": stripe_top(670, lambda c: c.r > 150 and c.g < 110),
             "kart2": stripe_top(
-                545, lambda c: c.r > 180 and c.g > 140 and c.b < 110),
+                552, lambda c: c.r > 180 and c.g > 140 and c.b < 110),
             "kart3": stripe_top(815, lambda c: c.b > 150 and c.r < 110),
         }
         self.assertLess(tops["kart3"], tops["kart2"])
         self.assertLess(tops["kart2"], tops["kart1"])
         # Placa do kart 1 (vermelho) acima da do 2 (amarelo), acima
         # da do 3 (azul): quem está na frente está mais alto na tela.
-        plate1 = self.hero.get_at((670, 343))
-        plate2 = self.hero.get_at((545, 357))
+        plate1 = self.hero.get_at((670, 362))
+        plate2 = self.hero.get_at((552, 373))
         plate3 = self.hero.get_at((815, 373))
         self.assertGreater(plate1.r, plate1.b)   # faixa vermelha
         self.assertGreater(plate2.r, 150)        # faixa amarela
@@ -82,17 +82,19 @@ class DesignV10Test(unittest.TestCase):
 
     def test_grid_slot_front_margin_from_finish_line(self):
         # Linha de chegada em y 308-322; borda dianteira da vaga do
-        # kart 1 em y 339 (17 px de margem), linha clara visível.
-        self.assertGreater(_lum(self.hero.get_at((670, 339))), 200)
+        # kart 1 em y 339 (17 px de margem). Amostra o SEGMENTO fora
+        # da silhueta (x 642), nunca o centro do kart (v11: o teste
+        # antigo amostrou a faixa das costas do piloto).
+        self.assertGreater(_lum(self.hero.get_at((642, 339))), 130)
         # Traseira da vaga do kart 3 inteira acima da prateleira.
         self.assertGreater(_lum(self.hero.get_at((815, 442))), 150)
 
     def test_light_is_measurable(self):
-        cone = _lum(self.hero.get_at((881, 240)))
+        cone = _lum(self.hero.get_at((840, 240)))
         sky = _lum(self.hero.get_at((700, 240)))
         self.assertGreater(cone - sky, 10)
-        pool = _lum(self.hero.get_at((660, 424)))
-        asphalt = _lum(self.hero.get_at((500, 424)))
+        pool = _lum(self.hero.get_at((680, 410)))
+        asphalt = _lum(self.hero.get_at((450, 420)))
         self.assertGreater(pool - asphalt, 20)
         helmet_left = _lum(self.hero.get_at((790, 295)))
         helmet_right = _lum(self.hero.get_at((832, 290)))

@@ -1940,30 +1940,26 @@ class Game:
                                  6.0, priority="low")
         self._was_offroad = offroad
 
-        ahead, strength = self._next_curve(view)
-        in_curve = ahead == 0.0
+        # Bipes de orientação vêm do cue_state da simulação
+        # (rodada 3): beep_interval None = silêncio (reta, curva
+        # leve ou forte ainda longe) — sem o bip contínuo próprio
+        # que saturava o canal (~470/corrida). Fim de curva pelo
+        # in_curve do mesmo estado.
+        cue = self._cue_state(view)
+        if cue is None:
+            return
+        in_curve = bool(cue.get("in_curve"))
+        ahead = cue.get("distance")
         if self._was_in_curve and not in_curve and (ahead is None
                                                     or ahead > 70.0):
             self.play("curve_end")
             self.speak_throttled("curve_end", "Fim da curva, reta à frente.",
                                  8.0, priority="low")
         self._was_in_curve = in_curve
-        if ahead is None or offroad:
+        interval = cue.get("beep_interval")
+        if interval is None or offroad:
             return
-        if view["speed"] < 2.0:
-            interval = 1.6
-        elif ahead <= 0:
-            interval = 0.34
-        elif ahead <= 20:
-            interval = 0.40
-        elif ahead <= 40:
-            interval = 0.55
-        elif ahead <= 70:
-            interval = 0.80
-        elif ahead <= 110:
-            interval = 1.10
-        else:
-            interval = 1.50
+        strength = cue.get("curve") or 0.0
         side = 1 if strength > 0 else -1
         if now - self._curve_beep_last < interval \
                 and side == self._curve_beep_side:
@@ -1972,9 +1968,26 @@ class Game:
         self._curve_beep_side = side
         magnitude = min(1.0, abs(strength))
         pan = side * (0.25 + 0.70 * magnitude)
-        proximity = 1.0 if ahead <= 20 else 0.8 if ahead <= 60 else 0.6
+        proximity = 1.0 if (ahead or 0) <= 20 else \
+            0.8 if (ahead or 0) <= 60 else 0.6
         self.play("curve", pan=pan,
                   volume=(0.45 + 0.55 * magnitude) * proximity)
+
+    def _cue_state(self, view):
+        """cue_state da simulação (offline) ou função pura (online)."""
+        race = getattr(self, "race", None)
+        method = getattr(race, "cue_state", None) \
+            if race is not None else None
+        try:
+            if callable(method):
+                return method()
+            if _race_mod is not None and hasattr(_race_mod, "cue_state"):
+                return _race_mod.cue_state(
+                    view["track"], view["distance"], view["speed"],
+                    view["lateral"])
+        except Exception:
+            return None
+        return None
 
     #: Intervalo entre repetições do pneu cantando enquanto derrapa.
     #: O skid.ogg tem 1,2 s; repetir a cada 0,9 s mantém o som
@@ -3342,16 +3355,15 @@ class Game:
             direction = str(data.get("direction", "")).lower()
             left = "left" in direction or "esq" in direction
             side_word = "esquerda" if left else "direita"
-            strength = data.get("strength", 0.5)
-            magnitude = strength if isinstance(strength, (int, float)) \
-                else 0.8 if strength in ("strong", "forte", "high") else 0.5
-            # Fala de curva só nas fortes: curva média já informa
-            # pelo bip posicional, sem ocupar a voz.
-            if magnitude >= 0.65:
-                self.speak_throttled(
-                    "curve_speech",
-                    f"Curva forte para a {side_word} à frente!",
-                    6.0, priority="urgent")
+            # A simulação só emite curve_warning em curva forte
+            # (|curve| >= 0,55), nos marcos de 130/55 m: cada
+            # evento é falado, com a distância quando ela vem.
+            distance = data.get("distance")
+            where = f" a {int(round(distance))} metros" \
+                if isinstance(distance, (int, float)) else " à frente"
+            self.speak(
+                f"Curva forte para a {side_word}{where}!",
+                priority="urgent", key="curve_speech")
         elif code == "item_box":
             self.play_positional("item_box", 0.0, 0.0)
             name = item_name(data.get("item"))
@@ -3403,12 +3415,13 @@ class Game:
                         and position > previous:
                     self.play("position_down")
                 self._last_position = position
-                # Throttle de 5 s: posição muda a cada instante na
-                # largada e a fala não pode virar metralhadora; vale
-                # sempre a mais nova (Tab consulta na hora).
-                self.speak_throttled(
-                    "position", f"Posição {position} de {total_karts}.",
-                    5.0, priority="urgent")
+                # Sem throttle no cliente: a simulação já emite
+                # position no máximo a cada 5 s, sempre com a mais
+                # nova (Tab consulta na hora).
+                if self.accessibility_on:
+                    self.speak(
+                        f"Posição {position} de {total_karts}.",
+                        priority="urgent", key="position")
         elif code == "lap":
             lap = data.get("lap")
             self.play("lap")
@@ -3466,19 +3479,68 @@ class Game:
                     self.speak_throttled(
                         "opponent_spin", f"{name} rodou {where}!",
                         6.0, priority="low")
+        elif code == "oil_ahead":
+            # Poça à frente no caminho (uma vez por poça, da
+            # simulação): som posicional no lado/distância do
+            # evento e fala com lado e distância para desviar.
+            if not self.accessibility_on:
+                return
+            distance = data.get("distance")
+            rel_lateral = (data.get("lateral") or 0.0) - \
+                (self._race_view() or {}).get("lateral", 0.0)
+            self.play_positional(
+                "oil", distance or 0.0, rel_lateral, volume=0.8)
+            side = str(data.get("side") or "centro")
+            where = "bem à frente" if side == "centro" \
+                else f"à {side}"
+            meters = f", a {int(round(distance))} metros" \
+                if isinstance(distance, (int, float)) else ""
+            self.speak(f"Óleo {where}{meters}. Cuidado!",
+                       priority="normal", key="oil_ahead")
+        elif code == "item_box_ahead":
+            # Próxima caixa (uma vez por caixa): ping posicional e
+            # fala com lado/distância; o ping contínuo de proximidade
+            # segue em _update_positional_audio.
+            if not self.accessibility_on:
+                return
+            distance = data.get("distance")
+            rel_lateral = (data.get("lateral") or 0.0) - \
+                (self._race_view() or {}).get("lateral", 0.0)
+            self.play_positional(
+                "item_near", distance or 0.0, rel_lateral, volume=0.85)
+            side = str(data.get("side") or "centro")
+            where = "bem à frente" if side == "centro" \
+                else f"à {side}"
+            meters = f", a {int(round(distance))} metros" \
+                if isinstance(distance, (int, float)) else ""
+            self.speak(f"Caixa de item {where}{meters}.",
+                       priority="low", key="item_box_ahead")
         elif code == "opponent_oil":
+            # Campos do evento mandam (side/distance/lateral da
+            # simulação); _opponent_relative é só reserva.
+            if not self.accessibility_on:
+                return
             name = data.get("name")
-            relative = self._opponent_relative(name)
-            if relative is not None and 0 < relative[0] <= 70.0:
-                self.play_positional("oil", relative[0], relative[1],
-                                     volume=0.7)
-                side_word = "esquerda" if relative[1] < -0.15 else \
-                    "direita" if relative[1] > 0.15 else "frente"
-                self.speak_throttled(
-                    "opponent_oil",
-                    f"{name} deixou óleo à {side_word}. Cuidado!"
-                    if name else "Óleo à frente. Cuidado!",
-                    6.0, priority="normal")
+            distance = data.get("distance")
+            if not isinstance(distance, (int, float)):
+                relative = self._opponent_relative(name)
+                distance = relative[0] if relative else None
+            if distance is None or not -20.0 < distance <= 120.0:
+                return
+            rel_lateral = (data.get("lateral") or 0.0) - \
+                (self._race_view() or {}).get("lateral", 0.0)
+            self.play_positional("oil", distance, rel_lateral,
+                                 volume=0.7)
+            side = str(data.get("side") or "centro")
+            where = "bem à frente" if side == "centro" \
+                else f"à {side}"
+            meters = f", a {int(round(distance))} metros" \
+                if distance > 0 else ""
+            self.speak_throttled(
+                "opponent_oil",
+                f"{name} deixou óleo {where}{meters}. Cuidado!"
+                if name else f"Óleo {where}{meters}. Cuidado!",
+                6.0, priority="normal")
         elif code == "opponent_shield_block":
             name = data.get("name")
             relative = self._opponent_relative(name)
@@ -6540,7 +6602,11 @@ class Game:
             self._draw_notice()
             return
         desc_font = self._font(28, bold=False)
-        panel_w = 760 if self.state == ST_SETTINGS else 540
+        # 575: o painel cobre o kart 2 inteiro da cena hero (até
+        # x 623; o escapamento dele termina em ~621) sem fatiar o
+        # kart 1, cuja roda dianteira esquerda começa em x 623 —
+        # só o canto da vaga pintada do kart 2 aparece (v11).
+        panel_w = 760 if self.state == ST_SETTINGS else 575
         panel_x = 512 - panel_w // 2 if self.state == ST_SETTINGS else 48
         desc_lines = self._wrap_lines(str(description), desc_font,
                                       panel_w - 44)[:2] \

@@ -389,7 +389,7 @@ def _logo_variant(variant):
 
 def _symbol_surface(pygame, width, height, variant="color",
                     simplified=False):
-    """Superfície transparente com o símbolo em ``width``x``height`` (v10).
+    """Superfície transparente com o símbolo em ``width``x``height`` (v11).
 
     UM kart de perfil em silhueta espessa, sem arco/trajetória.
     Capacete branco com faixa vermelha e viseira escura em cunha
@@ -414,7 +414,7 @@ def _symbol_surface(pygame, width, height, variant="color",
 
 
 def _draw_symbol_kart(pygame, surf, big_w, big_h, variant_key, simplified):
-    """Kart de perfil do símbolo v10 (ver ``_symbol_surface``).
+    """Kart de perfil do símbolo v11 (ver ``_symbol_surface``).
 
     Proporções medidas no desenho (unidade = altura do símbolo):
     capacete com 33% da altura (era ~45% na v9), banco baixo atrás
@@ -425,7 +425,7 @@ def _draw_symbol_kart(pygame, surf, big_w, big_h, variant_key, simplified):
     ink, white = COLORS["ink"], COLORS["white"]
     # chassi, contorno, capacete, viseira, banco, macacão, pneu, aro
     palettes = {
-        "color": ((0, 165, 245), ink, white, (16, 28, 58),
+        "color": ((0, 165, 245), ink, white, (6, 12, 32),
                   (22, 34, 72), (228, 48, 72), (10, 12, 20),
                   (205, 226, 246)),
         "light": (COLORS["cyan_dark"], COLORS["navy"], white,
@@ -538,10 +538,16 @@ def _draw_symbol_kart(pygame, surf, big_w, big_h, variant_key, simplified):
     # Faixa central larga (sobrevive a 32 px) na cor do macacão.
     pygame.draw.polygon(layer, suit, [hpt(*q) for q in (
         (0.745, -0.02), (0.805, -0.02), (0.805, 0.42), (0.745, 0.42))])
-    # Viseira: cunha escura voltada para a frente (direita).
-    pygame.draw.polygon(layer, visor, [hpt(*q) for q in (
-        (0.840, 0.140), (0.950, 0.170), (0.940, 0.250),
-        (0.840, 0.260))])
+    # Viseira: cunha escura voltada para a frente (direita), com
+    # ponta arredondada — maior no simplificado para sobreviver a
+    # 32 px sem virar bloco retangular (v11).
+    if simplified:
+        visor_pts = ((0.820, 0.115), (0.915, 0.145), (0.965, 0.200),
+                     (0.915, 0.255), (0.820, 0.285))
+    else:
+        visor_pts = ((0.835, 0.130), (0.920, 0.155), (0.955, 0.200),
+                     (0.920, 0.245), (0.835, 0.270))
+    pygame.draw.polygon(layer, visor, [hpt(*q) for q in visor_pts])
     mask = pygame.Surface(layer.get_size(), pygame.SRCALPHA)
     pygame.draw.ellipse(mask, (255, 255, 255, 255),
                         (2, 2, int(hrx * 2), int(hry * 2)))
@@ -825,7 +831,7 @@ def draw_logo(surface, rect, subtitle=True, variant="color", panel=None):
                                  variant=variant, panel=panel)
     if _resolve_panel(variant_key, panel):
         _logo_panel(pygame, surface, rect, variant_key)
-    pad = max(10, int(min(rect.width, rect.height) * 0.07))
+    pad = max(10, int(min(rect.width, rect.height) * 0.05))
     inner = rect.inflate(-pad * 2, -pad * 2)
     stacked = aspect < 1.25
     # Reserva vertical: símbolo ~34%, nome ~40%, slogan o resto.
@@ -835,8 +841,8 @@ def draw_logo(surface, rect, subtitle=True, variant="color", panel=None):
             pygame, inner.width, min(72, int(inner.height * 0.16)), variant)
     slogan_h = slogan.get_height() + int(inner.height * 0.03) \
         if slogan is not None else 0
-    symbol_h = int((inner.height - slogan_h) * (0.34 if stacked else 0.42))
-    symbol_w = int(min(inner.width * 0.42, symbol_h / 0.62))
+    symbol_h = int((inner.height - slogan_h) * (0.38 if stacked else 0.50))
+    symbol_w = int(min(inner.width * 0.55, symbol_h / 0.62))
     name_max_h = inner.height - slogan_h - symbol_h
     size_cap = int(name_max_h * (0.52 if stacked else 0.95))
     size, wordmark = _fit_wordmark(pygame, inner.width, size_cap, variant,
@@ -859,7 +865,7 @@ def draw_logo(surface, rect, subtitle=True, variant="color", panel=None):
 
 
 def draw_icon(surface, rect, simplified=None):
-    """Ícone quadrado do jogo: o símbolo ocupando o quadro (v10).
+    """Ícone quadrado do jogo: o símbolo ocupando o quadro (v11).
 
     Fundo azul-marinho de ponta a ponta, kart de perfil ocupando
     ~94% da largura e centrado, moldura discreta a partir de 64 px
@@ -2166,7 +2172,7 @@ def _draw_choice_icon_impl(surface, rect, kind):
 
 
 # ---------------------------------------------------------------------------
-# Cena hero da tela inicial (v10)
+# Cena hero da tela inicial (v11)
 # ---------------------------------------------------------------------------
 # Perspectiva estilizada a partir de _hero_track_at (centro
 # 735-60*frac, meia-largura 55+280*frac, frac 0 no horizonte
@@ -2262,10 +2268,10 @@ def _hero_light_cone(surface, apex, base_cx, base_y, base_rx, color,
     ax, ay = apex
     height = max(10, int(base_y - ay))
     cone = pygame.Surface((int(base_rx * 2), height), pygame.SRCALPHA)
-    steps = 24
+    steps = 56
     for i in range(steps):
         t0, t1 = i / steps, (i + 1) / steps
-        alpha = int(max_alpha * (1 - t0) ** 1.4)
+        alpha = int(max_alpha * (1 - t0) ** 1.25)
         if alpha <= 0:
             continue
         cx0 = ax + (base_cx - ax) * t0 - (base_cx - base_rx)
@@ -2290,12 +2296,19 @@ def _hero_floodlight(surface, x, top_y, base_y, head_w, sx, sy):
     # Cone em camadas: cada camada mais larga e mais fraca, para a
     # borda dissolver em vez de desenhar um triângulo duro. O ápice
     # é o centro das luminárias; a base é a poça sobre a pista.
-    for rx, alpha in ((205, 20), (178, 28), (150, 38)):
+    for rx, alpha in ((218, 12), (198, 18), (178, 26), (158, 34),
+                      (140, 42)):
         _hero_light_cone(surface, (x, top_y + int(6 * sy)), pool_cx,
                          base_y - int(10 * sy), int(rx * sx),
                          (255, 236, 190), max_alpha=alpha)
+    # Poça conectada ao cone: núcleo onde o cone pousa + derrame
+    # alongado para a câmera/esquerda, uma poça só (v11: sem a
+    # segunda poça solta que a cena desenhava em y 416).
+    _hero_soft_pool(surface, pool_cx - int(18 * sx),
+                    base_y + int(14 * sy), int(178 * sx),
+                    int(33 * sy), (255, 232, 175), 72)
     _hero_soft_pool(surface, pool_cx, base_y - int(10 * sy),
-                    int(165 * sx), int(25 * sy), (255, 232, 175), 115)
+                    int(165 * sx), int(25 * sy), (255, 236, 190), 125)
     _hero_contact_shadow(surface, x, base_y + int(4 * sy),
                          int(44 * sx), int(9 * sy), alpha=150)
     pole_w = max(3, int(7 * sx))
@@ -2340,23 +2353,26 @@ def _hero_floodlight(surface, x, top_y, base_y, head_w, sx, sy):
 def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
                     helmet_color=None, stripe_color=None, suit_color=None,
                     light=1.0):
-    """Kart em vista TRASEIRA honesta com anatomia assentada (v10).
+    """Kart em vista TRASEIRA honesta com anatomia assentada (v11).
 
     A câmera está atrás do kart, então NÃO se vê volante nem viseira:
     eles ficam à frente do piloto, ocultos pelo tronco e pelo banco.
-    O que se vê, conferido no print ampliado: capacete oval (mais
-    largo que alto) com faixa, lado esquerdo sombreado e borda
+    O que se vê, conferido no print ampliado: capacete oval 72x64 com faixa, lado esquerdo em gradiente e borda
     quente à direita; faixa de pescoço e gola entre o capacete e os
     ombros, sem barra atravessada; costas em macacão de cor distinta
     da carroceria, dentro do banco (encosto e abas visíveis dos dois
     lados do tronco); braços dobrados com cotovelos para fora e
     luvas brancas na altura do peito, ao lado do tronco, a caminho
     do volante oculto — nenhuma luva na cintura. Rodas dianteiras
-    menores e mais altas na tela (estão longe), com a base apoiada
-    no plano do chão delas (sombra de contato própria), ligadas à
-    carroceria pelos braços de suspensão e pelo eixo que aparece
-    dos dois lados do bico; a dianteira direita é parcialmente
-    oclusa pelo motor. Motor de um lado só (direito do banco), bloco
+    menores e mais altas na tela (estão longe), FORA da silhueta
+    dos pneus traseiros (centro +-118, faixa 102..134; o pneu
+    traseiro termina em 89), com flanco, cubo, sulcos, base e
+    sombra de contato próprios além do pneu traseiro; o eixo e os
+    braços de suspensão aparecem dos dois lados do banco até os
+    cubos. O bico não aparece (atrás do banco/painel) e não é
+    desenhado. A dianteira direita só perde o canto superior
+    interno atrás da boca do escapamento; o motor recolhido não a
+    cobre. Motor de um lado só (direito do banco), bloco
     aletado sem círculo de caixa de som, escapamento com a boca
     voltada para a câmera fora da silhueta do pneu e suporte visível
     descendo até o para-choque. Pneus traseiros largos com cubos no
@@ -2419,41 +2435,56 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
     for side in (-1, 1):
         _hero_contact_shadow(surface, x + side * 92 * s - 10 * s,
                              y + 4 * s, 44 * s, 9 * s, alpha=245)
-        _hero_contact_shadow(surface, x + side * 80 * s - 6 * s,
-                             y - 58 * s, 28 * s, 7 * s, alpha=220)
+        _hero_contact_shadow(surface, x + side * 118 * s - 8 * s,
+                             y - 56 * s, 32 * s, 8 * s, alpha=230)
 
-    # Rodas dianteiras: menores, mais altas na tela (longe) e para
-    # dentro, BASE APOIADA no plano do chão delas (y-50), com
-    # ombro iluminado, sulcos e cubo no eixo dianteiro.
+    # Rodas dianteiras (v11): FORA da silhueta dos pneus
+    # traseiros (centro +-118, faixa 102..134 contra o pneu
+    # traseiro que termina em 89 — vão livre entre eles), menores
+    # e mais altas na tela (estão longe), base apoiada em y-58 com
+    # sombra de contato própria além do pneu traseiro. Forma de
+    # roda: elipse de flanco na terça externa, cubo no centro,
+    # sulcos e base com contato. O bico NÃO é desenhado: de
+    # costas ele fica integralmente atrás do banco/painel (a v10
+    # desenhava um bico 0% visível e a descrição o prometia).
     for side in (-1, 1):
-        rect(side * 80, -128, 30, 68, shade(tire, 1.6), radius=10,
+        rect(side * 118, -116, 32, 58, shade(tire, 1.9), radius=14,
              outline_w=3)
-        rect(side * 80, -128, 30, 11, tire_light, radius=5)
+        rect(side * 118, -116, 32, 12, tire_light, radius=6)
+        flank = pygame.Rect(
+            x + (side * 118 + (2 if side > 0 else -18)) * s,
+            y - 110 * s, 16 * s, 46 * s)
+        pygame.draw.ellipse(surface, (52, 56, 72), flank)
+        pygame.draw.ellipse(
+            surface, warm if side > 0 else (92, 98, 116), flank,
+            max(1, int(2.5 * s)))
         if detail:
             for i in range(3):
-                line((side * 80 - 9, -106 + i * 14),
-                     (side * 80 + 9, -106 + i * 14), (84, 90, 106), 4)
-    # Bico/carenagem dianteira entre as rodas, mais estreita que o
-    # eixo: os trechos do eixo dos dois lados dela ficam visíveis.
-    poly([(-50, -56), (50, -56), (42, -94), (-42, -94)], mid, 3)
-    poly([(-42, -94), (42, -94), (38, -82), (-38, -82)], light_c)
+                gy = -100 + i * 13
+                line((side * 118 - 11, gy), (side * 118 + 11, gy + 4),
+                     (96, 102, 120), 4)
+        # Contato: faixa escura na base, sobre a sombra.
+        rect(side * 118, -66, 30, 8, (16, 17, 24), radius=4)
+    # Eixo dianteiro e braço de suspensão: trechos visíveis dos
+    # dois lados do banco (o centro some atrás dele), do flanco
+    # do banco até o cubo de cada roda dianteira.
     for side in (-1, 1):
-        line((side * 44, -94), (side * 80, -94), shade(metal, 0.8), 7)
-        line((side * 54, -70), (side * 78, -90), shade(metal, 0.65), 5)
+        line((side * 46, -87), (side * 118, -87), shade(metal, 1.05), 8)
+        line((side * 50, -64), (side * 104, -80), shade(metal, 0.85), 6)
 
     # Motor de um lado só, à direita do banco: bloco aletado com
     # tampa, sem círculo concêntrico (a v9 lia como caixa de som).
     # O escapamento em si é desenhado depois do pneu traseiro.
-    rect(86, -144, 40, 54, (66, 78, 100), radius=7, outline_w=3)
-    rect(86, -144, 40, 13, metal, radius=6, outline_w=2)
+    rect(84, -144, 36, 54, (66, 78, 100), radius=7, outline_w=3)
+    rect(84, -144, 36, 13, metal, radius=6, outline_w=2)
     if detail:
         for i in range(4):
-            line((70, -126 + i * 9), (102, -126 + i * 9),
+            line((70, -126 + i * 9), (98, -126 + i * 9),
                  (32, 38, 54), 3.5)
-        line((103, -138), (103, -96), warm, 3.5)
-    pygame.draw.circle(surface, (40, 48, 66), pt(86, -104),
+        line((99, -138), (99, -96), warm, 3.5)
+    pygame.draw.circle(surface, (40, 48, 66), pt(84, -104),
                        max(2, int(7 * s)))
-    pygame.draw.circle(surface, metal, pt(86, -104),
+    pygame.draw.circle(surface, metal, pt(84, -104),
                        max(1, int(3 * s)))
 
     # Banco mais largo que o tronco: encosto, almofada interna e
@@ -2465,8 +2496,7 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
     for side in (-1, 1):
         poly([(side * 64, -48), (side * 60, -134), (side * 45, -126),
               (side * 47, -54)], seat_in)
-        line((side * 61, -130), (side * 63, -54),
-             warm if side > 0 else light_c, 3)
+        line((side * 61, -130), (side * 63, -54), light_c, 3)
 
     # Tronco/costas em macacão distinto da carroceria, ombros
     # dentro do banco, faixa central nas costas.
@@ -2484,8 +2514,17 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
     # cintura e sem aro nas costas.
     for side in (-1, 1):
         limb((side * 32, -116), (side * 61, -92), suit, 18)
-        limb((side * 61, -92), (side * 48, -106), suit, 14)
-        limb((side * 50, -104), (side * 42, -113), COLORS["white"], 13)
+        limb((side * 61, -92), (side * 50, -104), suit, 14)
+        # Luva com forma (v11): punho na extremidade do antebraço,
+        # dorso afunilando rumo ao centro (escorço p/ o volante
+        # oculto) e polegar do lado interno — não uma cápsula.
+        poly([(side * 56, -96), (side * 47, -118), (side * 35, -115),
+              (side * 40, -97)], COLORS["white"], 3)
+        pygame.draw.circle(surface, COLORS["white"],
+                           pt(side * 41, -103), max(2, int(6 * s)))
+        pygame.draw.circle(surface, ink, pt(side * 41, -103),
+                           max(2, int(6 * s)), max(1, int(2.5 * s)))
+        line((side * 54, -99), (side * 43, -99), shade(suit, 0.8), 4)
 
     # Pescoço e gola de verdade: faixa de pele entre a base do
     # capacete e a gola do macacão, sem barra atravessada.
@@ -2496,17 +2535,22 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
 
     # Capacete oval (mais largo que alto), lado esquerdo sombreado
     # (a luz vem da direita), faixa central e borda quente.
-    hc, hrx, hry = (0, -168), 40, 32
+    hc, hrx, hry = (0, -168), 36, 32
     center = pt(*hc)
     hbox = pygame.Rect(center[0] - hrx * s, center[1] - hry * s,
                        hrx * 2 * s, hry * 2 * s)
     pygame.draw.ellipse(surface, helmet, hbox)
-    # Sombra do lado esquerdo, recortada no capacete.
+    # Sombra do lado esquerdo em GRADIENTE (v11): camadas com o
+    # terminador deslocado para a esquerda e alfa crescente —
+    # sem a metade cinza de borda dura da v10.
     shade_layer = pygame.Surface((int(hrx * 2 * s), int(hry * 2 * s)),
                                  pygame.SRCALPHA)
-    pygame.draw.ellipse(shade_layer, shade(helmet, 0.70) + (255,),
-                        (-hrx * 0.55 * s, 0, hrx * 1.45 * s,
-                         hry * 2 * s))
+    for edge, alpha in ((0.30, 70), (0.08, 95), (-0.14, 120),
+                        (-0.36, 145)):
+        pygame.draw.ellipse(
+            shade_layer, shade(helmet, 0.60) + (alpha,),
+            (-hrx * 1.30 * s, 0, hrx * (2.30 + edge) * s,
+             hry * 2 * s))
     mask = pygame.Surface(shade_layer.get_size(), pygame.SRCALPHA)
     pygame.draw.ellipse(mask, (255, 255, 255, 255), mask.get_rect())
     shade_layer.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
@@ -2535,42 +2579,84 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
     poly([(-49, -72), (49, -72), (44, -59), (-44, -59)], light_c)
     poly([(-54, -14), (54, -14), (52, -27), (-52, -27)], dark)
     for side in (-1, 1):
-        # Ligação visível painel -> roda dianteira e sombra de
-        # contato dela, redesenhadas sobre o flanco.
-        line((side * 52, -54), (side * 70, -68), shade(metal, 0.7), 5)
-        _hero_contact_shadow(surface, x + side * 76 * s,
-                             y - 57 * s, 24 * s, 6 * s, alpha=200)
+        # Braço de suspensão visível sobre o flanco, do painel ao
+        # cubo da roda dianteira, e contato dela redesenhado.
+        line((side * 52, -62), (side * 106, -80), shade(metal, 0.7), 5)
+        _hero_contact_shadow(surface, x + side * 114 * s,
+                             y - 56 * s, 28 * s, 7 * s, alpha=210)
         poly([(side * 52, -48), (side * 80, -42), (side * 86, -20),
               (side * 56, -14)], mid, 3)
         if detail:
             line((side * 60, -38), (side * 80, -34),
                  COLORS["white"], 4)
     line((84, -40), (86, -22), warm, 4)  # borda quente direita
+    # Eixo redesenhado sobre o flanco até o cubo — cubo só onde a
+    # roda dianteira está visível (fora da silhueta traseira).
     for side in (-1, 1):
-        line((side * 58, -94), (side * 80, -94), shade(metal, 0.85), 6)
-        pygame.draw.circle(surface, ink, pt(side * 80, -94),
+        line((side * 60, -87), (side * 118, -87), shade(metal, 1.1), 7)
+        pygame.draw.circle(surface, ink, pt(side * 118, -87),
                            max(2, int(8.5 * s)))
-        pygame.draw.circle(surface, metal, pt(side * 80, -94),
+        pygame.draw.circle(surface, metal, pt(side * 118, -87),
                            max(1, int(5 * s)))
+        pygame.draw.circle(surface, ink, pt(side * 118, -87),
+                           max(1, int(2.2 * s)))
 
-    # Pneus traseiros largos: banda com sulcos em chevron, ombro
-    # iluminado, parede externa e cubo no eixo.
+    # Pneus traseiros largos com VOLUME (v11): corpo em gradiente
+    # vertical (ombro claro afunilado no topo, banda média, contato
+    # escuro na base), parede externa em elipse gradiente e sulcos
+    # em chevron envolvendo até o contato — sem a faixa chapada
+    # quase preta da v10.
     for side in (-1, 1):
-        rect(side * 92, -96, 50, 96, tire, radius=16, outline_w=3)
-        rect(side * 92, -96, 50, 14, tire_light, radius=7)
-        wall = pygame.Rect(x + (side * 92 + (14 if side > 0 else -30)) * s,
-                           y - 88 * s, 16 * s, 80 * s)
-        pygame.draw.ellipse(surface, (33, 36, 49), wall)
+        rect(side * 92, -96, 50, 96, (40, 43, 56), radius=16,
+             outline_w=3)
+        # Gradiente da banda: faixas horizontais recortadas no pneu.
+        band = pygame.Surface((int(50 * s), int(96 * s)),
+                              pygame.SRCALPHA)
+        for row in range(band.get_height()):
+            frac = row / max(1, band.get_height() - 1)
+            if frac < 0.16:
+                col = lerp_color((96, 100, 118), (58, 61, 76),
+                                 frac / 0.16)
+            elif frac < 0.78:
+                col = lerp_color((58, 61, 76), (42, 45, 58),
+                                 (frac - 0.16) / 0.62)
+            else:
+                col = lerp_color((42, 45, 58), (20, 21, 29),
+                                 (frac - 0.78) / 0.22)
+            pygame.draw.line(band, col + (255,), (0, row),
+                             (band.get_width(), row))
+        mask = pygame.Surface(band.get_size(), pygame.SRCALPHA)
+        pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(),
+                         border_radius=max(1, int(16 * s)))
+        band.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        surface.blit(band, (x + (side * 92 - 25) * s, y - 96 * s))
+        # Ombro afunilado: elipse clara no topo, mais estreita que
+        # a banda, com a luz quente do lado direito.
+        shoulder = pygame.Rect(x + (side * 92 - 19) * s, y - 99 * s,
+                               38 * s, 17 * s)
+        pygame.draw.ellipse(surface, (88, 92, 110), shoulder)
+        pygame.draw.ellipse(
+            surface, warm if side > 0 else (120, 126, 144), shoulder,
+            max(1, int(3 * s)))
+        # Parede externa em gradiente (duas elipses).
+        wall = pygame.Rect(x + (side * 92 + (13 if side > 0 else -29)) * s,
+                           y - 86 * s, 16 * s, 76 * s)
+        pygame.draw.ellipse(surface, (62, 66, 82), wall)
+        pygame.draw.ellipse(surface, (46, 49, 63),
+                            wall.inflate(-5 * s, -14 * s))
         pygame.draw.ellipse(surface,
-                            warm if side > 0 else (78, 84, 102), wall,
+                            warm if side > 0 else (96, 102, 120), wall,
                             max(1, int(3 * s)))
         if detail:
-            for i in range(4):
-                gy = -66 + i * 16
-                line((side * 92 - 19, gy), (side * 92, gy + 7),
-                     (64, 68, 84), 5)
-                line((side * 92, gy + 7), (side * 92 + 19, gy),
-                     (64, 68, 84), 5)
+            for i in range(5):
+                gy = -74 + i * 15
+                groove = (104, 109, 128) if i < 4 else (70, 74, 90)
+                line((side * 92 - 20, gy), (side * 92, gy + 7),
+                     groove, 5)
+                line((side * 92, gy + 7), (side * 92 + 20, gy),
+                     groove, 5)
+        # Contato com o chão: faixa escura achatada na base.
+        rect(side * 92, -11, 46, 11, (15, 16, 23), radius=5)
     # Eixo traseiro ligando os pneus, com cubos.
     line((-92, -26), (92, -26), shade(metal, 0.95), 9)
     line((-92, -29), (92, -29), shade(metal, 1.35), 3)
@@ -2596,8 +2682,8 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
                     (x + 99 * s, y - 133 * s, 26 * s, 26 * s),
                     math.radians(-60), math.radians(50),
                     max(1, int(3 * s)))
-    line((114, -108), (106, -24), shade(metal, 0.9), 5)
-    pygame.draw.circle(surface, ink, pt(106, -24),
+    line((106, -108), (100, -24), shade(metal, 0.9), 5)
+    pygame.draw.circle(surface, ink, pt(100, -24),
                        max(1, int(4 * s)))
 
     # Para-choque tubular com suportes e placa montada por hastes.
@@ -2622,34 +2708,44 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
 
 
 def draw_hero_scene(surface, offset=0.0, high_contrast=False):
-    """Arte principal da tela inicial/menus: corrida noturna (v10).
+    """Arte principal da tela inicial/menus: corrida noturna (v11).
 
     Descrição conferida item a item no print final de 1024x720.
     A direção da corrida é para longe da câmera, rumo ao horizonte.
     Grade desencontrada com a profundidade real: o kart 1
-    (vermelho, pole position) está longe e pequeno, com as rodas
-    em y 370, perto da linha; o kart 2 (amarelo) está atrás dele,
-    à esquerda, rodas em y 398; o kart 3 (azul, o protagonista)
-    é o último dos três, grande em primeiro plano à direita,
-    rodas em y 430. Topos dos capacetes escalonados (y 300, 288
-    e 278) e silhuetas sem sobreposição. Cada kart está sobre sua
-    vaga pintada (laterais, dianteira e traseira visíveis fora da
-    silhueta); a borda dianteira da vaga do kart 1 fica em y 339,
-    17 px abaixo da linha de chegada quadriculada (y 308-322, só
-    dentro do asfalto), e a traseira da vaga do kart 3 termina em
-    y 442, inteira acima da prateleira da interface (448). Sobre
-    a linha, o pórtico de treliça com os pés em y 324, bases fora
-    do asfalto dos dois lados (a direita parcialmente oclusa pelo
-    kart 3) e painel de luzes: três acesas (disco cheio com
-    núcleo claro) e duas apagadas (anel vazado). Zebra de
+    (vermelho, pole position) está longe e pequeno, rodas em
+    y 388, perto da linha; o kart 2 (amarelo) está atrás dele, à
+    esquerda, rodas em y 414; o kart 3 (azul, o protagonista) é o
+    último dos três, grande em primeiro plano à direita, rodas em
+    y 430. Topos dos capacetes escalonados (y 318, 304 e 278) e
+    silhuetas sem sobreposição. Vagas pintadas com a borda
+    dianteira à frente do topo das rodas dianteiras
+    (ground-140*escala): nos karts 1 e 2 os segmentos dianteiros
+    aparecem dos dois lados do banco; no kart 3 a borda dianteira
+    (y 324) fica atrás do banco e o que se vê é laterais (em
+    parte atrás das rodas dianteiras) e traseira. A borda
+    dianteira da vaga do kart 1 fica em y 339, 17 px abaixo da
+    linha de chegada quadriculada (y 308-322, só dentro do
+    asfalto), e a traseira da vaga do kart 3 termina em y 442,
+    inteira acima da prateleira da interface (448). Rodas
+    dianteiras fora da silhueta dos pneus traseiros, com cubo,
+    base e sombra de contato visíveis; eixo e suspensão aparecem
+    dos dois lados do banco; o bico não aparece de costas. Sobre
+    a linha, o pórtico de treliça com os pés em y 324 e bases
+    inteiras além da borda externa da zebra dos dois lados
+    (x 539-585 e 857-903; a esquerda parcialmente atrás do
+    capacete do kart 2 e a direita com a borda esquerda atrás do
+    banco do kart 3) e painel de luzes: três acesas (disco cheio
+    com núcleo claro) e duas apagadas (anel vazado). Zebra de
     segmentos alternados vermelho fosco/branco fora do asfalto e
     tracejado das faixas; a pista não invade a coluna esquerda
-    da interface. À direita, cerca no horizonte e o refletor fora
-    da pista: o cone de luz desce das luminárias até a poça quente
-    no asfalto vazio entre os karts 2 e 3 (luminância medida:
-    cone ~83 contra ~65 do céu ao lado; poça ~85 contra ~42 do
-    asfalto fora dela), os capacetes têm o lado esquerdo mais
-    escuro que o direito (176 contra 253 no kart 3) e cada kart
+    da interface. À direita, cerca no horizonte e o refletor com
+    a base recuada em y 386, inteira fora da zebra: o cone de luz
+    desce das luminárias até a poça quente no asfalto entre os
+    karts 2 e 3 (luminância medida no print: cone ~107 contra
+    ~65 do céu ao lado; poça ~73 contra ~42 do asfalto fora
+    dela), os capacetes têm o lado esquerdo em gradiente mais
+    escuro que o direito (195 contra 253 no kart 3) e cada kart
     projeta sombra para a esquerda, além do contato sob os pneus.
     Sem estrelas, morros, árvores, arquibancada, pilha de pneus
     nem filetes neon. A cena é opaca (alfa 255 em todos os
@@ -2749,7 +2845,11 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
     # dos capacetes escalonados pela profundidade (y 300, 288 e
     # 278) e silhuetas sem sobreposição (x 626-714, 476-614 e
     # 719-911). Todos atrás da linha de chegada (308-322).
-    grid = ((370, -0.170, 0.35), (398, -0.587, 0.55),
+    # Grade recuada na v11: a borda dianteira da vaga fica à
+    # frente do topo das rodas dianteiras (ground-140*escala) sem
+    # encostar na linha de chegada — kart 1 com rodas em y 388 e
+    # borda da vaga em y 339, 17 px abaixo da linha (308-322).
+    grid = ((388, -0.118, 0.35), (414, -0.490, 0.55),
             (430, 0.437, 0.76))
 
     # Vagas pintadas completas sob cada kart (laterais, traseira e
@@ -2758,9 +2858,9 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
     for ground_y, lane, kscale in grid:
         cc, hh, _ff = _hero_track_at(ground_y * sy, sx, sy)
         cxk = cc + lane * hh
-        half_w = 130 * kscale * sx
+        half_w = 145 * kscale * sx
         rear_y = (ground_y + 12) * sy
-        front_y = (ground_y - 88 * kscale) * sy
+        front_y = (ground_y - 140 * kscale) * sy
         _cf, hf, _fff = _hero_track_at(front_y, sx, sy)
         shrink = hf / hh if hh else 0.85
         corners = [(cxk - half_w, rear_y), (cxk + half_w, rear_y),
@@ -2786,21 +2886,16 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
                 (xb0, yb * sy), (xb1, yb * sy),
                 (xa1, ya * sy), (xa0, ya * sy)])
 
-    # Spill quente da fonte única sobre a pista, sob os karts da
-    # frente (o cone do refletor termina nesta poça).
-    _hero_soft_pool(surface, 720 * sx, 416 * sy, 165 * sx, 25 * sy,
-                    (255, 236, 195), 60)
-
     # Cerca de circuito no horizonte direito, do poste do pórtico
     # até a borda da tela. Sem pilha de pneus: no escape esquerdo
     # ela ficava atrás da coluna da interface e do kart 2.
     fence_y = int(304 * sy)
     for dy in (0, 12):
         pygame.draw.line(surface, (44, 66, 100),
-                         (856 * sx, (fence_y + dy * sy)),
+                         (884 * sx, (fence_y + dy * sy)),
                          (width, fence_y + (dy - 6) * sy),
                          max(2, int(3 * sy)))
-    for fx in range(864, 1024, 28):
+    for fx in range(892, 1024, 28):
         pygame.draw.line(surface, (44, 66, 100),
                          (fx * sx, fence_y - int(8 * sy)),
                          (fx * sx, fence_y + int(16 * sy)),
@@ -2812,7 +2907,10 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
     foot_y = int(324 * sy)
     beam_top, beam_bot = int(186 * sy), int(228 * sy)
     _cc, _hh, _ff = _hero_track_at(foot_y, sx, sy)
-    post_xs = [int(_cc - _hh - 14 * sx), int(_cc + _hh + 14 * sx)]
+    # Postes recuados (v11): bases INTEIRAS além da borda externa
+    # da zebra (asfalto 600-842, zebra até 588/854 em y 324; bases
+    # em x 539-585 e 857-903), sem cavalgar zebra nem asfalto.
+    post_xs = [int(_cc - _hh - 38 * sx), int(_cc + _hh + 38 * sx)]
     for px in post_xs:
         _hero_contact_shadow(surface, px - int(6 * sx),
                              foot_y + int(3 * sy),
@@ -2875,8 +2973,11 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False):
 
     # Refletor: a fonte única, poste fora da pista à direita,
     # cone alinhado às luminárias até a poça entre os karts 2 e 3.
+    # Base alta/recuada (v11): em y 386 a pista é mais estreita e
+    # a base (x 951-985) fica inteira fora da zebra (borda externa
+    # em x ~946 nessa altura); em y 426 ela cavalgava a zebra.
     _hero_floodlight(surface, int(968 * sx), int(140 * sy),
-                     int(426 * sy), int(84 * sx), sx, sy)
+                     int(386 * sy), int(84 * sx), sx, sy)
 
     # Karts do fundo para a frente; longe = mais escuro e menos
     # spill da mesma fonte. Macacão sempre distinto da carroceria.
