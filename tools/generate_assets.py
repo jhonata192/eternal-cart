@@ -119,7 +119,7 @@ def main():
     # karts) com o logo compacto sobre o céu, como na tela inicial.
     menu = pygame.Surface((1024, 720))
     art.draw_hero_scene(menu)
-    art.draw_logo_compact(menu, (30, 16, 540, 150), panel=False)
+    art.draw_logo_compact(menu, (30, 18, 540, 150), panel=False)
     _save(menu, "fundo-menu.png", generated)
 
     # Fundo de cada pista (céu, cenário e chão, sem a estrada).

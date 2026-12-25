@@ -4814,7 +4814,7 @@ class Game:
 
         Sem lockup compacto, o logo completo entra em letterbox na
         proporção desenhada (1200x520) dentro de ``rect`` — nunca
-        espremido em 580x158/500x154 — e sem o slogan embutido (que
+        espremido em 580x158/680x124 — e sem o slogan embutido (que
         cairia para ~13 px): o slogan é desenhado pelo cliente a
         25 px ou mais, ou omitido se não couber.
         """
@@ -6027,11 +6027,13 @@ class Game:
         """Cena hero das telas de menu: a corrida integrada ao layout.
 
         Com art.py, desenha ``art.draw_hero_scene`` (pista, pórtico,
-        karts com piloto, kart do jogador grande à direita) em cache,
-        sem véu escuro e sem faixa quadriculada por cima: a interface
-        ocupa o topo e o terço inferior que a composição reserva.
-        Sem art.py, cai para o fundo decorativo interno, também sem
-        véu nem quadriculado.
+        três karts de costas na grade, o azul grande em primeiro
+        plano atrás dos adversários) em cache, sem faixa
+        quadriculada por cima: a interface ocupa a coluna esquerda
+        e o terço inferior que a composição reserva. No modo
+        normal não há véu sobre a cena; no alto contraste a cena
+        ganha prateleira preta e um véu preto em degradê no topo.
+        Sem art.py, cai para o fundo decorativo interno.
         """
         if _art_mod is not None and hasattr(_art_mod, "draw_hero_scene"):
             surface = self._art_surface(
@@ -6581,7 +6583,7 @@ class Game:
         self._draw_notice()
 
     def _draw_focus_ring(self, rect):
-        """Anel de foco único e grosso (v9).
+        """Anel de foco único e grosso.
 
         Um anel dourado de 8 px ao redor do cartão de geometria fixa,
         com separação escura fina para definir a borda em cinza.
@@ -6606,17 +6608,20 @@ class Game:
         self.screen.blit(layer, (rect.x - pad, rect.y - pad))
 
     def _draw_accessibility_screen(self):
-        """Primeira tela (v9): geometria fixa e hierarquia honesta.
+        """Primeira tela (v10): geometria fixa e hierarquia honesta.
 
         Cartões SEMPRE 460x144 nas mesmas posições (x 36 e 528,
         y 492), focado ou não. Foco: um anel dourado grosso único,
-        selo SELECIONADO inteiro acima do cartão (topo em y 450,
-        sem encostar no título nem na tecla) e cartão focado mais
-        claro com contraste ainda alto (descrição focada 11,1:1,
-        não focada 12,1:1 — medido). Ícones dos dois cartões na
-        mesma base óptica e sem véu no não focado. Nota secundária
-        com ícone de informação (não alerta), linha de contexto
-        menor e solução em negrito maior. Sem ponteiro.
+        selo SELECIONADO inteiro acima do cartão e do anel (selo
+        em y 440-476, anel a partir de 482: 6 px de folga) e
+        cartão focado mais claro com contraste ainda alto
+        (descrição focada 11,1:1, não focada 12,1:1 — medido).
+        Ícones dos dois cartões na mesma base óptica; o não
+        focado tem fundo e textos próprios mais claros, sem véu
+        por cima. Nota secundária de estado sempre presente na
+        coluna esquerda (com ou sem voz), com ícone de
+        informação (não alerta), linha de contexto menor e
+        solução em negrito maior. Sem ponteiro.
         """
         margin = 36
         self._draw_background()
@@ -6637,43 +6642,52 @@ class Game:
                             x=margin)
             y += headline_font.get_linesize()
 
-        # Nota secundária (só sem voz sintetizada): painel contido na
-        # coluna esquerda, padding simétrico de 20 px, ícone pequeno,
-        # peso regular — nunca competindo com a pergunta.
-        if not self._speech_available():
-            note_w, note_h = 448, 118
-            note_y = y + 16
-            ss = 3
-            pill = pygame.Surface((note_w * ss, note_h * ss),
-                                  pygame.SRCALPHA)
-            pygame.draw.rect(pill, (0, 0, 0, 255) if self._hc()
-                             else (14, 22, 50, 255), pill.get_rect(),
-                             border_radius=18 * ss)
-            pygame.draw.rect(pill, (72, 122, 172, 255), pill.get_rect(),
-                             width=2 * ss, border_radius=18 * ss)
-            self.screen.blit(
-                pygame.transform.smoothscale(pill, (note_w, note_h)),
-                (margin, note_y))
-            # Ícone de informação (círculo com "i"), não alerta:
-            # a nota orienta, não adverte.
-            tx, ty = margin + 36, note_y + 36
-            pygame.draw.circle(self.screen, (0, 186, 255), (tx, ty), 17)
-            pygame.draw.circle(self.screen, (235, 245, 255), (tx, ty),
-                               17, 3)
-            pygame.draw.circle(self.screen, (10, 20, 48), (tx, ty - 8), 3)
-            pygame.draw.rect(self.screen, (10, 20, 48),
-                             (tx - 2, ty - 2, 5, 12), border_radius=2)
-            note_x = margin + 68
-            small_font = self._font(38, bold=False)
-            self._draw_text("Sem voz sintetizada aqui.", note_y + 12,
-                            small_font, (168, 190, 224), x=note_x)
-            note_font = self._font(44)
-            line_y = note_y + 44
-            for line in ("Com SIM, usa seu leitor",
-                         "de tela (NVDA/Orca)."):
-                self._draw_text(line, line_y, note_font,
-                                (240, 248, 255), x=note_x)
-                line_y += note_font.get_linesize()
+        # Nota secundária de estado, SEMPRE presente para a coluna
+        # esquerda não ficar vazia quando há voz: com backend de
+        # fala detectado ela confirma; sem, orienta para o leitor
+        # de tela. Mesmo painel contido na coluna esquerda nos dois
+        # estados (432x108, borda direita em x 468, sem invadir a
+        # pista), ícone de informação (não alerta), peso regular —
+        # nunca competindo com a pergunta.
+        note_w, note_h = 432, 108
+        note_y = y + 16
+        ss = 3
+        pill = pygame.Surface((note_w * ss, note_h * ss),
+                              pygame.SRCALPHA)
+        pygame.draw.rect(pill, (0, 0, 0, 255) if self._hc()
+                         else (14, 22, 50, 255), pill.get_rect(),
+                         border_radius=18 * ss)
+        pygame.draw.rect(pill, (72, 122, 172, 255), pill.get_rect(),
+                         width=2 * ss, border_radius=18 * ss)
+        self.screen.blit(
+            pygame.transform.smoothscale(pill, (note_w, note_h)),
+            (margin, note_y))
+        # Ícone de informação (círculo com "i"), não alerta:
+        # a nota orienta, não adverte.
+        tx, ty = margin + 32, note_y + 34
+        pygame.draw.circle(self.screen, (0, 186, 255), (tx, ty), 17)
+        pygame.draw.circle(self.screen, (235, 245, 255), (tx, ty),
+                           17, 3)
+        pygame.draw.circle(self.screen, (10, 20, 48), (tx, ty - 8), 3)
+        pygame.draw.rect(self.screen, (10, 20, 48),
+                         (tx - 2, ty - 2, 5, 12), border_radius=2)
+        note_x = margin + 60
+        small_font = self._font(38, bold=False)
+        note_font = self._font(44)
+        if self._speech_available():
+            context = "Voz ou leitor detectado."
+            solution = ("Com SIM, menus e", "corrida são falados.")
+        else:
+            context = "Sem voz sintetizada aqui."
+            solution = ("Com SIM, usa seu leitor",
+                        "de tela (NVDA/Orca).")
+        self._draw_text(context, note_y + 10,
+                        small_font, (168, 190, 224), x=note_x)
+        line_y = note_y + 40
+        for line in solution:
+            self._draw_text(line, line_y, note_font,
+                            (240, 248, 255), x=note_x)
+            line_y += note_font.get_linesize()
 
         # Cartões SIM/NÃO: geometria fixa nos dois estados de foco.
         items = self._menu_items(self.menu)
@@ -6718,7 +6732,8 @@ class Game:
             body = pygame.transform.smoothscale(
                 body, (card.width + 16, card.height + 16))
             self.screen.blit(body, (card.x - 8, card.y - 4))
-            # Ícone no círculo; véu leve no não focado (não apaga).
+            # Ícone no círculo; o não focado usa anel mais claro,
+            # sem véu por cima do ícone.
             icon_c = (card.x + 56, card.y + 60)
             icon_r = 40
             ring = pygame.Surface(((icon_r + 4) * 2 * ss,
@@ -6791,14 +6806,16 @@ class Game:
                               font_size=44)
             if selected:
                 self._draw_focus_ring(card)
-                # Selo inteiro ACIMA do cartão (topo em y 450, abaixo
-                # do divisor da cena em 448), sem encostar no título
-                # nem na tecla S/N dentro do cartão.
+                # Selo inteiro ACIMA do cartão e do anel de foco: o
+                # anel começa em card.y-10 (482) e o selo termina em
+                # 476, com 6 px de folga — na v9 ele sobrepunha o
+                # anel em 4 px. Sem encostar no título nem na tecla
+                # S/N dentro do cartão.
                 seal_font = self._font(44)
                 seal_text = "SELECIONADO"
                 seal_w = seal_font.size(seal_text)[0] + 62
                 seal = pygame.Rect(card.right - seal_w - 18,
-                                   card.y - 42, seal_w, 36)
+                                   card.y - 52, seal_w, 36)
                 pill = pygame.Surface((seal.width * ss, seal.height * ss),
                                       pygame.SRCALPHA)
                 pygame.draw.rect(pill, (255, 196, 0, 255),

@@ -20,22 +20,25 @@ listas em texto puro, sem tabelas nem imagens.
 
 - Nome: Eternal Cart. "Eternal" é a corrida que nunca acaba, a vontade de
   correr mais uma volta; "Cart" é o kart, escrito com C de propósito.
-- Símbolo (v9): o KART inteiro, de perfil, desenhado primeiro para
-  16/32 pixels e só depois ampliado. Capacete branco com faixa
-  vermelha e viseira escura em cunha voltada para a frente, pescoço
-  e gola visíveis, tronco inclinado para a frente em macacão
-  vermelho — cor distinta do chassi ciano, para o piloto nunca
-  fundir com a carroceria —, braço até a luva branca no aro do
-  volante com coluna até o chassi, banco atrás do tronco, chassi
-  baixo com painel lateral claro e duas rodas (traseira maior) na
-  mesma linha de chão, com vão livre entre elas. Não há arco,
-  trajetória, swoosh nem argolas: versões anteriores liam como bola
-  sobre rampa ou anel planetário. Até 64 pixels de largura vale um
-  desenho simplificado próprio (formas maiores, sem detalhe fino),
-  não uma redução do grande. Conferido em folha de tamanhos: a
-  128/64 lê-se piloto de kart de perfil; a 32 restam capacete,
-  tronco vermelho, chassi ciano e duas rodas; a 16 restam as três
-  massas (capacete claro, tronco vermelho, base ciano com rodas).
+- Símbolo (v10): o KART inteiro, de perfil. Capacete branco com
+  faixa vermelha e viseira escura em cunha voltada para a frente
+  (o capacete tem cerca de um terço da altura do símbolo),
+  pescoço e gola visíveis entre o capacete e o ombro, tronco
+  inclinado para a frente em macacão vermelho — cor distinta do
+  chassi ciano, para o piloto nunca fundir com a carroceria —,
+  braço até a luva dourada no aro do volante, com coluna até o
+  chassi, banco baixo atrás do tronco (só a borda traseira
+  aparece), perna deitada sobre o chassi com a bota na pedaleira,
+  chassi baixo de nariz curto, terminando logo à frente da roda
+  dianteira, e duas rodas (traseira maior) na mesma linha de
+  chão, com vão livre entre elas. Não há arco, trajetória, swoosh
+  nem argolas. Até 64 pixels de largura vale um desenho
+  simplificado próprio (formas maiores, sem detalhe fino), não
+  uma redução do grande. Conferido em folha de tamanhos e em
+  cinza: a 128/64/32 lê-se o piloto de kart de perfil; a 16
+  restam as massas de cor (capacete claro, tronco vermelho, base
+  ciano e duas rodas escuras), sem leitura garantida do kart
+  isolado nesse tamanho.
 - Frase de assinatura: "Corrida acessível para todos". Ela resume o jogo:
   quem enxerga vê a corrida pseudo-3D completa e quem não enxerga dirige
   pelo som posicional e pela voz, na mesma corrida.
@@ -71,9 +74,11 @@ Lockups oficiais:
   largura.
 - Compacto horizontal: símbolo à esquerda, só o nome à direita, slogan
   embaixo do nome quando couber legível. É o lockup das faixas largas e
-  baixas do jogo: menu principal (580 por 158) e primeira abertura
+  baixas do jogo: menu principal (540 por 150) e primeira abertura
   (680 por 124, sem slogan, nome maior que a pergunta da tela) na
-  janela de 1024 por 720. Função: `draw_logo_compact`, ou
+  janela de 1024 por 720. O símbolo tem a altura do bloco de
+  texto (nome e slogan), não a altura inteira da faixa. Função:
+  `draw_logo_compact`, ou
   `draw_logo`, que escolhe o compacto sozinho quando a proporção do
   retângulo é de 2,6 para 1 ou mais. Tamanho mínimo recomendado: 300
   por 84.
@@ -147,12 +152,12 @@ só. Os códigos abaixo são os valores hexadecimais de cada cor.
 - Texto suave, código CDDAF0: texto secundário e slogan sobre o
   azul-marinho (contraste de 13,5 para 1).
 - Dourado, código FFC400: destaque máximo. A palavra CART do logo, a
-  metade direita do símbolo, a caixa de item, a borda dos painéis e o
-  raio do turbo.
+  régua-base sob o nome, a luva do símbolo, a caixa de item, a borda
+  dos painéis e o raio do turbo.
 - Dourado escuro, código C48000: sombra e lado escuro das peças douradas.
-- Ciano, código 00BAFF: a cor do jogador e do escudo, e a metade
-  esquerda do símbolo. Quem enxerga acha o próprio kart pelo ciano; o
-  escudo usa o mesmo ciano por ser proteção.
+- Ciano, código 00BAFF: a cor do jogador, do escudo e do chassi do
+  símbolo. Quem enxerga acha o próprio kart pelo ciano; o escudo usa
+  o mesmo ciano por ser proteção.
 - Ciano claro, código 96E6FF: brilho do escudo e detalhes de água e óleo.
 - Ciano escuro, código 0069A8, e âmbar escuro, código A85C00: as cores
   da variante "light" do logo, para fundo claro.
@@ -218,14 +223,15 @@ ultrapassagens e posições pelo nome.
   do tamanho nominal (fonte 50 desenha letra maiúscula de 25 pixels).
   Por isso os tamanhos desta identidade são declarados em pixels
   REAIS de caixa-alta medidos no desenho de 1024 por 720, com o
-  nominal entre parênteses. Sistema da tela inicial (v9), medido na
+  nominal entre parênteses.   reais de caixa-alta medidos no desenho de 1024 por 720, com o
+  Sistema da tela inicial (v10), medido na
   fonte renderizada (caixa-alta / altura-x): pergunta 28/21
   (58 bold), título dos cartões 32/24 (64 bold), descrição 27/20
   (54 regular), etiqueta 26/19 (52 regular), selo SELECIONADO 22
-  (44 bold), rodapé 27/20 (54 regular), nota sem voz: contexto
+  (44 bold), rodapé 27/20 (54 regular), nota de estado: contexto
   19/14 (38 regular) e solução 22/17 (44 bold). Uma família só
-  (freesansbold embutida), dois pesos. Contrastes WCAG medidos na
-  v9: descrição focada 11,1 para 1, descrição não focada 12,1 para
+  (freesansbold embutida), dois pesos. Contrastes WCAG medidos:
+  descrição focada 11,1 para 1, descrição não focada 12,1 para
   1, etiqueta focada 8,7 para 1, etiqueta não focada 10,1 para 1,
   título focado 11,9 para 1, selo 11,9 para 1, solução da nota
   16,6 para 1. O slogan do logo abaixo de 25 reais de caixa-alta é
@@ -247,15 +253,16 @@ função `draw_kart`. Vista traseira honesta: volante e viseira ficam
 oval com padrão do piloto e borda inferior, pescoço e gola, costas
 em macacão azul-marinho — cor distinta da carroceria em todos os
 pilotos — com cinto, braços dobrados com cotovelos para fora e
-luvas brancas indo para a frente, banco bucket com apoios laterais,
-rodas traseiras grandes e expostas com banda de rodagem e cubos,
-rodas dianteiras menores e mais altas para dentro, sidepods,
-aerofólio com endplates, escapamento único à direita da placa de
-número traseira.
+luvas brancas pequenas ao lado do tronco, banco bucket com apoios
+laterais, rodas traseiras grandes e expostas com banda de rodagem
+e cubos, rodas dianteiras menores e mais altas para dentro,
+sidepods, aerofólio com endplates e escapamento único à direita da
+placa de número traseira.
 
-- Escala: `scale=1.0` desenha um kart de cerca de 205 por 165 pixels. O
-  kart do jogador fica perto de 1.0, embaixo na tela; os oponentes
-  encolhem com a distância, na mesma proporção da pista pseudo-3D.
+- Escala: `scale=1.0` desenha um kart de 248 por 190 pixels medidos
+  no retângulo envolvente (248 por 216 no jogador, com o marcador
+  dourado acima do capacete). Os oponentes encolhem com a distância,
+  na mesma proporção da pista pseudo-3D.
 - Posição: `x` é o centro horizontal do kart e `y` é o chão, a base das
   rodas traseiras. É o mesmo ponto que a lógica da corrida já calcula
   para cada oponente, então a integração é direta.
@@ -371,57 +378,82 @@ se move sozinho, devagar, atrás do logo.
   minimapa de progresso. Todo número do HUD também é falado pela tecla
   Tab, e mudança de posição, última volta e chegada são anunciadas na
   hora, por voz e som.
-- Menus: fundo da pista com `draw_background`, logo com `draw_logo` no
-  menu principal (o lockup compacto entra sozinho no retângulo de 580
-  por 158, com painel embutido sobre o céu), opções em texto grande
-  sobre painel opaco, opção selecionada com destaque dourado e seta ou
-  moldura bem visível. Cada opção também é falada ao navegar; o destaque
+- Menus: cena hero noturna com `draw_hero_scene` ao fundo, logo
+  compacto sem painel no menu principal (540 por 150, direto sobre
+  o céu azul-marinho da cena), opções em texto grande sobre painel
+  opaco, opção selecionada com destaque dourado e seta ou moldura
+  bem visível. Cada opção também é falada ao navegar; o destaque
   visual nunca substitui a fala.
 - Contagem regressiva e avisos: números e palavras enormes no centro da
   tela, com contorno escuro, acompanhados dos bips e da voz. Última volta
   e chegada ganham a faixa quadriculada de `draw_checkered_strip`.
 - Resultados: painel com a classificação em texto grande, o kart do
   jogador em destaque com `draw_kart` e a posição final falada por voz.
-- Tela inicial (v9): cena hero noturna em perspectiva de ponto de
-  fuga único, sem estrelas, morros, pinheiros nem filetes neon.
-  Lógica de corrida coerente: três karts de costas na grade
-  desencontrada (1 à frente à direita, 2 atrás à esquerda, 3 atrás
-  no vão entre os dois), cada um sobre sua vaga pintada completa
-  (laterais, traseira e dianteira em perspectiva), todos atrás da
-  linha de chegada quadriculada, que fica à frente deles, só dentro
-  do asfalto, sob o pórtico. Zebra de segmentos alternados vermelho
-  fosco e branco fora do asfalto. Pórtico em treliça aberta com
-  suportes plantados nas bordas da pista na altura da linha e
-  painel central de luzes: três acesas (disco cheio com núcleo
-  claro) e duas apagadas (anel vazado), distinguíveis sem depender
-  só da cor. Uma fonte de luz só: refletor à direita, fora da
-  pista e afastado do kart 1, cone suave em camadas alinhado às
-  luminárias terminando na poça quente sobre a pista, borda quente
-  à direita dos karts, sombras projetadas e de contato para a
-  esquerda; longe é mais escuro. Piloto sentado: banco com encosto
-  e abas, pescoço e gola, ombros e costas em macacão de cor
-  distinta da carroceria (azul-marinho nos karts 1 e 2, roxo no 3),
-  braços dobrados com luvas brancas indo para a frente — sem
-  volante nem viseira à vista, porque de costas eles não existem.
-  Motor de um lado só, à direita do banco, com escapamento com
-  suporte; rodas dianteiras menores, mais altas e para dentro,
-  ligadas pelos flancos e pelo eixo dianteiro; placa de número
-  montada por hastes no para-choque. Uma pilha de pneus fora da
-  pista, longe do poste, sem faixa colorida. Coluna esquerda: logo,
-  pergunta e nota secundária com ícone de informação (não alerta),
-  contexto menor e solução em negrito ("Com SIM, usa seu leitor de
-  tela (NVDA/Orca)."), sem sobrepor a pista. Cartões SIM/NÃO de
-  geometria fixa (460 por 144, x 36 e 528, y 492) nos dois estados,
-  ícones na mesma base óptica e sem véu no não focado. Foco: um
-  anel dourado grosso único, selo SELECIONADO inteiro acima do
-  cartão (topo em y 450, sem encostar no título nem na tecla) e
-  cartão focado mais claro com contraste alto medido (descrição
-  focada 11,1 para 1). Rodapé em grade uniforme (margens de 36,
-  espaçamentos iguais entre comandos), setas dentro da cápsula.
-  Prints de validação sempre identificados pelo estado: os dois
-  focos em tamanho cheio e cinza/50/25 por cento todos com o SIM
-  focado, mais folha do símbolo em 320/192/128/64/32/16 e ícone em
-  128/64/48/32/16.
+- Tela inicial (v10), descrição conferida item a item no print de
+  1024 por 720: cena hero noturna em perspectiva estilizada (as
+  bordas retas da pista, prolongadas, se encontram acima do
+  horizonte; não é ponto de fuga único no horizonte), sem
+  estrelas, morros, árvores, arquibancada, pilha de pneus nem
+  filetes neon, e opaca (alfa 255 em todos os pixels). A direção
+  da corrida é para longe da câmera. Grade desencontrada com a
+  profundidade real: o kart 1, vermelho e pole position, está
+  longe e pequeno, rodas em y 370, perto da linha; o kart 2,
+  amarelo, está atrás dele, à esquerda, rodas em y 398; o kart 3,
+  azul e protagonista, é o último dos três, grande em primeiro
+  plano à direita, rodas em y 430. Topos dos capacetes
+  escalonados (y 300, 288 e 278) e silhuetas sem sobreposição.
+  Cada kart está sobre sua vaga pintada, com laterais, dianteira
+  e traseira visíveis fora da silhueta; a borda dianteira da vaga
+  do kart 1 fica em y 339, 17 pixels abaixo da linha de chegada
+  quadriculada (y 308 a 322, só dentro do asfalto), e a traseira
+  da vaga do kart 3 termina em y 442, inteira acima da
+  prateleira da interface (y 448). Zebra de segmentos alternados
+  vermelho fosco e branco fora do asfalto e tracejado das faixas.
+  Pórtico em treliça aberta sobre a linha, pés em y 324 com bases
+  fora do asfalto dos dois lados (a base direita parcialmente
+  oclusa pelo kart 3) e painel central de luzes: três acesas
+  (disco cheio com núcleo claro) e duas apagadas (anel vazado),
+  distinguíveis sem depender só da cor. Cerca no horizonte à
+  direita, do poste do pórtico até a borda. Uma fonte de luz só:
+  o refletor à direita, fora da pista, com cone descendo das
+  luminárias até a poça quente no asfalto vazio entre os karts 2
+  e 3 (luminância medida no print: cone cerca de 83 contra 65 do
+  céu ao lado; poça cerca de 85 contra 42 do asfalto fora dela),
+  capacetes com o lado esquerdo mais escuro que o direito (176
+  contra 253 no kart 3), borda quente à direita e sombra
+  projetada para a esquerda, além do contato sob os pneus; o
+  kart mais longe é o mais escuro. Piloto sentado: banco com
+  encosto e abas visíveis dos dois lados do tronco, faixa de
+  pescoço e gola entre o capacete oval e os ombros, costas em
+  macacão de cor distinta da carroceria (azul-marinho nos karts
+  1 e 3, roxo no 2), braços dobrados com luvas brancas na altura
+  do peito, ao lado do tronco — sem volante nem viseira à vista,
+  porque de costas eles ficam ocultos. Motor de um lado só, à
+  direita do banco, bloco aletado com escapamento de boca voltada
+  para a câmera fora da silhueta do pneu e suporte visível até o
+  para-choque; rodas dianteiras menores, mais altas na tela e
+  para dentro, com base e sombra de contato no plano delas,
+  ligadas pelos braços de suspensão e pelo eixo que aparece dos
+  dois lados do bico (a dianteira direita é parcialmente oclusa
+  pelo motor); placa de número montada por hastes no para-choque.
+  Coluna esquerda: logo, pergunta e nota secundária de estado
+  sempre presente (com voz detectada, confirma; sem voz
+  sintetizada, orienta para o leitor de tela), painel de 432 por
+  108 com borda direita em x 468, sem invadir a pista, ícone de
+  informação (não alerta), contexto menor e solução em negrito.
+  Cartões SIM/NÃO de geometria fixa (460 por 144, x 36 e 528,
+  y 492) nos dois estados, ícones na mesma base óptica; o não
+  focado tem fundo e textos próprios mais claros, sem véu por
+  cima. Foco: um anel dourado grosso único, selo SELECIONADO
+  inteiro acima do cartão e do anel (selo em y 440 a 476, anel a
+  partir de y 482, folga de 6 pixels) e cartão focado mais claro
+  com contraste alto medido (descrição focada 11,1 para 1).
+  Rodapé em grade uniforme: margens de 36 dos dois lados e vãos
+  iguais de 94 entre os três comandos, medidos na geometria,
+  setas dentro da cápsula. Prints de validação sempre
+  identificados pelo estado: os dois focos em tamanho cheio,
+  cinza e 50/25 por cento com o SIM focado, mais folha do símbolo
+  em 320/192/128/64/32/16 e ícone em 128/64/48/32/16.
 
 ## 9. Guia de integração para o desenvolvedor do cliente
 
@@ -437,18 +469,17 @@ qualquer momento.
 
 Chamadas por tela, na janela lógica de 1024 por 720:
 
-- Janela: defina o ícone com `pygame.display.set_icon`, desenhando uma
-  superfície com `art.draw_icon(superficie, (0, 0, 64, 64))` (ou
-  carregando `assets/icone-64.png`). Hoje o jogo não chama `set_icon` e
-  a janela fica com o ícone padrão do pygame.
+- Janela: o jogo já chama `pygame.display.set_icon` na abertura,
+  com superfície desenhada por `art.draw_icon` ou carregada de
+  `assets/icone-64.png`, com ícone interno de reserva.
 - Primeira abertura: `art.draw_hero_scene(tela)` e o lockup compacto
   sem painel e sem slogan em (36, 6, 680, 124), maior que a pergunta
   da tela; os cartões SIM/NÃO e o rodapé vivem abaixo da prateleira
   da cena (448), como descrito na seção 8.
-- Menu principal: fundo vivo do Vale do Eco e
-  `art.draw_logo(tela, (222, 6, 580, 158))`. Opções do menu sobre
-  `art.draw_hud_panel(tela, retangulo, title="Menu")`. Não peça alfa
-  baixo para o painel: o mínimo aplicado é 242.
+- Menu principal: cena hero noturna com `art.draw_hero_scene` e
+  lockup compacto sem painel em (30, 18, 540, 150). Opções do menu
+  sobre painel opaco à esquerda. Não peça alfa baixo para o
+  painel: o mínimo aplicado é 242.
 - Escolha de pista: um cartão por pista com
   `art.draw_background` no tema dela em miniatura, o nome em texto grande
   e a descrição falada ao selecionar. O tema pode ser passado por índice,
@@ -533,8 +564,8 @@ Arquivos gerados, todos desenhados por código e redistribuíveis:
 - `item-turbo.png`, `item-escudo.png` e `item-oleo.png`, 256 por 256:
   os ícones dos três itens, já sobre o painel do HUD.
 - `caixa-de-item.png`, 256 por 256, fundo transparente: a caixa dourada.
-- `fundo-menu.png`, 1024 por 720: fundo do menu principal, com logo,
-  estrada e três karts.
+- `fundo-menu.png`, 1024 por 720: cena hero noturna com o logo
+  compacto sobre o céu, como no menu principal.
 - `fundo-vale-do-eco.png`, `fundo-serra-da-neblina.png` e
   `fundo-circuito-do-farol.png`, 1024 por 720: o fundo de cada pista.
 
