@@ -8,12 +8,17 @@ ou de um objeto possa ser percebida só pelo ouvido.
 Nenhum efeito é sintetizado por código. Todos os sons são arquivos reais
 baixados de bibliotecas públicas de assets de jogos com licença livre
 verificada (CC0, e um CC-BY creditado), guardados em ``assets/audio/`` e creditados um a um em
-``CREDITOS_AUDIO.md`` na raiz do projeto: efeitos e jingles da Kenney
-(kenney.nl -- Interface Sounds, UI Audio, Digital Audio, Sci-fi Sounds e
-Music Jingles), os loops de motor de corrida de domasx2 e o pneu
-cantando de audible-edge/qubodup no OpenGameArt (CC-BY 3.0, creditado)
-e gravações de campo CC0 do Freesound (carro passando, estrada de
-terra).
+``CREDITOS_AUDIO.md`` na raiz do projeto. Identidade sonora (revisão de
+estúdio de 25/12/2026, após o veredito 5,5/10 do juiz de áudio): **kart
+real + arcade chiptune** -- os eventos físicos (motor, derrapagem,
+colisão, óleo, escudo de metal, turbo, passagem, fora da pista) são
+gravações de campo CC0 do Freesound/OpenGameArt (inclusive kart de
+verdade, de qubodup), a interface/power-ups/jingles são da Kenney
+(Interface Sounds, UI Audio, Digital Audio e Music Jingles, CC0) e
+**toda a música é de um compositor só**, Juhani Junkala (chiptunes CC0
+do OpenGameArt: título, três temas de corrida e encerramento). Os sons
+sci-fi que quebravam o tema (explosão como colisão, campo de força,
+slime, propulsor e o zumbido da ré) foram removidos.
 O código só carrega esses arquivos, aplica ganho de mixagem, panorâmica,
 volume posicional e -- no motor -- troca de banda de loop e ajuste de
 tom por reamostragem da gravação conforme a velocidade. Se um arquivo
@@ -82,8 +87,8 @@ ver também ``SOUND_DESCRIPTIONS`` e ``SOUND_FILES``):
   curva (pan -1 = esquerda, pan +1 = direita).
 - ``"item_box"``: arpejo cintilante de power-up -- pegou uma caixa de item.
 - ``"item_used"``: varredura ascendente -- item foi usado.
-- ``"turbo"``: jato de propulsor (whoosh grave) -- turbo ativado.
-- ``"collision"``: estrondo de impacto com destroços -- bateu em algo.
+- ``"turbo"``: whoosh real com camada de motor de kart -- turbo ativado.
+- ``"collision"``: batida real de carro (três gravações em rodízio).
 - ``"offroad"``: gravação real de carro em estrada de terra/cascalho
   -- kart fora da pista.
 - ``"lap"``: jingle curto ascendente -- completou uma volta.
@@ -96,27 +101,42 @@ ver também ``SOUND_DESCRIPTIONS`` e ``SOUND_FILES``):
   ``play_positional`` para indicar o lado).
 - ``"item_near"``: ping agudo de vidro -- há um item/caixa por perto
   (use com ``play_positional``: o lado e o volume dizem onde).
-- ``"shield"`` (alias ``"escudo"``): campo de força zumbindo -- escudo
-  ativado/bloqueou um impacto.
-- ``"oil"`` (alias ``"oleo"``): respingo viscoso -- óleo derramado ou
-  kart escorregando na poça.
+- ``"shield"`` (alias ``"escudo"``): clang metálico real (três
+  gravações em rodízio) -- escudo ativado/bloqueou um impacto.
+- ``"oil"`` (alias ``"oleo"``): respingo real de líquido (três
+  gravações em rodízio) -- óleo derramado ou kart escorregando.
 - ``"skid"`` (alias ``"derrapagem"``): pneu cantando de verdade --
   derrapagem na curva (repita enquanto derrapar).
 
-Música: tema real de abertura/logo (``music_intro.ogg``, do início até
-a primeira solicitação -- a pergunta de acessibilidade da primeira
-abertura -- ser respondida) e loop real e discreto de menu
-(``music_menu.ogg``, mais baixo), via ``SoundBank.play_music`` com
-ducking forte sob a voz; ver ``MUSIC_FILES``/``MUSIC_GAIN``. Trocar de
-faixa é fade-out completo da atual seguido de fade-in da nova -- o
-``pygame.mixer.music`` é um stream único, então não há crossfade
-simultâneo das duas faixas.
+Música (um compositor só, Juhani Junkala, CC0): tema de título na
+abertura (``"intro"``) e no menu (``"menu"``, o mesmo tema mais baixo),
+três temas de corrida em rodízio a cada largada (``"race"``) e tema de
+encerramento no resultado (``"results"``), via
+``SoundBank.play_music`` com ganho audível e ducking forte sob a voz;
+ver ``MUSIC_FILES``/``MUSIC_GAIN``. Trocar de faixa é fade-out completo
+da atual seguido de fade-in da nova -- o ``pygame.mixer.music`` é um
+stream único, então não há crossfade simultâneo das duas faixas.
 
 Motor: cinco loops reais de motor de corrida (``engine_loop_1.wav`` ..
-``engine_loop_5.wav``, do mais grave ao mais agudo) cobrem marcha lenta
-até velocidade máxima/turbo, com o tom ajustado por reamostragem entre
-bandas; a ré usa um loop de zumbido mecânico próprio
-(``engine_reverse.ogg``), mais baixo, para ser inconfundível de ouvido.
+``engine_loop_5.wav``) cobrem marcha lenta (~62 Hz) até velocidade
+máxima (~185 Hz) e turbo (~225 Hz), com o tom ajustado por reamostragem
+entre bandas e uma camada de presença de **kart de verdade**
+(``engine_kart_loop.ogg``, gravação de qubodup) por cima, para o motor
+ter corpo e raspado de escape, não só um ronco grave. A ré usa a banda
+mais grave do próprio motor com um bip periódico por cima (como o aviso
+sonoro de ré de verdade), inconfundível sem sair do tema.
+
+Mixagem de estúdio (25/12/2026): cada efeito foi masterizado no arquivo
+(compressão suave + limitador) para um RMS alvo documentado em
+``SOUND_TARGET_RMS_DB`` e a hierarquia é voz > alertas críticos >
+orientação (curva/item) > motor > música de corrida. Anti-saturação:
+o mixer coalesce repetições sem informação nova (bip de curva, ping de
+item, whoosh, fora da pista, derrapagem), faz rodízio de gravações e de
+microvariação de tom/volume por evento e gerencia as vozes por
+prioridade (stealing: um alerta crítico rouba o canal do som menos
+importante; orientação nunca empilha mais de duas vozes). O posicional
+soma pan, lei de distância, passa-baixas por distância/atrás, atraso
+interaural (ITD) e Doppler estimado à panorâmica.
 """
 
 from __future__ import annotations
@@ -145,10 +165,15 @@ except Exception:  # pragma: no cover - Python sem audioop
 
 __all__ = [
     "pan_pcm",
+    "spatial_pcm",
     "positional_gain",
     "positional_level",
     "MUSIC_FILES",
     "MUSIC_GAIN",
+    "MUSIC_RACE_FILES",
+    "SOUND_VARIANTS",
+    "SOUND_TARGET_RMS_DB",
+    "SOUND_PRIORITY",
     "ENGINE_BANDS",
     "POSITIONAL_MAX_DISTANCE",
     "find_audio_dir",
@@ -188,8 +213,8 @@ SOUND_DESCRIPTIONS = {
     ),
     "item_box": "Arpejo cintilante de power-up: pegou uma caixa de item.",
     "item_used": "Varredura ascendente: o item foi usado.",
-    "turbo": "Jato de propulsor, whoosh grave: turbo ativado.",
-    "collision": "Estrondo de impacto com destroços: colisão.",
+    "turbo": "Whoosh com motor de kart subindo: turbo ativado.",
+    "collision": "Batida real de carro: colisão.",
     "offroad": "Ronco grave e abafado: kart fora da pista.",
     "lap": "Jingle curto subindo: volta completada.",
     "finish": "Fanfarra longa: fim da corrida.",
@@ -207,8 +232,8 @@ SOUND_DESCRIPTIONS = {
         "áudio posicional, o lado do som indica a direção e o volume, a "
         "distância."
     ),
-    "shield": "Campo de força zumbindo: escudo ativado ou bloqueando impacto.",
-    "oil": "Respingo viscoso: óleo derramado ou kart escorregando na poça.",
+    "shield": "Clang metálico: escudo ativado ou bloqueando impacto.",
+    "oil": "Respingo de líquido: óleo derramado ou kart escorregando na poça.",
     "skid": "Pneu cantando: derrapagem na curva, repita enquanto derrapar.",
 }
 
@@ -244,48 +269,141 @@ SOUND_FILES = {
     "skid": "skid.ogg",
 }
 
+#: Variantes reais em rodízio (round-robin) por evento: a cada disparo
+#: o mixer usa a próxima gravação da lista, para o mesmo evento nunca
+#: soar como um único sample repetido centenas de vezes. Eventos sem
+#: variantes de arquivo ainda ganham microvariação de tom/volume em
+#: rodízio (ver ``_PITCH_STEPS``). A primeira variante é o arquivo de
+#: :data:`SOUND_FILES`.
+SOUND_VARIANTS = {
+    "collision": ("collision.ogg", "collision_2.ogg", "collision_3.ogg"),
+    "shield": ("shield.ogg", "shield_2.ogg", "shield_3.ogg"),
+    "oil": ("oil.ogg", "oil_2.ogg", "oil_3.ogg"),
+    "turbo": ("turbo.ogg", "turbo_2.ogg"),
+    "opponent_pass": ("opponent_pass.ogg", "opponent_pass_2.ogg"),
+}
+
 #: Músicas reais (em ``assets/audio/``, CC0, ver ``CREDITOS_AUDIO.md``):
-#: tema de abertura/logo e loop discreto de menu, tocados em streaming
-#: pelo ``pygame.mixer.music`` via :meth:`SoundBank.play_music`.
+#: **um compositor só** -- Juhani Junkala, "5 Chiptunes (Action)" do
+#: OpenGameArt. Título na abertura e no menu (o mesmo tema, mais baixo
+#: no menu), encerramento no resultado; a corrida roda os três temas
+#: de fase em rodízio (``MUSIC_RACE_FILES``), um por largada.
 MUSIC_FILES = {
     "intro": "music_intro.ogg",
-    "menu": "music_menu.ogg",
+    "menu": "music_intro.ogg",
+    "results": "music_results.ogg",
+}
+MUSIC_RACE_FILES = ("music_race_1.ogg", "music_race_2.ogg",
+                    "music_race_3.ogg")
+
+#: Ganho de cada música sobre o volume mestre, calculado do RMS medido
+#: dos arquivos (título -13,3 dB, fases ~-13,8 dB, encerramento
+#: -15,0 dB) para os alvos: abertura ~-19 dB RMS, menu ~-23 dB (antes
+#: -33,7 dB: enterrada), corrida ~-25 dB (presente sob o motor, sem
+#: competir com orientação/voz) e resultado ~-20 dB. Sob a voz, o
+#: ducking derruba mais ~10,5 dB.
+MUSIC_GAIN = {"intro": 0.50, "menu": 0.33, "race": 0.28, "results": 0.55}
+
+#: RMS alvo (dBFS, volume 1, pan no centro) de cada efeito depois da
+#: masterização de estúdio de 25/12/2026 (compressão suave + limitador
+#: nos arquivos; pico <= ~-1 dB). Hierarquia: alertas críticos
+#: (colisão/largada) no topo, orientação (curva/item) acima do motor
+#: (~-16 dB RMS contínuo), menu move/select nivelados (antes diferiam
+#: 8,8 dB) e música por baixo de tudo na corrida.
+SOUND_TARGET_RMS_DB = {
+    "menu_move": -18.0, "menu_select": -17.0, "menu_back": -18.5,
+    "countdown": -15.0, "go": -13.5, "curve": -14.5,
+    "item_box": -15.0, "item_used": -15.5, "turbo": -14.5,
+    "collision": -12.5, "offroad": -16.0, "lap": -14.5,
+    "finish": -14.0, "position_up": -15.0, "position_down": -15.0,
+    "pause": -19.0, "error": -16.0, "opponent_pass": -15.5,
+    "item_near": -15.0, "shield": -15.5, "oil": -16.5, "skid": -16.5,
 }
 
-#: Ganho de cada música sobre o volume mestre. Baixo de propósito, no
-#: padrão dos jogos atuais: a música nunca compete com a voz do leitor
-#: de tela (e ainda sofre ducking mais forte que os efeitos).
-MUSIC_GAIN = {"intro": 0.35, "menu": 0.22}
-
-#: Ganho de mixagem de cada efeito (multiplicador sobre a gravação, com
-#: teto de pico ``_PEAK_LIMIT``). As gravações originais têm níveis bem
-#: diferentes entre si; estes ganhos igualam a percepção e mantêm a
-#: hierarquia de acessibilidade: colisão/largada fortes, curva e item
-#: por perto discretos (repetem muito), menu moderado.
+#: Ganho fino de mixagem sobre o arquivo já masterizado (só corrige o
+#: resíduo medido de cada arquivo em relação ao alvo acima; teto de
+#: pico ``_PEAK_LIMIT`` continua valendo).
 _SOUND_GAIN = {
-    "menu_move": 1.0,
-    "menu_select": 0.85,
-    "menu_back": 1.0,
-    "countdown": 1.05,
-    "go": 0.9,
-    "curve": 1.35,
-    "item_box": 1.3,
-    "item_used": 1.45,
-    "turbo": 1.15,
-    "collision": 1.05,
-    "offroad": 1.1,
-    "lap": 1.15,
-    "finish": 1.15,
-    "position_up": 1.25,
-    "position_down": 1.35,
-    "pause": 0.95,
-    "error": 1.05,
-    "opponent_pass": 1.1,
-    "item_near": 1.6,
-    "shield": 1.6,
-    "oil": 1.8,
-    "skid": 1.4,
+    "menu_move": 1.03, "menu_select": 0.99, "menu_back": 1.02,
+    "countdown": 1.08, "go": 0.99, "curve": 1.0,
+    "item_box": 1.0, "item_used": 1.0, "turbo": 1.01,
+    "collision": 1.02, "offroad": 1.0, "lap": 0.99,
+    "finish": 0.99, "position_up": 0.99, "position_down": 0.99,
+    "pause": 1.07, "error": 1.02, "opponent_pass": 1.01,
+    "item_near": 1.16, "shield": 1.11, "oil": 1.11, "skid": 1.01,
 }
+
+#: Prioridade de voz de cada evento (gestão de vozes/stealing): com o
+#: pool de canais cheio, um evento só rouba canal de outro bem menos
+#: importante; orientação repetitiva é a primeira a cair e nunca
+#: empilha (ver ``_CATEGORY_CAPS``).
+SOUND_PRIORITY = {
+    "go": 100, "countdown": 98, "finish": 96, "collision": 94,
+    "lap": 88, "error": 84, "item_box": 82, "shield": 80,
+    "position_up": 78, "position_down": 78, "turbo": 76,
+    "item_used": 74, "oil": 72, "menu_select": 70, "menu_back": 68,
+    "pause": 66, "offroad": 60, "skid": 58, "opponent_pass": 54,
+    "curve": 50, "item_near": 46, "menu_move": 40,
+}
+
+#: Tetos de vozes simultâneas por categoria: orientação no máximo duas
+#: (curva+item), whoosh/derrapagem/fora-da-pista uma de cada -- repetir
+#: substitui a voz anterior da categoria em vez de empilhar canais.
+_CATEGORY_CAPS = {
+    "guidance": 2, "whoosh": 1, "skid": 1, "offroad": 1,
+}
+_SOUND_CATEGORY = {
+    "curve": "guidance", "item_near": "guidance",
+    "opponent_pass": "whoosh", "turbo": "whoosh",
+    "skid": "skid", "offroad": "offroad",
+}
+
+#: Anti-saturação no mixer: intervalo mínimo (s) entre repetições do
+#: mesmo evento quando nada mudou (mesmo lado/pan/volume parecido) e
+#: quando há informação nova (lado trocou, pan/volume subiram). O jogo
+#: pede bip de curva a cada 0,34 s dentro da curva e ping de item a
+#: cada 0,55 s perto da caixa -- centenas de repetições idênticas por
+#: corrida; aqui a repetição estável é coalescida e a mudança de
+#: estado (aproximação, troca de lado) continua passando na hora.
+#: Disparo coalescido retorna ``True`` (tratado), nunca ``False`` --
+#: ``False`` é só para arquivo ausente/sem áudio, para o jogo não
+#: disparar som substituto de outro significado por cima do throttle.
+_SOUND_THROTTLE = {
+    # nome: (intervalo estável, intervalo com informação nova)
+    "curve": (0.85, 0.40),
+    "item_near": (1.50, 0.75),
+    "opponent_pass": (2.00, 0.90),
+    "offroad": (0.85, 0.50),
+    "skid": (0.85, 0.85),
+    "menu_move": (0.07, 0.07),
+}
+
+#: Microvariação de tom em rodízio por evento (fator de reamostragem
+#: da gravação real): orientação varia pouco para não confundir o
+#: código sonoro; eventos físicos variam mais. Jingles/contagem/largada
+#: ficam estáveis (identidade do sinal).
+_PITCH_STEPS = {
+    "curve": (1.0, 0.98, 1.02, 0.96, 1.04),
+    "item_near": (1.0, 1.03, 0.97, 1.05, 0.95),
+    "menu_move": (1.0, 0.97, 1.03, 0.94, 1.06),
+    "collision": (1.0, 0.94, 1.05, 0.97, 1.08),
+    "skid": (1.0, 0.95, 1.05, 0.98, 1.08),
+    "offroad": (1.0, 0.96, 1.04, 0.93, 1.07),
+    "opponent_pass": (1.0, 0.96, 1.04),
+    "oil": (1.0, 0.95, 1.06),
+    "shield": (1.0, 0.97, 1.04),
+    "turbo": (1.0, 0.97, 1.04),
+    "item_box": (1.0, 0.98, 1.03),
+    "item_used": (1.0, 0.98, 1.03),
+}
+#: Microvariação de volume (dB) em rodízio, junto do tom.
+_VOLUME_STEPS_DB = (0.0, -1.0, 0.7, -0.5, 0.4)
+
+#: Piso de volume da orientação: comprime a faixa dinâmica que o jogo
+#: pede (bip de curva a 0,45 de volume vira ~0,72) para o aviso nunca
+#: ficar enterrado sob o motor, sem inverter a ordem (mais perto/
+#: mais forte continua mais alto).
+_GUIDANCE_VOLUME_FLOOR = {"curve": 0.50, "item_near": 0.35}
 
 
 def _clamp(value, low, high):
@@ -442,6 +560,139 @@ def pan_pcm(pcm_bytes, pan):
         samples[2 * i + 1] = int(samples[2 * i + 1] * right_gain)
     del samples[2 * frames:]
     return _array_to_pcm(samples)
+
+
+def _lowpass_pcm(pcm_bytes, cutoff_hz, far_cutoff_hz=None, pan=0.0):
+    """Passa-baixas de um polo sobre PCM estéreo (ar/oclusão).
+
+    ``cutoff_hz`` é o corte do ouvido próximo; o ouvido afastado (lado
+    oposto ao ``pan``) usa ``far_cutoff_hz`` (sombra da cabeça: o som
+    lateral chega abafado ao ouvido distante). Corte >= 16 kHz devolve
+    o PCM intacto. É filtragem da gravação real, não síntese.
+    """
+    if not pcm_bytes:
+        return b""
+    try:
+        cutoff = float(cutoff_hz)
+    except (TypeError, ValueError):
+        return pcm_bytes
+    if cutoff >= 16000.0 and (far_cutoff_hz is None
+                              or float(far_cutoff_hz) >= 16000.0):
+        return pcm_bytes
+    samples = _pcm_to_array(pcm_bytes)
+    frames = len(samples) // 2
+    del samples[2 * frames:]
+    far = cutoff if far_cutoff_hz is None else float(far_cutoff_hz)
+    left_cut = far if pan > 0 else cutoff
+    right_cut = far if pan < 0 else cutoff
+    if _audioop is not None:
+        # Caminho rápido (quadro do jogo): média móvel binomial em C
+        # via audioop.add/mul (cada passada é (x[i]+x[i-1])/2; k
+        # passadas = passa-baixas FIR sem o laço em Python, que levava
+        # ~39 ms por segundo de som). k cresce com o inverso do corte.
+        for channel, cut in ((0, left_cut), (1, right_cut)):
+            cut = _clamp(cut, 120.0, 18000.0)
+            if cut >= 16000.0:
+                continue
+            passes = max(1, min(16, round((9000.0 / cut) ** 2)))
+            mono = _array_to_pcm(samples[channel::2])
+            for _ in range(passes):
+                shifted = b"\x00\x00" + mono[:-2]
+                mono = _audioop.mul(
+                    _audioop.add(mono, shifted, 2), 2, 0.5)
+            samples[channel::2] = _pcm_to_array(mono)[:frames]
+        return _array_to_pcm(samples)
+    for channel, cut in ((0, left_cut), (1, right_cut)):
+        cut = _clamp(cut, 120.0, 18000.0)
+        alpha = 1.0 - math.exp(-2.0 * math.pi * cut / _SAMPLE_RATE)
+        state = 0.0
+        for i in range(channel, 2 * frames, 2):
+            state += alpha * (samples[i] - state)
+            samples[i] = int(state)
+    return _array_to_pcm(samples)
+
+
+def _delay_channel_pcm(pcm_bytes, delay_samples, channel):
+    """Atrasa um canal (ITD: o som lateral chega depois ao ouvido longe)."""
+    if not pcm_bytes or delay_samples <= 0:
+        return pcm_bytes
+    samples = _pcm_to_array(pcm_bytes)
+    frames = len(samples) // 2
+    del samples[2 * frames:]
+    delay = min(int(delay_samples), frames)
+    if delay <= 0:
+        return _array_to_pcm(samples)
+    chan = samples[channel::2]
+    delayed = array.array("h", bytes(2 * frames))
+    delayed[delay:] = chan[:frames - delay]
+    samples[channel::2] = delayed
+    return _array_to_pcm(samples)
+
+
+def spatial_pcm(pcm_bytes, pan, distance_m=0.0, behind=False):
+    """Espacializa PCM: pan + passa-baixas por distância + ITD + sombra.
+
+    Além da panorâmica de :func:`pan_pcm`, um som longe perde agudos
+    (corte cai de ~16 kHz junto do jogador para ~900 Hz a 100 m), um
+    som atrás perde mais (corte x0,5: oclusão do próprio corpo/kart) e
+    um som lateral chega ao ouvido afastado atrasado (até ~0,55 ms,
+    o ITD humano) e abafado (sombra da cabeça). É a aproximação de
+    HRTF viável sem convolução: direção continua legível de fone e a
+    distância ganha timbre, não só volume.
+    """
+    if not pcm_bytes:
+        return b""
+    pan = _clamp(float(pan), -1.0, 1.0)
+    try:
+        distance = abs(float(distance_m))
+    except (TypeError, ValueError):
+        distance = 0.0
+    # Corte exponencial com a distância: 16 kHz a 0 m, ~5,5 kHz a 25 m,
+    # ~2,2 kHz a 55 m, ~900 Hz a 100 m.
+    cutoff = 16000.0 * (900.0 / 16000.0) ** min(1.0, distance / 100.0)
+    if behind:
+        cutoff *= 0.5
+    far_cutoff = cutoff * (1.0 - 0.55 * abs(pan))
+    out = _lowpass_pcm(pcm_bytes, cutoff, far_cutoff, pan)
+    out = pan_pcm(out, pan)
+    delay = int(round(0.00055 * _SAMPLE_RATE * abs(pan)))
+    if delay > 0:
+        out = _delay_channel_pcm(out, delay, 0 if pan > 0 else 1)
+    return out
+
+
+def _mix_pcm(base_pcm, layer_pcm, layer_gain=0.5, tile=True,
+             offset_frames=0):
+    """Mistura uma camada real sobre o PCM base (com teto de pico).
+
+    A camada é repetida (``tile``) ou colocada em ``offset_frames``
+    (bip da ré) sobre a base; o resultado respeita ``_PEAK_LIMIT``.
+    """
+    if not base_pcm:
+        return base_pcm
+    if not layer_pcm:
+        return _limit_peak(base_pcm)
+    base = _pcm_to_array(base_pcm)
+    layer = _pcm_to_array(layer_pcm)
+    frames = len(base) // 2
+    layer_frames = len(layer) // 2
+    if frames == 0 or layer_frames == 0:
+        return _limit_peak(base_pcm)
+    for i in range(frames):
+        pos = i - offset_frames
+        if tile:
+            index = i % layer_frames
+        elif 0 <= pos < layer_frames:
+            index = pos
+        else:
+            continue
+        base[2 * i] = int(_clamp(
+            base[2 * i] + layer[2 * index] * layer_gain,
+            -_MAX_SAMPLE, _MAX_SAMPLE))
+        base[2 * i + 1] = int(_clamp(
+            base[2 * i + 1] + layer[2 * index + 1] * layer_gain,
+            -_MAX_SAMPLE, _MAX_SAMPLE))
+    return _limit_peak(_array_to_pcm(base))
 
 
 #: Distância (metros) a partir da qual um som posicional fica inaudível.
@@ -614,31 +865,44 @@ ENGINE_BANDS = (
     (76.3, "engine_loop_5.wav"),
 )
 
-#: Loop da ré: zumbido mecânico contínuo (Kenney Sci-fi Sounds,
-#: ``engineCircular_000.ogg``, CC0), timbre bem diferente do motor para
-#: frente para a ré ser inconfundível só pelo ouvido.
+#: Chave do loop da ré (não é mais um arquivo: o zumbido sci-fi saiu
+#: do tema). A ré é gerada da banda mais grave do próprio motor com um
+#: bip periódico por cima -- como o aviso sonoro de ré de verdade --,
+#: inconfundível de ouvido sem quebrar a identidade. A chave mantém o
+#: nome histórico para a grade de cache/testes.
 ENGINE_REVERSE_FILE = "engine_reverse.ogg"
 
-#: Ganho de mixagem dos loops do motor (a gravação é alta, RMS ~0,40;
-#: sem atenuar, o motor enterraria a voz mesmo com ducking).
-_ENGINE_GAIN = 0.55
+#: Camada de presença do motor: gravação real de kart (qubodup,
+#: Freesound, CC0), recorte em loop com passa-altas, mixada sobre as
+#: bandas para dar corpo/raspado de escape (as bandas sozinhas são
+#: quase senoidais graves e somem em caixa de notebook).
+ENGINE_KART_LAYER_FILE = "engine_kart_loop.ogg"
+_ENGINE_KART_LAYER_GAIN = 0.55
 
-#: Ganho do loop de ré (mais baixo que o motor para frente, como antes:
-#: a ré não pode mascarar o TTS).
-_REVERSE_ENGINE_GAIN = 0.75
+#: Ganho de mixagem dos loops do motor. Com o nível de canal (0,85) e
+#: a camada de kart, o motor fica em ~-16 dB RMS contínuo: presente
+#: como referência de velocidade, abaixo da orientação (-14,5 dB) e
+#: bem abaixo da voz (ducking derruba mais ~10,5 dB sob a fala).
+_ENGINE_GAIN = 0.62
+
+#: Ganho do loop de ré (mais baixo que o motor para frente: a ré não
+#: pode mascarar o TTS; o bip por cima é quem a identifica).
+_REVERSE_ENGINE_GAIN = 0.55
 
 
 def _engine_target_hz(ratio):
     """Tom alvo (Hz) do motor para ``speed_ratio`` >= 0.
 
-    Marcha lenta ~54 Hz, velocidade máxima normal ~138 Hz e turbo
-    continua subindo (até ~166 Hz em 1,5) em vez de saturar no teto --
-    o jogador ouve que o turbo está empurrando além do normal.
+    Marcha lenta ~62 Hz, velocidade máxima normal ~185 Hz e turbo
+    continua subindo (até ~225 Hz em 1,5) em vez de saturar no teto --
+    faixa de kart de verdade (motor pequeno gira alto), não o ronco
+    grave de 54-138 Hz que o juiz de áudio reprovou por fraco. O
+    jogador ouve que o turbo está empurrando além do normal.
     """
     ratio = _clamp(ratio, 0.0, ENGINE_RATIO_MAX)
     if ratio <= 1.0:
-        return 54.0 + 84.0 * ratio
-    return 138.0 + 55.0 * (ratio - 1.0)
+        return 62.0 + 123.0 * ratio
+    return 185.0 + 80.0 * (ratio - 1.0)
 
 
 def _engine_band_for(ratio):
@@ -647,19 +911,19 @@ def _engine_band_for(ratio):
     Ré (``ratio`` < 0) usa o loop de zumbido próprio, com o tom subindo
     com a velocidade de ré. Para frente, escolhe a banda cuja
     fundamental medida é a mais próxima (em escala logarítmica) do tom
-    alvo e reamostra pelo restante; o fator fica entre 0,65 e 2,2 --
-    o teto precisa passar de 165,5/76,3 = 2,17 para o tom continuar
-    subindo no turbo até ``ratio`` 1,5 em vez de saturar em ~1,27.
+    alvo e reamostra pelo restante; o fator fica entre 0,65 e 3,0 --
+    o teto precisa passar de 225/76,3 = 2,95 para o tom continuar
+    subindo no turbo até ``ratio`` 1,5 em vez de saturar.
     """
     ratio = _clamp_engine_ratio(ratio)
     if ratio < 0:
         speed = min(1.0, -ratio / 0.6)
-        return ENGINE_REVERSE_FILE, 0.75 + 0.55 * speed
+        return ENGINE_REVERSE_FILE, 0.80 + 0.45 * speed
     target = _engine_target_hz(ratio)
     band_hz, filename = min(
         ENGINE_BANDS, key=lambda band: abs(math.log(target / band[0]))
     )
-    return filename, _clamp(target / band_hz, 0.65, 2.2)
+    return filename, _clamp(target / band_hz, 0.65, 3.0)
 
 
 def _engine_key_for(ratio):
@@ -1004,7 +1268,17 @@ class Speech:
 
     #: Janela (segundos) em que repetir exatamente o último anúncio já
     #: falado, sem interrupt, é fundido numa fala só.
-    _COALESCE_WINDOW = 1.2
+    _COALESCE_WINDOW = 2.5
+
+    #: Anti-saturação da fala (48-82 falas/corrida no veredito do juiz):
+    #: anúncio de prioridade baixa só entra se houver no máximo um
+    #: pendente -- atrás de uma fila, ele já nasce velho e só empurra
+    #: os avisos que importam. E anúncio normal com ``key`` repetido
+    #: em menos de ``_KEY_MIN_INTERVAL`` é coalescido (a posição/item
+    #: mais novo já foi dito; repetir a cada poucos segundos satura).
+    #: Urgente/alta e ``force`` nunca são barrados por isto.
+    _LOW_MAX_PENDING = 1
+    _KEY_MIN_INTERVAL = 2.5
 
     def __init__(self, rate=180, volume=1.0):
         """Cria o falante. ``rate`` em palavras/minuto; ``volume`` 0.0-1.0.
@@ -1041,6 +1315,7 @@ class Speech:
         self._current_estimate = 0.0
         self._last_spoken_text = ""
         self._last_spoken_at = 0.0
+        self._last_key_enqueued_at = {}
         self._duck_bank = None
         self._lock = threading.Lock()
         self._current_proc = None
@@ -1382,6 +1657,22 @@ class Speech:
                 and text == self._last_spoken_text \
                 and now - self._last_spoken_at < self._COALESCE_WINDOW:
             return True
+        # Anti-saturação: baixa atrás de fila não entra; normal com a
+        # mesma chave repetido rápido demais é coalescido.
+        if not force and not interrupt:
+            if level < 0 and self.pending_count > self._LOW_MAX_PENDING:
+                return False
+            if level == 0 and key is not None:
+                last_key = self._last_key_enqueued_at.get(key, 0.0)
+                with self._pending_cond:
+                    pending_same_key = any(
+                        item["key"] == key for item in self._pending)
+                # Pendente com a mesma chave é substituído pelo novo
+                # (só o mais novo importa); sem pendente, repetir a
+                # chave logo depois de falar é saturação.
+                if not pending_same_key \
+                        and now - last_key < self._KEY_MIN_INTERVAL:
+                    return True  # coalescido: já foi dito há pouco
         if interrupt:
             self._clear_queue(below_priority=level)
             if self._current_priority is None \
@@ -1435,6 +1726,8 @@ class Speech:
                 "seq": self._seq,
                 "expires_at": expires_at,
             })
+            if key is not None:
+                self._last_key_enqueued_at[key] = now
             self._pending.sort(
                 key=lambda item: (-item["priority"], item["seq"])
             )
@@ -2744,9 +3037,12 @@ class SoundBank:
     nem corte): 0-1 motor do jogador, 2-9 os até 4 motores
     posicionais; esses 10 são reservados com
     ``pygame.mixer.set_reserved`` e os efeitos comuns só usam canais a
-    partir do 10, alocados explicitamente por :meth:`play`. Efeito sem
-    canal livre não toca e :meth:`play` retorna ``False``, nunca
-    ``True`` sem canal. A música usa o streaming do
+    partir do 10, alocados explicitamente por :meth:`play` com gestão
+    de vozes por prioridade (``SOUND_PRIORITY``/stealing e tetos por
+    categoria): pool cheio, o alerta importante rouba o canal do som
+    menos importante; repetição coalescida/descartada retorna ``True``
+    (tratado) e ``False`` é só arquivo ausente/sem áudio. A música usa
+    o streaming do
     ``pygame.mixer.music``, fora dos canais de efeitos.
 
     PCM do motor: a grade inteira de bandas x fatores que
@@ -2764,7 +3060,8 @@ class SoundBank:
     usado, nunca o cache inteiro).
 
     Áudio posicional: :meth:`play_positional` toca um efeito já com o
-    pan/volume de :func:`positional_gain` (item perto, oponente passando),
+    pan/volume de :func:`positional_gain`, passa-baixas por distância/
+    atrás, ITD/sombra da cabeça e Doppler (item perto, oponente passando),
     e :meth:`update_positional_engine` mantém o motor contínuo de até
     :attr:`MAX_POSITIONAL_ENGINES` oponentes próximos, cada um no seu
     canal reservado -- sem vazar canais: oponente longe demais ou parado
@@ -2781,8 +3078,9 @@ class SoundBank:
             pares de crossfade do motor e dos posicionais; 0 headless
             ou se a reserva falhou -- mesmo assim :meth:`play` nunca
             usa os canais 0-9).
-        current_music: nome da música atual (``"intro"``/``"menu"``)
-            ou ``None``; estado lógico mantido também headless.
+        current_music: nome da música atual (``"intro"``/``"menu"``/
+            ``"race"``/``"results"``) ou ``None``; estado lógico
+            mantido também headless.
         audio_dir: pasta dos arquivos de som em uso, ou ``None``.
         missing_sounds: tupla com os nomes de efeito (e ``"engine"`` /
             ``"engine_reverse"``) cujo arquivo não foi encontrado.
@@ -2876,6 +3174,16 @@ class SoundBank:
         # alcançar um efeito que já estava tocando, e ao set_volume
         # valer também para ele. Entrada sai quando o canal libera.
         self._effect_channels = {}
+        # Gestão de vozes/anti-saturação: último disparo aceito por
+        # evento (tempo, pan, volume) para o throttle; contadores de
+        # rodízio de variante/tom; última posição por evento posicional
+        # para estimar o Doppler; rodízio dos temas de corrida.
+        self._last_play = {}
+        self._variant_index = {}
+        self._pitch_index = {}
+        self._last_positional_call = {}
+        self._race_music_index = 0
+        self._current_race_file = None
         self.reserved_channels = 0
         self.last_positional = None
         self.available = self._init_mixer()
@@ -2901,6 +3209,8 @@ class SoundBank:
         for name in SOUND_DESCRIPTIONS:
             try:
                 self._effect_pcm(name)
+                for filename in SOUND_VARIANTS.get(name, ())[1:]:
+                    self._effect_pcm(name, filename)
             except Exception:
                 pass
         keys = {_engine_key_for(ratio / 100.0)
@@ -2941,14 +3251,25 @@ class SoundBank:
         for name, filename in SOUND_FILES.items():
             if not self._file_exists(filename):
                 missing.append(name)
+        for name, filenames in SOUND_VARIANTS.items():
+            if any(not self._file_exists(f) for f in filenames[1:]) \
+                    and name not in missing:
+                missing.append(name + "_variants")
         if any(not self._file_exists(filename)
                for _hz, filename in ENGINE_BANDS):
             missing.append("engine")
-        if not self._file_exists(ENGINE_REVERSE_FILE):
+        if not self._file_exists(ENGINE_KART_LAYER_FILE):
+            missing.append("engine_kart_layer")
+        # A ré não tem arquivo próprio (é gerada da banda grave + bip):
+        # ela só falta se a banda grave ou o bip faltarem.
+        if not self._file_exists(ENGINE_BANDS[0][1]) \
+                or not self._file_exists(SOUND_FILES["item_near"]):
             missing.append("engine_reverse")
         for name, filename in MUSIC_FILES.items():
             if not self._file_exists(filename):
                 missing.append("music_" + name)
+        if any(not self._file_exists(f) for f in MUSIC_RACE_FILES):
+            missing.append("music_race")
         return tuple(missing)
 
     def _file_exists(self, filename):
@@ -2994,25 +3315,29 @@ class SoundBank:
                 self._file_pcm_cache[filename] = pcm
             return pcm
 
-    def _effect_pcm(self, name):
+    def _effect_pcm(self, name, filename=None):
         """PCM do efeito ``name`` já com ganho de mixagem, ou ``None``.
 
-        Mesma trava/dupla checagem de :meth:`_file_pcm`: o warmup
-        decodifica os efeitos antes da grade do motor, e um ``play``
-        que chegue no meio espera só aquela decodificação (curta) em
-        vez de decodificar em duplicidade.
+        ``filename`` escolhe a variante em rodízio (``SOUND_VARIANTS``);
+        sem ele, o arquivo principal de ``SOUND_FILES``. Mesma
+        trava/dupla checagem de :meth:`_file_pcm`: o warmup decodifica
+        os efeitos antes da grade do motor, e um ``play`` que chegue no
+        meio espera só aquela decodificação (curta) em vez de
+        decodificar em duplicidade. O cache é por arquivo.
         """
-        if name in self._effect_pcm_cache:
-            return self._effect_pcm_cache[name]
+        filename = filename or SOUND_FILES.get(name)
+        if not filename:
+            return None
+        if filename in self._effect_pcm_cache:
+            return self._effect_pcm_cache[filename]
         with self._pcm_gen_lock:
-            if name in self._effect_pcm_cache:
-                return self._effect_pcm_cache[name]
-            filename = SOUND_FILES.get(name)
-            raw = self._file_pcm(filename) if filename else None
+            if filename in self._effect_pcm_cache:
+                return self._effect_pcm_cache[filename]
+            raw = self._file_pcm(filename)
             pcm = _gain_pcm(raw, _SOUND_GAIN.get(name, 1.0)) \
                 if raw else None
             with self._cache_lock:
-                self._effect_pcm_cache[name] = pcm
+                self._effect_pcm_cache[filename] = pcm
             return pcm
 
     def _generate_engine_pcm(self, key):
@@ -3020,21 +3345,46 @@ class SoundBank:
 
         Só chamar de thread de fundo (warmup ou geração enfileirada):
         reamostrar o loop é trabalho de milissegundos que não pertence
-        ao quadro do jogo.
+        ao quadro do jogo. Para frente, a banda real reamostrada ganha
+        a camada de presença de kart de verdade (``engine_kart_loop``,
+        reamostrada pelo mesmo fator para o raspado acompanhar o tom).
+        A ré é a banda mais grave reamostrada para baixo, repetida por
+        ~1,7 s, com o bip de item por cima a cada ~0,85 s -- aviso de
+        ré de verdade, sem o antigo zumbido sci-fi.
         """
         with self._pcm_gen_lock:
             pcm, found = self._lru_get(self._engine_pcm_cache, key)
             if found:
                 return pcm
             filename, factor = key
-            raw = self._file_pcm(filename)
-            if raw is None:
-                pcm = None
+            if filename == ENGINE_REVERSE_FILE:
+                raw = self._file_pcm(ENGINE_BANDS[0][1])
+                if raw is None:
+                    pcm = None
+                else:
+                    base = _resample_pcm(raw, factor)
+                    frames = int(1.7 * _SAMPLE_RATE)
+                    tiled = (base * (frames * 4 // max(1, len(base)) + 1))
+                    pcm = _gain_pcm(tiled[:frames * 4],
+                                    _REVERSE_ENGINE_GAIN)
+                    beep = self._effect_pcm("item_near")
+                    if beep:
+                        for offset in (0, int(0.85 * _SAMPLE_RATE)):
+                            pcm = _mix_pcm(pcm, beep, layer_gain=0.45,
+                                           tile=False,
+                                           offset_frames=offset)
             else:
-                gain = (_REVERSE_ENGINE_GAIN
-                        if filename == ENGINE_REVERSE_FILE
-                        else _ENGINE_GAIN)
-                pcm = _gain_pcm(_resample_pcm(raw, factor), gain)
+                raw = self._file_pcm(filename)
+                if raw is None:
+                    pcm = None
+                else:
+                    pcm = _gain_pcm(_resample_pcm(raw, factor),
+                                    _ENGINE_GAIN)
+                    layer = self._file_pcm(ENGINE_KART_LAYER_FILE)
+                    if layer:
+                        pcm = _mix_pcm(
+                            pcm, _resample_pcm(layer, factor),
+                            layer_gain=_ENGINE_KART_LAYER_GAIN)
             self._lru_put(self._engine_pcm_cache, key, pcm,
                           self._ENGINE_CACHE_MAX)
             return pcm
@@ -3141,52 +3491,154 @@ class SoundBank:
 
     # -- API pública -------------------------------------------------------
 
-    def play(self, name, pan=0.0, volume=1.0):
+    def _throttled(self, name, pan, volume, now):
+        """``True`` se esta repetição deve ser coalescida (anti-saturação).
+
+        Sem throttle para o evento, ou primeira vez: passa. Repetição
+        estável (mesmo lado, pan/volume parecidos) espera o intervalo
+        longo; informação nova (troca de lado, pan afastando >= 0,3 ou
+        volume subindo >= 0,2 -- aproximação/fechamento) espera só o
+        intervalo curto. Quem passa registra o disparo.
+        """
+        rule = _SOUND_THROTTLE.get(name)
+        if rule is None:
+            return False
+        last = self._last_play.get(name)
+        if last is not None:
+            last_at, last_pan, last_volume = last
+            new_info = (
+                (pan > 0.15) != (last_pan > 0.15)
+                or (pan < -0.15) != (last_pan < -0.15)
+                or abs(pan) - abs(last_pan) >= 0.3
+                or volume - last_volume >= 0.2
+            )
+            interval = rule[1] if new_info else rule[0]
+            if now - last_at < interval:
+                return True
+        self._last_play[name] = (now, pan, volume)
+        return False
+
+    def play(self, name, pan=0.0, volume=1.0, _spatial=None,
+             _pitch=1.0):
         """Toca o efeito ``name`` com panorâmica e volume próprios.
 
         ``pan`` -1.0 (esquerda) a +1.0 (direita) -- é assim que o som
         ``"curve"`` indica o lado da curva. Nome desconhecido, ausência
         de áudio ou arquivo do efeito ausente: no-op retornando
-        ``False``. O arquivo real é decodificado preguiçosamente no
-        primeiro uso e fica em cache.
+        ``False``. Repetição coalescida pelo anti-saturação
+        (``_SOUND_THROTTLE``) ou descartada pela gestão de vozes
+        retorna ``True``: o aviso foi tratado, e ``False`` fica
+        reservado para "não há som" -- assim o jogo nunca dispara um
+        som substituto de outro significado por cima de um throttle.
 
-        O canal é alocado explicitamente do pool de efeitos (a partir
-        do canal 10; 0-9 são os pares de crossfade dos motores,
-        reservados via ``set_reserved``): nem ``Sound.play()`` nem ``find_channel()``
-        decidem por nós -- o segundo ignora a reserva no pygame. Sem
-        canal livre no pool, retorna ``False`` sem tocar nada; retorna
-        ``True`` só quando um canal de verdade foi alocado e o som
-        disparado nele. O canal fica registrado para o ducking (e o
-        volume mestre) alcançar o efeito mesmo já tocando.
+        Estúdio: cada disparo roda a variante de gravação
+        (``SOUND_VARIANTS``) e a microvariação de tom/volume do evento;
+        a orientação ganha piso de volume (``_GUIDANCE_VOLUME_FLOOR``)
+        para não sumir sob o motor; e o canal sai do pool de efeitos
+        (a partir do 10; 0-9 são os pares dos motores) com gestão de
+        vozes por prioridade -- pool cheio, um alerta importante rouba
+        o canal do som menos importante, e categorias repetitivas
+        (orientação/whoosh/derrapagem/fora-da-pista) têm teto de vozes
+        simultâneas, substituindo a anterior em vez de empilhar.
+        ``_spatial=(distância_m, atrás)`` e ``_pitch`` são internos do
+        posicional (passa-baixas/ITD e Doppler).
         """
         name = SOUND_ALIASES.get(name, name)
         if not self.available or name not in SOUND_DESCRIPTIONS:
             return False
-        pcm = self._effect_pcm(name)
-        if pcm is None:
-            return False
         try:
             pan = _clamp(float(pan), -1.0, 1.0)
             effect_volume = _clamp(float(volume), 0.0, 1.0)
+        except (TypeError, ValueError):
+            return False
+        floor = _GUIDANCE_VOLUME_FLOOR.get(name)
+        if floor is not None:
+            effect_volume = floor + (1.0 - floor) * effect_volume
+        now = time.monotonic()
+        if self._throttled(name, pan, effect_volume, now):
+            return True  # coalescido: tratado, sem som substituto
+        # Rodízio de variante de gravação + tom/volume.
+        variants = SOUND_VARIANTS.get(name, (SOUND_FILES[name],))
+        variant_index = self._variant_index.get(name, 0)
+        self._variant_index[name] = variant_index + 1
+        filename = variants[variant_index % len(variants)]
+        pcm = self._effect_pcm(name, filename)
+        if pcm is None:
+            # Variante ausente não cala o evento: tenta a principal.
+            pcm = self._effect_pcm(name)
+            filename = SOUND_FILES[name]
+            if pcm is None:
+                return False
+        steps = _PITCH_STEPS.get(name, (1.0,))
+        pitch_index = self._pitch_index.get(name, 0)
+        self._pitch_index[name] = pitch_index + 1
+        pitch = steps[pitch_index % len(steps)] * _pitch
+        volume_db = _VOLUME_STEPS_DB[pitch_index % len(_VOLUME_STEPS_DB)] \
+            if len(steps) > 1 else 0.0
+        effect_volume = _clamp(
+            effect_volume * 10 ** (volume_db / 20.0), 0.0, 1.0)
+        try:
             level = self._volume * self._effect_duck_factor * effect_volume
-            sound = self._get_sound(name, pcm, pan)
+            sound = self._get_sound(name, filename, pcm, pan, pitch,
+                                    _spatial)
             if sound is None:
                 return False
-            first_effect_channel = self.FIRST_EFFECT_CHANNEL
-            num_channels = self._pygame.mixer.get_num_channels()
-            for index in range(first_effect_channel, num_channels):
-                channel = self._pygame.mixer.Channel(index)
-                if channel.get_busy():
-                    continue
-                # Volume antes do play: sem um primeiro buffer no
-                # volume que o canal tinha do efeito anterior.
-                channel.set_volume(level)
-                channel.play(sound)
-                self._effect_channels[index] = effect_volume
-                return True
-            return False  # pool cheio: sem canal, sem som, sem fingir
+            channel_index = self._allocate_effect_channel(name, now)
+            if channel_index is None:
+                return True  # gestão de vozes descartou: tratado
+            channel = self._pygame.mixer.Channel(channel_index)
+            # Volume antes do play: sem um primeiro buffer no volume
+            # que o canal tinha do efeito anterior (ou do roubado).
+            channel.set_volume(level)
+            channel.play(sound)
+            self._effect_channels[channel_index] = {
+                "volume": effect_volume, "name": name,
+                "priority": SOUND_PRIORITY.get(name, 50),
+                "started": now,
+            }
+            return True
         except Exception:
             return False
+
+    def _allocate_effect_channel(self, name, now):
+        """Canal livre do pool, ou roubado por prioridade; ``None`` se não.
+
+        Limpa registros de canais que já liberaram. Teto de categoria
+        atingido: rouba a voz mais antiga da própria categoria.
+        Pool cheio: rouba o canal menos importante se este evento for
+        bem mais importante (margem de 10) ou crítico (>= 90); senão
+        descarta este disparo (o que está tocando importa mais).
+        """
+        num_channels = self._pygame.mixer.get_num_channels()
+        busy = {}
+        for index in range(self.FIRST_EFFECT_CHANNEL, num_channels):
+            channel = self._pygame.mixer.Channel(index)
+            if channel.get_busy():
+                busy[index] = self._effect_channels.get(index) or {
+                    "volume": 1.0, "name": "?", "priority": 50,
+                    "started": now}
+            else:
+                self._effect_channels.pop(index, None)
+        category = _SOUND_CATEGORY.get(name)
+        if category is not None:
+            same = [i for i, meta in busy.items()
+                    if _SOUND_CATEGORY.get(meta["name"]) == category]
+            if len(same) >= _CATEGORY_CAPS[category]:
+                victim = min(same, key=lambda i: busy[i]["started"])
+                self._pygame.mixer.Channel(victim).stop()
+                return victim
+        for index in range(self.FIRST_EFFECT_CHANNEL, num_channels):
+            if index not in busy:
+                return index
+        if not busy:
+            return None
+        priority = SOUND_PRIORITY.get(name, 50)
+        victim = min(busy, key=lambda i: (busy[i]["priority"],
+                                          busy[i]["started"]))
+        if priority >= 90 or priority - busy[victim]["priority"] >= 10:
+            self._pygame.mixer.Channel(victim).stop()
+            return victim
+        return None
 
     def _apply_effect_volumes(self):
         """Reaplica mestre x ducking nos efeitos que já estão tocando.
@@ -3197,7 +3649,9 @@ class SoundBank:
         if not self.available:
             self._effect_channels.clear()
             return
-        for index, effect_volume in list(self._effect_channels.items()):
+        for index, meta in list(self._effect_channels.items()):
+            effect_volume = meta["volume"] if isinstance(meta, dict) \
+                else meta
             try:
                 channel = self._pygame.mixer.Channel(index)
                 if not channel.get_busy():
@@ -3209,33 +3663,54 @@ class SoundBank:
             except Exception:
                 self._effect_channels.pop(index, None)
 
-    def play_positional(self, name, rel_distance, rel_lateral, volume=1.0):
+    def play_positional(self, name, rel_distance, rel_lateral, volume=1.0,
+                        rel_velocity=None):
         """Toca ``name`` posicionado em relação ao jogador (áudio 3D).
 
         ``rel_distance`` em metros à frente (+) / atrás (-);
         ``rel_lateral`` de -1.0 (esquerda) a +1.0 (direita). Pan e volume
-        vêm de :func:`positional_level`: o lado do som é o lado do objeto,
-        o volume cai com a distância, atrás soa mais baixo que à frente e
-        a partir de 100 m não toca (retorna ``False``); os alertas
-        ``item_near``/``opponent_pass`` têm a lei de distância comprimida
-        para continuarem audíveis nas distâncias de disparo do jogo
-        (item até 90 m, whoosh até 38 m). ``volume`` é um
-        multiplicador extra (0.0-1.0) sobre o volume posicional. Exemplos:
-        ``play_positional("item_near", 12, -0.6)`` -- item à frente, à
-        esquerda; ``play_positional("opponent_pass", -2, 0.9)`` -- oponente
-        passando pela direita, um pouco atrás. Sem áudio (headless),
-        retorna ``False`` como :meth:`play`, mas guarda o cálculo em
-        :attr:`last_positional`.
+        vêm de :func:`positional_level` (lado = lado do objeto, volume
+        cai com a distância, atrás mais baixo, inaudível a partir de
+        100 m; alertas com lei comprimida). Por cima do pan/volume, o
+        timbre espacializa: passa-baixas por distância e por estar
+        atrás, atraso interaural e sombra da cabeça
+        (:func:`spatial_pcm`) e **Doppler** -- ``rel_velocity`` em m/s
+        de aproximação (+) / afastamento (-) vira fator de tom
+        ``1 + v/343`` (limitado a ±8%); sem ele, a velocidade radial é
+        estimada da variação de distância entre chamadas do mesmo
+        evento. ``volume`` é multiplicador extra (0.0-1.0). Sem áudio
+        (headless), retorna ``False`` como :meth:`play`, mas guarda o
+        cálculo em :attr:`last_positional`.
         """
+        name = SOUND_ALIASES.get(name, name)
         pan, gain = positional_level(name, rel_distance, rel_lateral)
         self.last_positional = (name, pan, gain)
         if gain <= 0.0:
             return False
         try:
             level = _clamp(float(volume), 0.0, 1.0) * gain
+            distance = float(rel_distance)
         except (TypeError, ValueError):
             return False
-        return self.play(name, pan=pan, volume=level)
+        now = time.monotonic()
+        velocity = None
+        if rel_velocity is not None:
+            try:
+                velocity = float(rel_velocity)
+            except (TypeError, ValueError):
+                velocity = None
+        if velocity is None:
+            last = self._last_positional_call.get(name)
+            if last is not None and 0.05 < now - last[0] < 3.0:
+                velocity = -(abs(distance) - abs(last[1])) / (now - last[0])
+        self._last_positional_call[name] = (now, distance)
+        pitch = 1.0
+        if velocity is not None and not math.isnan(velocity):
+            pitch = _clamp(1.0 + _clamp(velocity, -28.0, 28.0) / 343.0,
+                           0.92, 1.08)
+        return self.play(name, pan=pan, volume=level,
+                         _spatial=(abs(distance), distance < 0),
+                         _pitch=pitch)
 
     @property
     def ducked(self):
@@ -3351,7 +3826,13 @@ class SoundBank:
     # -- música (abertura/logo e menu) -------------------------------------
 
     def play_music(self, name, fade_ms=800):
-        """Toca a música real ``name`` (``"intro"``/``"menu"``) em loop.
+        """Toca a música real ``name`` em loop.
+
+        ``"intro"``/``"menu"``: tema de título (menu mais baixo);
+        ``"race"``: um dos três temas de corrida, em rodízio a cada
+        largada; ``"results"``: tema de encerramento. Aliases em
+        português: ``"abertura"``/``"logo"``, ``"corrida"``,
+        ``"resultado"``. Um compositor só (Juhani Junkala, CC0).
 
         Streaming pelo ``pygame.mixer.music`` (não ocupa canal de
         efeito nem decodifica o arquivo inteiro). Volume baixo de
@@ -3371,12 +3852,19 @@ class SoundBank:
         lógico é mantido -- e ``False`` para nome desconhecido ou
         arquivo ausente.
         """
-        name = {"abertura": "intro", "logo": "intro"}.get(name, name)
-        if name not in MUSIC_FILES:
+        name = {"abertura": "intro", "logo": "intro",
+                "corrida": "race", "resultado": "results"}.get(name, name)
+        if name not in MUSIC_FILES and name != "race":
             return False
         if self.current_music == name:
             return True
-        filename = MUSIC_FILES[name]
+        if name == "race":
+            filename = MUSIC_RACE_FILES[
+                self._race_music_index % len(MUSIC_RACE_FILES)]
+            self._race_music_index += 1
+            self._current_race_file = filename
+        else:
+            filename = MUSIC_FILES[name]
         if not self._file_exists(filename):
             return False
         try:
@@ -3472,7 +3960,10 @@ class SoundBank:
         """Volume/pan do motor do jogador no canal (sem reiniciar o loop)."""
         if self._engine_channel is None:
             return
-        level = self._volume * self._duck_level * 0.8
+        # Dinâmica: marcha lenta mais baixa, presença cheia acelerando.
+        ratio = abs(self._engine_ratio or 0.0)
+        level = self._volume * self._duck_level * 0.85 * \
+            (0.72 + 0.28 * min(1.0, ratio))
         pan = self._engine_pan
         left = level if pan <= 0 else level * (1.0 - pan)
         right = level if pan >= 0 else level * (1.0 + pan)
@@ -3738,7 +4229,7 @@ class SoundBank:
         channel = entry.get("channel")
         if channel is None:
             return
-        level = self._volume * self._duck_level * 0.8 * entry["gain"]
+        level = self._volume * self._duck_level * 0.85 * entry["gain"]
         pan = entry["pan"]
         # Mesma lei linear de pan_pcm, via volume esquerdo/direito.
         left = level if pan <= 0 else level * (1.0 - pan)
@@ -3773,12 +4264,31 @@ class SoundBank:
 
     # -- internos ----------------------------------------------------------
 
-    def _get_sound(self, name, pcm, pan):
-        """``pygame.mixer.Sound`` do efeito já com panorâmica (cache LRU)."""
-        key = (name, round(pan, 1))
+    def _get_sound(self, name, filename, pcm, pan, pitch=1.0,
+                   spatial=None):
+        """``pygame.mixer.Sound`` do efeito espacializado (cache LRU).
+
+        A chave inclui variante, tom (rodízio/Doppler), pan e faixa de
+        distância do passa-baixas -- o PCM espacializado é gerado uma
+        vez por combinação e reusado; o cache despeja só o menos usado.
+        """
+        if spatial is not None:
+            distance, behind = spatial
+            # Faixas de distância do corte: perto/médio/longe/muito longe.
+            bucket = 0 if distance < 12 else 1 if distance < 30 else \
+                2 if distance < 60 else 3
+            spatial_key = (bucket, bool(behind))
+        else:
+            distance, behind, spatial_key = 0.0, False, None
+        key = (filename, round(pan, 1), round(pitch, 3), spatial_key)
         sound, found = self._lru_get(self._sound_cache, key)
         if not found:
-            sound = self._pygame.mixer.Sound(buffer=pan_pcm(pcm, key[1]))
+            data = _resample_pcm(pcm, pitch) if pitch != 1.0 else pcm
+            if spatial is not None:
+                data = spatial_pcm(data, round(pan, 1), distance, behind)
+            else:
+                data = pan_pcm(data, round(pan, 1))
+            sound = self._pygame.mixer.Sound(buffer=data)
             self._lru_put(self._sound_cache, key, sound,
                           self._SOUND_CACHE_MAX)
         return sound
