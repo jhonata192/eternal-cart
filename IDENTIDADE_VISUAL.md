@@ -20,13 +20,15 @@ listas em texto puro, sem tabelas nem imagens.
 
 - Nome: Eternal Cart. "Eternal" é a corrida que nunca acaba, a vontade de
   correr mais uma volta; "Cart" é o kart, escrito com C de propósito.
-- Símbolo: um kart de perfil, em silhueta simples e grande (rodas,
-  carroceria baixa, banco/tronco encostados no capacete branco de
-  viseira em cunha), correndo sobre a volta infinita — fita de pista
-  em forma de infinito, metade ciano (o jogador) e metade dourada (a
-  vitória). É o sinal gráfico do "eternal": sempre mais uma volta. O
-  símbolo funciona sozinho, sem o nome, do ícone de 512 pixels até o
-  de 16, inclusive em tinta única.
+- Símbolo (v6): um kart de perfil, em silhueta simples e grande
+  (rodas, carroceria baixa, banco alto, tronco e capacete branco de
+  faixa dourada e viseira em cunha), correndo ACIMA da volta infinita
+  — fita de pista em forma de infinito no terço inferior, metade
+  ciano (o jogador) e metade dourada (a vitória), com uma fresta de
+  fundo visível entre as rodas e a fita: nenhum arco funde com roda
+  ou capacete, nem a 64 pixels. É o sinal gráfico do "eternal":
+  sempre mais uma volta. O símbolo funciona sozinho, sem o nome, do
+  ícone de 512 pixels até o de 16, inclusive em tinta única.
 - Frase de assinatura: "Corrida acessível para todos". Ela resume o jogo:
   quem enxerga vê a corrida pseudo-3D completa e quem não enxerga dirige
   pelo som posicional e pela voz, na mesma corrida.
@@ -63,12 +65,14 @@ Lockups oficiais:
   largura.
 - Compacto horizontal: símbolo à esquerda, só o nome à direita, slogan
   embaixo do nome quando couber legível. É o lockup das faixas largas e
-  baixas do jogo: menu principal (580 por 158) e primeira abertura (500
-  por 154) na janela de 1024 por 720. Função: `draw_logo_compact`, ou
+  baixas do jogo: menu principal (580 por 158) e primeira abertura
+  (612 por 112, sem slogan, nome maior que a pergunta da tela) na
+  janela de 1024 por 720. Função: `draw_logo_compact`, ou
   `draw_logo`, que escolhe o compacto sozinho quando a proporção do
   retângulo é de 2,6 para 1 ou mais. Tamanho mínimo recomendado: 300
   por 84.
-- Símbolo isolado: só a volta infinita, proporção 2 para 1. Para ícone,
+- Símbolo isolado: kart sobre a volta infinita, proporção de cerca de
+  1,6 para 1 (altura de 62 por cento da largura). Para ícone,
   avatar, favicon e marca d'água. Função: `draw_symbol`. Abaixo de 64
   pixels de largura ela usa automaticamente a versão simplificada (fita
   mais grossa, sem tracejado nem viaduto), legível a 32 e 16 pixels.
@@ -89,12 +93,14 @@ Variantes de cor, pelo parâmetro `variant`:
 
 Regras de uso, sem exceção:
 
-- Slogan nunca abaixo de 25 pixels de fonte. Se o slogan "CORRIDA
-  ACESSÍVEL PARA TODOS" não couber nesse tamanho dentro do retângulo,
-  ele é omitido — nunca encolhido nem reduzido por escala depois de
-  renderizado. Nos tamanhos reais do menu (580 por 158) e da primeira
-  tela (500 por 154) ele cabe e aparece; em faixas menores, some e o
-  nome continua legível.
+- Slogan nunca abaixo de 25 pixels REAIS de caixa-alta medidos no
+  desenho. A freesansbold embutida rende caixa-alta de cerca de
+  metade do tamanho nominal, então o mínimo é 50 de fonte nominal
+  (`LOGO_MIN_SLOGAN_SIZE`). Se o slogan "CORRIDA ACESSÍVEL PARA
+  TODOS" não couber nesse tamanho dentro do retângulo, ele é omitido
+  — nunca encolhido nem reduzido por escala depois de renderizado.
+  Nos tamanhos reais do menu e da primeira tela ele não cabe honesto
+  e some; aparece só nos lockups grandes de divulgação.
 - Nunca branco sobre céu, nuvem ou sol sem painel. Branco sobre o céu
   claro do Vale do Eco tem contraste de apenas 1,4 para 1. Por isso a
   variante colorida desenha um painel azul-marinho embutido atrás do
@@ -108,18 +114,18 @@ Regras de uso, sem exceção:
   por cento da largura do símbolo (o painel embutido já inclui esse
   respiro por dentro). Não encoste texto, borda de tela ou outro
   desenho no logo.
-- Não distorça: o símbolo mantém a proporção 2 para 1 e o nome não é
+- Não distorça: o símbolo mantém a proporção de 1,6 para 1 e o nome não é
   esticado. Para caber num espaço diferente, mude o retângulo e deixe
   `draw_logo` escolher o lockup pela proporção.
 - Não recolorir fora das variantes, não trocar a ordem das metades do
   símbolo (ciano à esquerda, dourado à direita) e não acrescentar
   elementos ao lockup.
 
-O ícone do jogo (`draw_icon`) é o símbolo inclinado ocupando cerca de 88
-por cento da largura do quadro, sobre azul-marinho de ponta a ponta, com
-moldura dourada e faixa quadriculada na base a partir de 96 pixels. Em
-48, 32 e 16 pixels vale a versão simplificada: símbolo mais grosso, sem
-quadriculado. Os arquivos `assets/icone.png` (512) e
+O ícone do jogo (`draw_icon`) é o símbolo ocupando 98 por cento da
+largura do quadro, sobre azul-marinho de ponta a ponta, com moldura
+ciano a partir de 64 pixels e faixa quadriculada na base a partir de
+48. Em 48, 32 e 16 pixels vale a versão simplificada: fita mais
+grossa e kart mais bold, legível sem virar borrão. Os arquivos `assets/icone.png` (512) e
 `assets/icone-256.png` até `assets/icone-16.png` são gerados um a um
 nesses tamanhos — a versão pequena é desenhada simplificada, não é só
 redução da grande.
@@ -205,11 +211,15 @@ ultrapassagens e posições pelo nome.
   palavra, sem inclinação. É desenho, não outra fonte.
 - Peso: negrito em títulos, HUD e menus. Texto comum também é grande;
   neste jogo, legibilidade vale mais que elegância.
-- Tamanhos de referência na janela lógica de 1024 por 720: título de tela
-  por volta de 84, número grande do HUD (posição e velocidade) por volta
-  de 64 a 84, opção de menu por volta de 44, texto de apoio por volta de
-  32 a 36 e rótulo pequeno nunca abaixo de 25. O slogan do logo segue a
-  mesma regra: abaixo de 25, é omitido.
+- Medição honesta: a freesansbold rende caixa-alta de cerca de metade
+  do tamanho nominal (fonte 50 desenha letra maiúscula de 25 pixels).
+  Por isso os tamanhos desta identidade são declarados em pixels
+  REAIS de caixa-alta medidos no desenho de 1024 por 720, com o
+  nominal entre parênteses. Sistema da tela inicial (v6): logo 35
+  (nominal 70), pergunta 28 (56), título dos cartões 32 (64) e todo
+  texto secundário — descrição, etiqueta, alerta, rodapé e letras das
+  teclas S/N — com pelo menos 25 reais (50 nominal). O slogan do logo
+  segue a mesma regra: abaixo de 25 reais, é omitido.
 - Caixa: títulos e rótulos em maiúsculas; frases e nomes de piloto em
   caixa normal, com acentos corretos em português.
 - Todo texto sobre fundo colorido leva contorno escuro ou painel
@@ -359,17 +369,29 @@ se move sozinho, devagar, atrás do logo.
   e chegada ganham a faixa quadriculada de `draw_checkered_strip`.
 - Resultados: painel com a classificação em texto grande, o kart do
   jogador em destaque com `draw_kart` e a posição final falada por voz.
-- Tela inicial (v5): cena hero noturna em perspectiva única — céu com
-  lua no topo-direita, pórtico de largada, refletores com luz suave,
-  barreira de pneus e três karts de costas plantados nos boxes de
-  largada pintados no asfalto, com sombra de contato, capacete de cor
-  própria e placa de número em todos. Anatomia de kart de verdade, sem
-  asa de Fórmula 1. Logo e pergunta no topo-esquerda; nota de sem voz
-  em pílula opaca de alto contraste. Abaixo da linha da prateleira, os
-  cartões SIM/NÃO têm o mesmo tamanho e a mesma grade interna (ícone,
-  título, explicação, tecla S/N e pílula inferior do mesmo peso), e o
-  foco é um único anel dourado grosso ao redor do cartão selecionado,
-  sem cantoneiras nem borda dupla. Nenhum texto abaixo de 25 px.
+- Tela inicial (v6): cena hero noturna em perspectiva de ponto de
+  fuga único (720, 286) — céu com gradiente e névoa no horizonte, lua
+  no topo-direita, pórtico íntegro de dois suportes com base no chão
+  e painel sólido sem hachura, refletor à direita com cone e poça de
+  luz, pilhas de pneus plantadas na grade e três karts de costas em
+  ordem de largada plausível (1 à frente, 2 atrás à esquerda, 3 atrás
+  no centro), distribuídos pela largura da pista, com escala e sombra
+  de contato da mesma grade e margem de pista à frente do kart do
+  jogador, que termina inteiro acima da prateleira da interface
+  (448). Anatomia de kart de verdade: banco com encosto, ombros e
+  braços dobrados até o volante visível, motor e escapamento atrás do
+  banco, pneus traseiros com banda de rodagem e sem cubo lateral,
+  placa montada no para-choque, pescoço entre capacete e ombros, sem
+  cinto em "V" e sem asa. Logo maior que a pergunta no
+  topo-esquerda; alerta de sem voz em coral (dourado é só foco e
+  marca), contido na coluna da interface, explicando que o SIM usa
+  NVDA/Orca. Cartões SIM/NÃO com o mesmo tamanho, grade e peso (o
+  NÃO sem aparência de desabilitado), ícones no mesmo sistema e
+  centrados, teclas S/N integradas ao canto, etiqueta de texto neutra
+  sem pílula-botão e um único sinal de foco: anel dourado grosso com
+  aba triangular, óbvio também em escala de cinza. Rodapé com três
+  comandos grandes. Todo texto secundário com pelo menos 25 pixels
+  reais de caixa-alta e contraste medido acima de 8,8 para 1.
 
 ## 9. Guia de integração para o desenvolvedor do cliente
 
@@ -389,10 +411,10 @@ Chamadas por tela, na janela lógica de 1024 por 720:
   superfície com `art.draw_icon(superficie, (0, 0, 64, 64))` (ou
   carregando `assets/icone-64.png`). Hoje o jogo não chama `set_icon` e
   a janela fica com o ícone padrão do pygame.
-- Primeira abertura: `art.draw_background(tela, 0, offset=tempo)` e
-  `art.draw_logo(tela, (262, 4, 500, 154))`. O lockup compacto com
-  painel entra sozinho; o slogan aparece porque cabe acima de 25
-  pixels.
+- Primeira abertura: `art.draw_hero_scene(tela)` e o lockup compacto
+  sem painel e sem slogan em (36, 10, 612, 112), maior que a pergunta
+  da tela; os cartões SIM/NÃO e o rodapé vivem abaixo da prateleira
+  da cena (448), como descrito na seção 8.
 - Menu principal: fundo vivo do Vale do Eco e
   `art.draw_logo(tela, (222, 6, 580, 158))`. Opções do menu sobre
   `art.draw_hud_panel(tela, retangulo, title="Menu")`. Não peça alfa
