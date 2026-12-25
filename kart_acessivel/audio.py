@@ -51,7 +51,7 @@ Detalhes completos na docstring de :class:`Speech`. A acessibilidade pode ser de
 ``Speech.set_enabled(False)``; ``speak(..., force=True)`` fala mesmo assim,
 para a primeira tela poder perguntar se o jogador quer acessibilidade.
 
-Headroom: pico por voz <= -6 dBFS (``_PEAK_LIMIT`` = 0,50),
+Headroom: pico por voz <= -7,1 dBFS (``_PEAK_LIMIT`` = 0,44),
 compensação dinâmica 1/sqrt(vozes) contando motor, música, motores
 posicionais, loops e efeitos (orientação com compensação mais leve
 + sidechain que abaixa motor/música por ~0,3 s) e tetos de canal
@@ -160,8 +160,13 @@ coalescência de repetições, loops contínuos por estado
 (skid/offroad), tetos por evento/categoria e stealing que nunca
 rouba prioridade >= à do invasor, com fades de 6-8 ms em todo
 corte. Posicional: pan (animado na passagem), lei de distância com
->= 10 dB entre perto e longe no ping, passa-baixas de um polo real
-por distância/atrás, ITD/sombra e Doppler por objeto.
+>= 10 dB entre perto e longe no ping, passa-baixas simétrico de um
+polo real por distância/atrás (lateralidade só no canal, sem
+sombra/ITD de um lado embutidos no PCM cacheado) e Doppler por
+objeto quantizado na grade aquecida. Warmup essencial primeiro,
+vetorizado com audioop e cedendo CPU: sem numpy (o bundle Linux o
+exclui) a prontidão essencial e a grade completa cabem em poucos
+segundos, e nenhum PCM é gerado no quadro.
 """
 
 from __future__ import annotations
@@ -255,13 +260,13 @@ __all__ = [
 _SAMPLE_RATE = 44100
 _MAX_SAMPLE = 32767
 
-#: Teto de pico de qualquer som depois do ganho: 0,50 do fundo de
+#: Teto de pico de qualquer som depois do ganho: 0,44 do fundo de
 #: escala (-6,0 dBFS). O pygame não tem limitador de barramento, então
 #: o headroom é por voz (arquivos masterizados com pico <= ~-7 dBFS,
 #: teto de -6 dBFS no PCM) mais compensação dinâmica de ganho pela
 #: quantidade de vozes simultâneas em ``play`` (1/sqrt(n)) e tetos de
 #: vozes por evento/categoria -- a soma plausível não clipa.
-_PEAK_LIMIT = 0.50
+_PEAK_LIMIT = 0.44
 _PEAK_SAMPLE = int(_PEAK_LIMIT * _MAX_SAMPLE)
 
 #: Descrição de cada som, em português, para tutorial/README.
@@ -382,13 +387,15 @@ MUSIC_FILES = {
 MUSIC_RACE_FILES = ("music_race_1.ogg", "music_race_2.ogg",
                     "music_race_3.ogg")
 
-#: Ganho de cada música sobre o volume mestre, calculado do RMS medido
-#: dos arquivos (título -13,3 dB, fases ~-13,8 dB, encerramento
-#: -15,0 dB) para os alvos: abertura ~-19 dB RMS, menu ~-23 dB (antes
-#: -33,7 dB: enterrada), corrida ~-25 dB (presente sob o motor, sem
-#: competir com orientação/voz) e resultado ~-20 dB. Sob a voz, o
-#: ducking derruba mais ~10,5 dB.
-MUSIC_GAIN = {"intro": 0.60, "menu": 0.38, "race": 0.36, "results": 0.62}
+#: Ganho de cada música sobre o volume mestre, calculado do RMS real
+#: medido dos arquivos decodificados (título -15,6 dB, fases de
+#: corrida -20,2/-19,8/-20,1 dB, encerramento -17,8 dB; os valores
+#: antigos citados aqui estavam errados e a corrida saía a -29 dB RMS
+#: no canal, quase subliminar). Alvos no canal: abertura ~-19,5 dB
+#: RMS, menu ~-23,5 dB, corrida ~-25,2 dB (presente sob o motor
+#: ~-23 dB, sem competir com orientação/voz) e resultado ~-20,5 dB.
+#: Sob a voz, o ducking derruba mais ~10,5 dB.
+MUSIC_GAIN = {"intro": 0.64, "menu": 0.40, "race": 0.55, "results": 0.73}
 
 #: RMS alvo (dBFS, volume 1, pan no centro) de cada efeito depois da
 #: masterização de estúdio de 25/12/2026 (compressão suave + limitador
@@ -414,7 +421,7 @@ SOUND_TARGET_RMS_DB = {
 _SOUND_GAIN = {name: 1.0 for name in SOUND_FILES}
 # Orientação/largada acima do motor contínuo (~-22 dB RMS no canal):
 # ganho sobre o arquivo masterizado, pico ainda <= -6 dBFS pelo teto.
-_SOUND_GAIN.update({"curve": 1.30, "item_near": 1.25, "go": 1.25,
+_SOUND_GAIN.update({"curve": 1.30, "item_near": 1.35, "go": 1.25,
                     "countdown": 1.12, "brake_warning": 1.10})
 
 #: Prioridade de voz de cada evento (gestão de vozes/stealing): com o
@@ -465,7 +472,10 @@ _SOUND_THROTTLE = {
     # do bip É informação de proximidade para o jogador cego, então a
     # coalescência só apaga redundância real e preserva a modulação
     # de ritmo (forte/perto rápido, leve/longe lento ou silêncio).
-    "opponent_pass": (2.00, 0.90),
+    # opponent_pass acompanha os pedidos do jogo (0,45 s na passagem,
+    # 0,9/1,4/2,0 s por proximidade): throttle de 2,0 s fazia o
+    # whoosh sumir justamente na ultrapassagem (0,47/s audível).
+    "opponent_pass": (0.42, 0.30),
     "menu_move": (0.07, 0.07),
     "brake_warning": (0.85, 0.45),
 }
@@ -591,6 +601,16 @@ def _resample_pcm(pcm_bytes, factor):
         return pcm_bytes
     if not pcm_bytes or factor <= 0 or abs(factor - 1.0) < 0.005:
         return pcm_bytes
+    if _audioop is not None:
+        # ratecv em C: mesma interpolação linear, ~1 ms em vez de
+        # dezenas de ms do caminho numpy (FFT/índices) ou do laço em
+        # Python. O bundle Linux exclui numpy: este é o caminho que
+        # o jogador ouve, e ele é também o mais rápido aqui.
+        usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
+        out, _state = _audioop.ratecv(
+            pcm_bytes[:usable], 2, 2, _SAMPLE_RATE,
+            max(1, round(_SAMPLE_RATE / factor)), None)
+        return out
     np = _get_numpy()
     if np is not None:
         samples = np.frombuffer(pcm_bytes[:len(pcm_bytes) % 4 * -1 or None],
@@ -605,14 +625,6 @@ def _resample_pcm(pcm_bytes, factor):
         stereo = samples.reshape(frames, 2)
         out = stereo[idx] * (1.0 - frac) + stereo[idx + 1] * frac
         return np.clip(np.rint(out), -32768, 32767).astype("<i2").tobytes()
-    if _audioop is not None:
-        # ratecv em C: mesma interpolação linear, ~0,6 ms em vez de
-        # 90-190 ms do laço em Python (geração de PCM no quadro).
-        usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
-        out, _state = _audioop.ratecv(
-            pcm_bytes[:usable], 2, 2, _SAMPLE_RATE,
-            max(1, round(_SAMPLE_RATE / factor)), None)
-        return out
     samples = _pcm_to_array(pcm_bytes)
     frames = len(samples) // 2
     if frames < 2:
@@ -673,62 +685,112 @@ def pan_pcm(pcm_bytes, pan):
     return _array_to_pcm(samples)
 
 
-def _one_pole_lowpass_channel(samples, channel, frames, cutoff):
-    """Um polo real (IIR) num canal, com anti-alias antes de decimar.
+def _shift_pcm(data, frames):
+    """PCM mono atrasado de ``frames`` quadros (zeros na cabeça)."""
+    if frames <= 0:
+        return data
+    return b"\x00\x00" * frames + data[:len(data) - 2 * frames]
 
-    Fallback sem numpy: média móvel (caixa) de comprimento D como
-    filtro anti-alias antes da decimação por D -- sem ela, a
-    decimação dobrava agudos para dentro da banda (fc=450 Hz
-    atenuava 4,4 kHz só -6 dB, contra -19,8 dB teóricos do polo).
-    Com a caixa, a atenuação em 4,4 kHz passa de -20 dB e a
-    resposta no corte fica a ~0,4 dB dos -3 dB teóricos.
+
+def _lowpass_channel_bytes(data, cutoff):
+    """Um polo real num canal mono (bytes), vetorizado com audioop.
+
+    Sem numpy/scipy (o bundle Linux exclui numpy) o passa-baixas
+    antigo rodava laços Python amostra a amostra: ~200 ms por som
+    de 0,4 s e ~70 s de CPU só na grade espacial do warmup. Aqui:
+
+    - corte alto (alfa >= 0,22): convolução truncada da resposta ao
+      impulso exponencial do polo, ``alfa*(1-alfa)^k``, com somas
+      deslocadas em C (``audioop.mul``/``add``) -- é o IIR exato
+      truncado onde o rabo cai abaixo de 0,2%, sem aliasing;
+    - corte baixo: média móvel (caixa) anti-alias em C, decimação,
+      IIR exato no ritmo decimado (laço curto, n/D amostras) e
+      interpolação de volta via ``audioop.ratecv``. O corte efetivo
+      compensa a atenuação da caixa e da interpolação em ``fc`` para
+      a resposta combinada ficar em -3 dB no corte, e a caixa mantém
+      a atenuação anti-alias (fc=450 Hz atenua 4,4 kHz > 15 dB).
+
+    Sem audioop, cai para o laço Python equivalente (decimação).
     """
-    import itertools
+    frames = len(data) // 2
+    if frames < 2:
+        return data
+    alpha = 1.0 - math.exp(-2.0 * math.pi * cutoff / _SAMPLE_RATE)
+    if _audioop is not None and alpha >= 0.22:
+        decay = 1.0 - alpha
+        taps = 1
+        while decay ** taps > 0.002 and taps < 64:
+            taps += 1
+        norm = 1.0 / max(1e-9, 1.0 - decay ** taps)
+        out = _audioop.mul(data, 2, alpha * norm)
+        coeff = alpha * norm
+        for k in range(1, taps):
+            coeff *= decay
+            out = _audioop.add(
+                out, _audioop.mul(_shift_pcm(data, k), 2, coeff), 2)
+        return out
+    decimation = max(1, min(16, int(round(
+        _SAMPLE_RATE / (6.0 * cutoff)))))
+    if _audioop is not None and decimation > 1:
+        # Caixa anti-alias de comprimento D via somas deslocadas em
+        # C (escala uma vez, soma os deslocamentos já escalados).
+        scaled = _audioop.mul(data, 2, 1.0 / decimation)
+        averaged = scaled
+        for k in range(1, decimation):
+            averaged = _audioop.add(
+                averaged, _shift_pcm(scaled, k), 2)
+        samples = _pcm_to_array(averaged)
+        decimated = list(samples[::decimation])
+    elif decimation > 1:
+        import itertools
 
-    decimation = max(1, min(16, int(_SAMPLE_RATE / (6.0 * cutoff))))
-    chan = list(samples[channel::2])
-    if decimation > 1:
+        chan = list(_pcm_to_array(data))
         csum = [0.0]
         csum.extend(itertools.accumulate(chan))
         averaged = [(csum[i + decimation] - csum[i]) / decimation
                     for i in range(len(chan) - decimation + 1)]
-        data = averaged[::decimation]
-        rate = _SAMPLE_RATE / decimation
+        decimated = averaged[::decimation]
     else:
-        data, rate = [float(v) for v in chan], float(_SAMPLE_RATE)
+        decimated = [float(v) for v in _pcm_to_array(data)]
+    rate = _SAMPLE_RATE / decimation
     effective = cutoff
     if decimation > 1:
-        # Compensa a atenuação da caixa anti-alias no corte para a
-        # resposta combinada ficar em -3 dB em fc (sem isso, -3,8 dB
-        # em fc=450 Hz no caminho sem numpy).
-        denom = decimation * math.sin(math.pi * cutoff / _SAMPLE_RATE)
-        ma_gain = abs(math.sin(math.pi * cutoff * decimation
-                               / _SAMPLE_RATE) / denom) if denom else 1.0
-        target_power = 0.5 / max(ma_gain * ma_gain, 1e-9)
+        # Compensa caixa anti-alias + interpolação linear de volta:
+        # ganho combinado em fc é sinc(x)*sinc^2(x), x=pi*fc*D/rate;
+        # o polo efetivo sobe para a resposta total ficar em -3 dB.
+        x = math.pi * cutoff * decimation / _SAMPLE_RATE
+        sinc = abs(math.sin(x) / x) if x else 1.0
+        combined = sinc ** 3
+        target_power = 0.5 / max(combined * combined, 1e-9)
         if target_power < 1.0:
             effective = cutoff / math.sqrt(1.0 / target_power - 1.0)
     alpha = 1.0 - math.exp(
         -2.0 * math.pi * min(effective, rate * 0.45) / rate)
     state = 0.0
-    filtered = []
-    for value in data:
+    filtered = array.array("h", bytes(2 * len(decimated)))
+    for i, value in enumerate(decimated):
         state += alpha * (value - state)
-        filtered.append(state)
-    if decimation > 1:
-        # Interpola de volta ao ritmo original (linear).
-        out = []
-        last = len(filtered) - 1
-        for i in range(frames):
-            pos = i / decimation
-            idx = min(int(pos), last)
-            frac = pos - idx
-            nxt = min(idx + 1, last)
-            out.append(int(filtered[idx] * (1.0 - frac)
-                           + filtered[nxt] * frac))
-        result = array.array("h", out)
-    else:
-        result = array.array("h", [int(v) for v in filtered])
-    samples[channel::2] = result[:frames]
+        filtered[i] = int(state)
+    if decimation == 1:
+        return _array_to_pcm(filtered)
+    if _audioop is not None:
+        out, _state = _audioop.ratecv(
+            _array_to_pcm(filtered), 2, 1, int(rate), _SAMPLE_RATE,
+            None)
+        if len(out) < 2 * frames:
+            out += out[-2:] * (frames - len(out) // 2) if out else \
+                b"\x00\x00" * frames
+        return out[:2 * frames]
+    out = array.array("h", bytes(2 * frames))
+    last = len(filtered) - 1
+    for i in range(frames):
+        pos = i / decimation
+        idx = min(int(pos), last)
+        frac = pos - idx
+        nxt = min(idx + 1, last)
+        out[i] = int(filtered[idx] * (1.0 - frac)
+                     + filtered[nxt] * frac)
+    return _array_to_pcm(out)
 
 
 def _lowpass_pcm(pcm_bytes, cutoff_hz, far_cutoff_hz=None, pan=0.0):
@@ -736,13 +798,15 @@ def _lowpass_pcm(pcm_bytes, cutoff_hz, far_cutoff_hz=None, pan=0.0):
 
     ``cutoff_hz`` é o corte (-3 dB) do ouvido próximo; o ouvido
     afastado (lado oposto ao ``pan``) usa ``far_cutoff_hz`` (sombra da
-    cabeça). Corte >= 14 kHz devolve o PCM intacto (bypass). Com
-    numpy, o polo é aplicado no domínio da frequência com a
-    transferência exata ``alpha/(1-(1-alpha)e^-jw)`` sobre o sinal
-    com zero-padding (sem decimação, sem aliasing: fc=450 Hz atenua
-    4,4 kHz ~-19,8 dB, o teórico); sem numpy, decimação com
-    anti-alias (ver :func:`_one_pole_lowpass_channel`). É filtragem
-    da gravação real, não síntese.
+    cabeça) -- usado por :func:`spatial_pcm`. O PCM espacial
+    cacheado do ``SoundBank`` chama isto com corte simétrico (sem
+    sombra/ITD embutidos): lateralidade vai só no volume L/R do
+    canal, para o timbre nunca apontar para o lado errado quando o
+    mesmo PCM serve aos dois lados. Corte >= 14 kHz devolve o PCM
+    intacto (bypass). Vetorizado com audioop (ver
+    :func:`_lowpass_channel_bytes`): o caminho sem numpy/scipy do
+    bundle é o caminho principal, não um fallback lento. É
+    filtragem da gravação real, não síntese.
     """
     if not pcm_bytes:
         return b""
@@ -755,53 +819,25 @@ def _lowpass_pcm(pcm_bytes, cutoff_hz, far_cutoff_hz=None, pan=0.0):
         return pcm_bytes
     left_cut = far if pan > 0 else cutoff
     right_cut = far if pan < 0 else cutoff
-    np = _get_numpy()
-    if np is not None:
-        usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
-        stereo = np.frombuffer(pcm_bytes[:usable], dtype="<i2") \
-            .astype(np.float64).reshape(-1, 2)
-        frames = len(stereo)
-        lfilter = _get_lfilter()
-        if lfilter is not None:
-            out = np.empty_like(stereo)
-            for channel, cut in ((0, left_cut), (1, right_cut)):
-                cut = _clamp(cut, 100.0, 18000.0)
-                if cut >= 14000.0:
-                    out[:, channel] = stereo[:, channel]
-                    continue
-                alpha = 1.0 - math.exp(-2.0 * math.pi * cut
-                                       / _SAMPLE_RATE)
-                out[:, channel] = lfilter(
-                    [alpha], [1.0, -(1.0 - alpha)], stereo[:, channel])
-            return np.clip(np.rint(out), -32768, 32767) \
-                .astype("<i2").tobytes()
-        pad = min(frames, 8192)
-        size = 1 << int(math.ceil(math.log2(max(2, frames + pad))))
-        freqs = np.fft.rfftfreq(size, 1.0 / _SAMPLE_RATE)
-        omega = 2.0 * np.pi * freqs / _SAMPLE_RATE
-        out = np.empty_like(stereo)
-        for channel, cut in ((0, left_cut), (1, right_cut)):
-            cut = _clamp(cut, 100.0, 18000.0)
-            if cut >= 14000.0:
-                out[:, channel] = stereo[:, channel]
-                continue
-            alpha = 1.0 - math.exp(-2.0 * math.pi * cut / _SAMPLE_RATE)
-            transfer = alpha / (1.0 - (1.0 - alpha)
-                                * np.exp(-1j * omega))
-            spectrum = np.fft.rfft(stereo[:, channel], n=size)
-            out[:, channel] = np.fft.irfft(
-                spectrum * transfer, n=size)[:frames]
-        return np.clip(np.rint(out), -32768, 32767) \
-            .astype("<i2").tobytes()
     samples = _pcm_to_array(pcm_bytes)
     frames = len(samples) // 2
     del samples[2 * frames:]
-    for channel, cut in ((0, left_cut), (1, right_cut)):
-        cut = _clamp(cut, 100.0, 18000.0)
-        if cut < 14000.0:
-            _one_pole_lowpass_channel(samples, channel, frames, cut)
-    return _array_to_pcm(samples)
-
+    left_raw = _array_to_pcm(samples[0::2])
+    right = _array_to_pcm(samples[1::2])
+    left = left_raw
+    if left_cut < 14000.0:
+        left = _lowpass_channel_bytes(
+            left, _clamp(left_cut, 100.0, 18000.0))
+    if right_cut < 14000.0:
+        if right_cut == left_cut and right == left_raw:
+            right = left  # canais idênticos: filtra uma vez só
+        else:
+            right = _lowpass_channel_bytes(
+                right, _clamp(right_cut, 100.0, 18000.0))
+    out = array.array("h", bytes(4 * frames))
+    out[0::2] = _pcm_to_array(left[:2 * frames])
+    out[1::2] = _pcm_to_array(right[:2 * frames])
+    return _array_to_pcm(out)
 
 def _delay_channel_pcm(pcm_bytes, delay_samples, channel):
     """Atrasa um canal (ITD: o som lateral chega depois ao ouvido longe)."""
@@ -861,25 +897,62 @@ def _circular_crossfade_pcm(pcm_bytes, fade_frames=4096):
     amostra) é um passo adjacente da própria gravação -- emenda
     medida < 0,01 FS em toda a grade do motor. Sem isso, camada
     truncada em fase arbitrária clicava a cada volta do loop.
+
+    Vetorizado: a busca do ponto de rotação amostra candidatos com
+    passo (no máximo ~4096) e refina ao redor do melhor, e a fusão
+    do fade vai em blocos de 64 quadros via audioop -- antes eram
+    dois laços Python sobre o arquivo inteiro (28-105 ms por
+    variante de skid/offroad, dentro do quadro na primeira
+    derrapagem). Continua sendo chamado só fora do quadro (warmup/
+    thread de fundo); rápido é para o warmup caber, não licença
+    para gerar no quadro.
     """
     samples = _pcm_to_array(pcm_bytes)
     frames = len(samples) // 2
     if frames < 1024:
         return pcm_bytes
     fade = min(int(fade_frames), frames // 4)
-    best, best_jump = fade, None
-    for start in range(fade, frames - fade):
+    lo, hi = fade, frames - fade
+    stride = max(1, (hi - lo) // 4096)
+
+    def jump_at(start):
         seam_at = start + fade  # emenda cai em rotated[fade]
-        jump = max(abs(samples[2 * seam_at] - samples[2 * seam_at - 2]),
+        return max(abs(samples[2 * seam_at] - samples[2 * seam_at - 2]),
                    abs(samples[2 * seam_at + 1]
                        - samples[2 * seam_at - 1]))
+
+    best, best_jump = lo, None
+    start = lo
+    while start < hi:
+        jump = jump_at(start)
         if best_jump is None or jump < best_jump:
             best, best_jump = start, jump
             if jump < 0.002 * _MAX_SAMPLE:
                 break
+        start += stride
+    if stride > 1 and best_jump >= 0.002 * _MAX_SAMPLE:
+        for start in range(max(lo, best - stride),
+                           min(hi, best + stride)):
+            jump = jump_at(start)
+            if jump < best_jump:
+                best, best_jump = start, jump
     rotated = samples[2 * best:2 * frames] + samples[:2 * best]
     out = rotated[2 * fade:]
     out_frames = frames - fade
+    if _audioop is not None:
+        data = _array_to_pcm(out)
+        head = _array_to_pcm(rotated[:2 * fade])
+        tail_start = 4 * (out_frames - fade)
+        tail = data[tail_start:]
+        block = 64
+        pieces = []
+        for start in range(0, fade, block):
+            end = min(fade, start + block)
+            weight = (start + end) / (2.0 * fade)
+            pieces.append(_audioop.add(
+                _audioop.mul(tail[4 * start:4 * end], 2, 1.0 - weight),
+                _audioop.mul(head[4 * start:4 * end], 2, weight), 2))
+        return data[:tail_start] + b"".join(pieces)
     for i in range(fade):
         weight = (i + 1) / fade
         tail = out_frames - fade + i
@@ -888,7 +961,6 @@ def _circular_crossfade_pcm(pcm_bytes, fade_frames=4096):
                 out[2 * tail + channel] * (1.0 - weight)
                 + rotated[2 * i + channel] * weight)
     return _array_to_pcm(out)
-
 
 def _pan_sweep_pcm(pcm_bytes, pan_from, pan_to):
     """Panorâmica animada ao longo do som (passagem de oponente).
@@ -900,7 +972,7 @@ def _pan_sweep_pcm(pcm_bytes, pan_from, pan_to):
     """
     if not pcm_bytes or pan_from == pan_to:
         return pan_pcm(pcm_bytes, pan_to)
-    np = _get_numpy()
+    np = _get_numpy() if _audioop is None else None
     if np is not None:
         usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
         stereo = np.frombuffer(pcm_bytes[:usable], dtype="<i2") \
@@ -937,17 +1009,65 @@ def _pan_sweep_pcm(pcm_bytes, pan_from, pan_to):
     return _array_to_pcm(samples)
 
 
+def _clip_pcm(data, ceiling):
+    """Limita amostras a +-``ceiling`` via saturação do audioop."""
+    count = len(data) // 2
+    bias = array.array("h", [32767 - ceiling]).tobytes() * count
+    neg_bias = array.array("h", [ceiling - 32767]).tobytes() * count
+    # min(x, ceiling) e depois max(y, -ceiling), só com somas em C.
+    out = _audioop.add(_audioop.add(data, bias, 2), neg_bias, 2)
+    return _audioop.add(_audioop.add(out, neg_bias, 2), bias, 2)
+
+
+def _soft_knee_pcm(data):
+    """Joelho suave acima de 0,82 do teto de pico, vetorizado.
+
+    Só os picos acima do joelho são comprimidos (excesso x0,38);
+    abaixo dele o PCM volta intacto. Antes era um laço Python
+    amostra a amostra com tanh (0,4-1,1 s por chave de motor sem
+    numpy -- o warmup inteiro passava de 2 min de CPU). Com
+    audioop são quatro operações em C sobre o buffer.
+    """
+    knee = int(0.82 * _PEAK_SAMPLE)
+    if not data or _audioop.max(data, 2) <= knee:
+        return data
+    clipped = _clip_pcm(data, knee)
+    excess = _audioop.add(data, _audioop.mul(clipped, 2, -1.0), 2)
+    return _audioop.add(clipped, _audioop.mul(excess, 2, 0.38), 2)
+
+
 def _mix_pcm(base_pcm, layer_pcm, layer_gain=0.5, tile=True,
              offset_frames=0):
     """Mistura uma camada real sobre o PCM base (com teto de pico).
 
     A camada é repetida (``tile``) ou colocada em ``offset_frames``
-    (bip da ré) sobre a base; o resultado respeita ``_PEAK_LIMIT``.
+    (bip da ré) sobre a base; o resultado respeita ``_PEAK_LIMIT``
+    com joelho suave só nos picos (:func:`_soft_knee_pcm`).
+    Vetorizado com ``audioop.add``/``mul``: gerar uma chave de
+    motor sem numpy cai de 0,4-1,1 s (laço Python) para poucos ms.
+    Sem audioop, o laço Python equivalente continua valendo.
     """
     if not base_pcm:
         return base_pcm
     if not layer_pcm:
         return _limit_peak(base_pcm)
+    usable = len(base_pcm) - (len(base_pcm) % 4)
+    base_pcm = base_pcm[:usable]
+    if _audioop is not None:
+        if tile:
+            repeats = usable // max(4, len(layer_pcm)
+                                    - (len(layer_pcm) % 4)) + 1
+            layer = (layer_pcm * repeats)[:usable]
+        else:
+            layer = b"\x00" * usable
+            start = max(0, int(offset_frames)) * 4
+            if start < usable:
+                chunk = layer_pcm[:usable - start]
+                layer = layer[:start] + chunk + \
+                    layer[start + len(chunk):]
+        mixed = _audioop.add(
+            base_pcm, _audioop.mul(layer, 2, float(layer_gain)), 2)
+        return _limit_peak(_soft_knee_pcm(mixed))
     base = _pcm_to_array(base_pcm)
     layer = _pcm_to_array(layer_pcm)
     frames = len(base) // 2
@@ -965,11 +1085,6 @@ def _mix_pcm(base_pcm, layer_pcm, layer_gain=0.5, tile=True,
         for channel in (0, 1):
             value = base[2 * i + channel] + \
                 layer[2 * index + channel] * layer_gain
-            # Limitador suave só no topo (joelho tanh acima de 0,82
-            # do teto): com a camada de kart em -3,6 dB relativos, o
-            # joelho toca uma fração pequena das amostras -- antes,
-            # em 0,55, ele estava ativo em ~15% e comprimia o motor
-            # o tempo todo.
             ceiling = _PEAK_SAMPLE
             ratio = value / ceiling
             if abs(ratio) > 0.82:
@@ -978,7 +1093,6 @@ def _mix_pcm(base_pcm, layer_pcm, layer_gain=0.5, tile=True,
                     ratio)
             base[2 * i + channel] = int(ratio * ceiling)
     return _limit_peak(_array_to_pcm(base))
-
 
 #: Distância (metros) a partir da qual um som posicional fica inaudível.
 #: Precisa cobrir a maior distância de disparo do jogo: o ping de caixa
@@ -1157,11 +1271,11 @@ _ENGINE_KART_LAYER_GAIN = 0.70
 
 #: Ganho do motor composto e nível de canal. O motor contínuo NÃO
 #: pode enterrar a orientação: com _ENGINE_CHANNEL_LEVEL o RMS no
-#: canal fica ~-22 dB na velocidade máxima (antes -15,9 dB, acima
-#: do bip de curva típico) e ~-26 dB em marcha lenta. Pico do
-#: composto <= -6 dBFS no PCM, ~-13 dBFS no canal.
+#: canal fica ~-23 dB na velocidade máxima (antes -15,9 dB, acima
+#: do bip de curva típico) e ~-27 dB em marcha lenta. Pico do
+#: composto <= -7,1 dBFS no PCM, ~-15 dBFS no canal.
 _ENGINE_GAIN = 0.62
-_ENGINE_CHANNEL_LEVEL = 0.45
+_ENGINE_CHANNEL_LEVEL = 0.42
 
 #: Ganho do loop de ré (mais baixo: não mascara o TTS; o bip duplo
 #: próprio é quem a identifica).
@@ -1208,13 +1322,15 @@ def _engine_band_for(ratio):
 def _engine_key_for(ratio):
     """Chave ``(arquivo, fator)`` do motor para ``ratio``, sem gerar PCM.
 
-    Fator quantizado em passos de 0,01: a grade inteira que
-    -0,6..1,5 pode pedir (~90 chaves) cabe pré-computada no warmup,
-    e o passo fino evita o degrau de tom nas fronteiras de
-    quantização (o reinício ainda tem crossfade e histerese).
+    Fator quantizado em passos de 0,02: a grade inteira que
+    -0,6..1,5 pode pedir (~51 chaves) cabe pré-computada no warmup
+    mesmo sem numpy (passo de 0,01 dobrava a grade e, nos motores
+    posicionais, cada aceleração enfileirava geração nova); o
+    reinício tem crossfade equal-power e histerese, então o passo
+    não vira degrau audível de tom.
     """
     filename, factor = _engine_band_for(ratio)
-    return (filename, round(factor * 100) / 100)
+    return (filename, round(factor * 50) / 50)
 
 
 # ---------------------------------------------------------------------------
@@ -3315,23 +3431,28 @@ class SoundBank:
     o streaming do
     ``pygame.mixer.music``, fora dos canais de efeitos.
 
-    PCM do motor: a grade inteira de bandas x fatores que
-    ``speed_ratio`` -0,6..1,5 pode pedir é pré-computada na thread de
-    warmup (fora do quadro); no quadro, o PCM só é buscado quando o
-    loop vai reiniciar de verdade -- e, num cache-miss (warmup ainda
-    rodando ou chave fora da grade), a geração vai para uma thread de
-    fundo e o loop atual segue tocando até o PCM ficar pronto: nunca
-    se gera PCM síncrono no quadro nem se espera a thread de warmup.
-    Toda geração/decodificação de PCM é serializada por uma trava
-    (``_pcm_gen_lock``, com dupla checagem do cache), então warmup e
-    jogo nunca decodificam/geram o mesmo arquivo/chave duas vezes nem
-    disputam os dicionários de cache. Os caches de PCM do motor e de
-    ``Sound`` com pan são LRU com despejo parcial (sai o item menos
-    usado, nunca o cache inteiro).
+    PCM do motor: a grade do jogador (fator em passos de 0,02) e os
+    baldes posicionais prováveis (25/45/65 m nos fatores de corrida)
+    são pré-computados na thread de warmup, essencial primeiro e
+    cedendo CPU entre itens; no quadro, o PCM só é buscado quando o
+    loop vai reiniciar de verdade -- e, num cache-miss, a geração
+    vai para uma fila de fundo única que descarta pedidos obsoletos
+    (fator que a aceleração já deixou para trás) enquanto o loop
+    atual -- ou o PCM em cache mais próximo, se ainda não há loop --
+    segue tocando: nunca se gera PCM síncrono no quadro nem se
+    espera a thread de warmup. Chaves do jogador e dos baldes
+    aquecidos são fixadas no LRU: miss posicional não despeja a
+    grade do jogador. Toda geração/decodificação de PCM é
+    serializada por uma trava (``_pcm_gen_lock``, com dupla
+    checagem do cache). Os caches são LRU com despejo parcial.
 
     Áudio posicional: :meth:`play_positional` toca um efeito já com o
-    pan/volume de :func:`positional_gain`, passa-baixas por distância/
-    atrás, ITD/sombra da cabeça e Doppler (item perto, oponente passando),
+    pan/volume de :func:`positional_gain`, passa-baixas simétrico por
+    distância/atrás e Doppler quantizado na grade aquecida (item
+    perto, oponente passando; a varredura do ``opponent_pass`` é o
+    único PCM com lado embutido, pré-gerada nos dois sentidos -- o
+    restante é simétrico e a lateralidade vai só no canal, para o
+    timbre nunca apontar para o lado errado),
     e :meth:`update_positional_engine` mantém o motor contínuo de até
     :attr:`MAX_POSITIONAL_ENGINES` oponentes próximos, cada um no seu
     canal reservado -- sem vazar canais: oponente longe demais ou parado
@@ -3373,7 +3494,7 @@ class SoundBank:
 
     #: Tetos dos caches LRU (despejo parcial, item menos usado).
     _ENGINE_CACHE_MAX = 160
-    _SOUND_CACHE_MAX = 512
+    _SOUND_CACHE_MAX = 420
 
     #: Duração do crossfade ao reiniciar um loop de motor (ms).
     _ENGINE_CROSSFADE_MS = 60
@@ -3383,7 +3504,7 @@ class SoundBank:
     DUCK_RAMP_DOWN_S = 0.12
     DUCK_RAMP_UP_S = 0.30
     #: Passo da rampa do ducking (segundos entre aplicações de volume).
-    _DUCK_RAMP_STEP_S = 0.015
+    _DUCK_RAMP_STEP_S = 0.008
 
     def __init__(self, volume=1.0, audio_dir=None):
         """Cria o banco de sons.
@@ -3411,9 +3532,24 @@ class SoundBank:
         # fundo) e quadro do jogo nunca geram o mesmo PCM ao mesmo
         # tempo. RLock porque gerar efeito/motor chama _file_pcm.
         self._pcm_gen_lock = threading.RLock()
-        # Chaves de motor com geração já enfileirada em thread de
-        # fundo (cache-miss no quadro não gera síncrono nem duplica).
+        # Fila única de geração de PCM de motor em fundo: pedidos
+        # obsoletos (fator que a aceleração já passou) são descartados
+        # antes de gerar, em vez de queimarem CPU a corrida toda.
         self._engine_pcm_pending = set()
+        self._engine_gen_queue = collections.deque()
+        self._engine_gen_worker = None
+        # Fonte ("player" ou chave do oponente) -> chave desejada
+        # agora; é o que decide se um pedido enfileirado ainda vale.
+        self._engine_wanted = {}
+        self._engine_gen_discarded = 0
+        # Chaves fixadas nos LRU (grade do jogador, baldes posicionais
+        # aquecidos, orientação/loops): miss não despeja o essencial.
+        self._pinned_engine_keys = set()
+        self._pinned_sound_keys = set()
+        # Prontidão/tempos do warmup (essencial primeiro).
+        self._warmup_essential_done = threading.Event()
+        self._warmup_done = threading.Event()
+        self._warmup_stats = {}
         self._ducked = False
         self._duck_factor = 1.0      # alvo do ducking do motor
         self._duck_level = 1.0       # fator já aplicado (rampa)
@@ -3459,7 +3595,10 @@ class SoundBank:
         self._loop_voices = {}        # skid/offroad: loop contínuo por estado
         self._loop_watchdog = None
         self._loop_pcm_cache = {}     # loop com emenda fechada (PCM)
+        self._loop_pcm_pending = set()  # emenda gerando em fundo
         self._sound_pcm_pending = set()  # geração espacial em fundo
+        self._sound_gen_queue = collections.deque()
+        self._sound_gen_worker = None
         self._in_warmup = threading.local()
         self._last_brake_at = -1e9
         self._guidance_duck_until = 0.0
@@ -3479,76 +3618,212 @@ class SoundBank:
                 name="kart-sound-warmup", daemon=True,
             ).start()
 
-    def _warm_sound_cache(self):
-        """Aquece os caches fora do quadro (thread de fundo).
+    #: Sons essenciais decodificados/aquecidos primeiro (menu e
+    #: orientação): o jogo pode largar antes da grade completa.
+    _WARMUP_ESSENTIAL = ("menu_move", "menu_select", "menu_back",
+                         "curve", "item_near", "brake_warning",
+                         "countdown", "go")
+    #: Grade espacial aquecida: baldes x tons de Doppler quantizados
+    #: (0,92/1,00/1,08 -- ver _get_sound) x variantes. collision em
+    #: baldes prováveis; shield/oil só o essencial (o jogo não os
+    #: dispara posicionais hoje; miss cai no fallback por balde +
+    #: geração em fundo, nunca no quadro).
+    _SPATIAL_GRID = {
+        "item_near": ((0, 12, 25, 40, 60, 85), (0.92, 1.0, 1.08)),
+        "opponent_pass": ((0, 15, 35), (0.92, 1.0, 1.08)),
+        "collision": ((0, 20, 50), (0.92, 1.0, 1.08)),
+        "shield": ((0, 40), (1.0,)),
+        "oil": ((0, 40), (1.0,)),
+    }
+    #: Fatores prováveis dos motores posicionais (razões de corrida
+    #: ~0,3-1,15) nos baldes de distância que o jogo pede.
+    _POSITIONAL_ENGINE_FACTORS = (0.48, 0.54, 0.60, 0.66, 0.72,
+                                  0.78, 0.84, 0.90, 0.96, 1.02)
+    _POSITIONAL_ENGINE_BUCKETS = (25, 45, 65)
 
-        Efeitos decodificados, a grade inteira de PCM do motor e a
-        grade espacial REAL que ``play_positional`` pede: baldes de
-        distância x tons de Doppler x variantes de
-        item_near/opponent_pass/collision/shield/oil (antes o
-        warmup pré-gerava com velocidade 0, mas o sinal da velocidade
-        entrava na chave e todo disparo em movimento era
-        cache-miss; collision/shield/oil nem eram pré-gerados).
-        A chave não carrega mais sinal redundante nem pan (pan vai
-        no canal), então o que o warmup gera é o que o jogo pede.
+    def _warm_yield(self):
+        """Cede CPU ao jogo/mixer entre itens do warmup.
+
+        Sem numpy o warmup antigo queimava ~2 min de CPU com o GIL,
+        competindo com o buffer de 11,6 ms do mixer; agora cada item
+        é vetorizado (poucos ms) e a thread cede a cada item, com
+        pausa de 1 ms a cada 16 itens.
+        """
+        self._warm_yield_count = getattr(
+            self, "_warm_yield_count", 0) + 1
+        if self._warm_yield_count % 16 == 0:
+            time.sleep(0.001)
+        else:
+            time.sleep(0)
+
+    def _warm_effect(self, name, pitches=True):
+        """Decodifica variantes do efeito e aquece tons pedidos."""
+        for filename in SOUND_VARIANTS.get(name, (SOUND_FILES[name],)):
+            pcm = self._effect_pcm(name, filename)
+            if not pcm:
+                continue
+            steps = _PITCH_STEPS.get(name, (1.0,)) if pitches else (1.0,)
+            for pitch in steps:
+                self._get_sound(name, filename, pcm, 0.0, pitch, None)
+                self._warm_yield()
+
+    def _warm_loop_pcm(self, name, filename):
+        """PCM de loop com emenda fechada, gerado fora do quadro."""
+        if filename in self._loop_pcm_cache:
+            return self._loop_pcm_cache[filename]
+        pcm = self._effect_pcm(name, filename)
+        if not pcm:
+            return None
+        loop_pcm = _circular_crossfade_pcm(pcm, fade_frames=8192)
+        self._loop_pcm_cache[filename] = loop_pcm
+        sound, _pan = self._get_sound(
+            name, filename + "#loop", loop_pcm, 0.0, 1.0, None)
+        if sound is not None:
+            self._pinned_sound_keys.add((filename + "#loop", 1.0, None))
+        return loop_pcm
+
+    def _warm_spatial(self, name, buckets, pitches, variants=None,
+                      pin=False):
+        for filename in variants or SOUND_VARIANTS.get(
+                name, (SOUND_FILES[name],)):
+            pcm = self._effect_pcm(name, filename)
+            if not pcm:
+                continue
+            for bucket in buckets:
+                for pitch in pitches:
+                    # opponent_pass: varredura nos dois lados e nos
+                    # dois sentidos (aproximando/afastando); o resto
+                    # é PCM simétrico, um só serve aos dois lados.
+                    pans = (0.6, -0.6) if name == "opponent_pass" \
+                        else (0.6,)
+                    velocities = (5.0, -5.0) \
+                        if name == "opponent_pass" else (5.0,)
+                    for pan in pans:
+                        for velocity in velocities:
+                            try:
+                                self._get_sound(
+                                    name, filename, pcm, pan, pitch,
+                                    (float(bucket), False,
+                                     float(bucket), velocity))
+                            except Exception:
+                                pass
+                            self._warm_yield()
+            if pin:
+                for key in list(self._sound_cache):
+                    if key[0] == filename and key[2] is not None:
+                        self._pinned_sound_keys.add(key)
+
+    def _warm_sound_cache(self):
+        """Aquece os caches fora do quadro, essencial primeiro.
+
+        Ordem (medida sem numpy, o caminho do bundle): orientação/
+        menu decodificados, PCMs de loop skid/offroad com emenda
+        fechada (antes gerados síncronos no quadro na primeira
+        derrapagem: 28-105 ms de hitch), chaves prováveis do motor
+        e espacial essencial -- prontidão essencial em poucos
+        segundos -- e só então o restante da grade do jogador, os
+        baldes posicionais prováveis e a grade espacial completa,
+        cedendo CPU entre itens. A chave espacial não carrega pan
+        (PCM simétrico; lateralidade no canal) exceto a varredura
+        do opponent_pass, aquecida nos dois sentidos.
         """
         self._in_warmup.active = True
+        started = time.monotonic()
+        cpu_started = time.thread_time()
         try:
-            for name in SOUND_DESCRIPTIONS:
+            # -- essencial -------------------------------------------
+            for name in self._WARMUP_ESSENTIAL:
                 try:
-                    self._effect_pcm(name)
-                    for filename in SOUND_VARIANTS.get(name, ())[1:]:
-                        self._effect_pcm(name, filename)
-                    # Tons de microvariação do evento (sem pan: canal).
-                    for filename in SOUND_VARIANTS.get(
-                            name, (SOUND_FILES[name],)):
-                        pcm = self._effect_pcm(name, filename)
-                        if not pcm:
-                            continue
-                        for pitch in _PITCH_STEPS.get(name, (1.0,)):
-                            self._get_sound(name, filename, pcm, 0.0,
-                                            pitch, None)
+                    self._warm_effect(name)
                 except Exception:
                     pass
-            keys = {_engine_key_for(ratio / 100.0)
-                    for ratio in range(-60, 151)}
-            for key in sorted(keys):
+            for name in ("skid", "offroad"):
+                for filename in SOUND_VARIANTS[name]:
+                    try:
+                        self._warm_loop_pcm(name, filename)
+                    except Exception:
+                        pass
+                    self._warm_yield()
+            for ratio in (0.0, 0.5, 0.85, 1.0, -0.3):
+                key = _engine_key_for(ratio)
+                self._pinned_engine_keys.add(key)
                 try:
                     self._engine_pcm_for_key(key)
                 except Exception:
                     pass
-            # Grade espacial: distância-balde x Doppler (passos de
-            # 0,04) x variantes, nos dois sentidos de varredura do
-            # opponent_pass. collision/shield/oil em baldes grossos.
-            spatial_grid = {
-                "item_near": ((0, 10, 20, 30, 45, 60, 80, 100),
-                              (0.92, 0.96, 1.0, 1.04, 1.08)),
-                "opponent_pass": ((0, 10, 20, 30, 45),
-                                  (0.92, 0.96, 1.0, 1.04, 1.08)),
-                "collision": ((0, 20, 45, 80), (0.96, 1.0, 1.04)),
-                "shield": ((0, 20, 45, 80), (1.0,)),
-                "oil": ((0, 20, 45, 80), (0.96, 1.0, 1.04)),
-            }
-            for name, (buckets, pitches) in spatial_grid.items():
-                for filename in SOUND_VARIANTS.get(
-                        name, (SOUND_FILES[name],)):
-                    pcm = self._effect_pcm(name, filename)
-                    if not pcm:
-                        continue
-                    for bucket in buckets:
-                        for pitch in pitches:
-                            for velocity in (5.0, -5.0) \
-                                    if name == "opponent_pass" \
-                                    else (5.0,):
-                                try:
-                                    self._get_sound(
-                                        name, filename, pcm, 0.6, pitch,
-                                        (float(bucket), False,
-                                         float(bucket), velocity))
-                                except Exception:
-                                    pass
+                self._warm_yield()
+            for factor in (0.84, 0.90):
+                key = (ENGINE_REAL_FILE, factor, 25)
+                self._pinned_engine_keys.add(key)
+                try:
+                    self._engine_pcm_for_key(key)
+                except Exception:
+                    pass
+                self._warm_yield()
+            try:
+                self._warm_spatial("item_near", (12, 25, 40), (1.0,),
+                                   pin=True)
+                self._warm_spatial(
+                    "opponent_pass", (15,), (1.0,),
+                    variants=(SOUND_FILES["opponent_pass"],), pin=True)
+            except Exception:
+                pass
+            self._warmup_stats["essential_s"] = \
+                time.monotonic() - started
+            self._warmup_stats["essential_cpu_s"] = \
+                time.thread_time() - cpu_started
+            self._warmup_essential_done.set()
+            # -- restante ---------------------------------------------
+            for name in SOUND_DESCRIPTIONS:
+                if name in self._WARMUP_ESSENTIAL:
+                    continue
+                try:
+                    # Tons de microvariação fora da orientação geram
+                    # em fundo no primeiro uso (fallback tom 1,0 já
+                    # aquecido): aquecer todos inflava o warmup.
+                    self._warm_effect(name, pitches=False)
+                except Exception:
+                    pass
+            # Grade do jogador, fatores de corrida primeiro.
+            keys = {_engine_key_for(ratio / 100.0)
+                    for ratio in range(-60, 151)}
+            for key in sorted(keys, key=lambda k: -k[1]):
+                self._pinned_engine_keys.add(key)
+                try:
+                    self._engine_pcm_for_key(key)
+                except Exception:
+                    pass
+                self._warm_yield()
+            # Baldes posicionais prováveis (antes NENHUMA chave
+            # posicional era aquecida: toda uma era miss em corrida).
+            for bucket in self._POSITIONAL_ENGINE_BUCKETS:
+                for factor in self._POSITIONAL_ENGINE_FACTORS:
+                    key = (ENGINE_REAL_FILE, factor, bucket)
+                    self._pinned_engine_keys.add(key)
+                    try:
+                        self._engine_pcm_for_key(key)
+                    except Exception:
+                        pass
+                    self._warm_yield()
+            for name, (buckets, pitches) in self._SPATIAL_GRID.items():
+                try:
+                    self._warm_spatial(
+                        name, buckets, pitches,
+                        pin=name in ("item_near", "opponent_pass"))
+                except Exception:
+                    pass
+            # PCM cru dos arquivos não precisa ficar: efeitos já
+            # estão com ganho em _effect_pcm_cache e o motor já está
+            # gerado; miss futuro decodifica de novo em fundo.
+            with self._cache_lock:
+                self._file_pcm_cache.clear()
+            self._warmup_stats["total_s"] = time.monotonic() - started
+            self._warmup_stats["cpu_s"] = \
+                time.thread_time() - cpu_started
         finally:
             self._in_warmup.active = False
+            self._warmup_essential_done.set()
+            self._warmup_done.set()
 
     # -- caches LRU (despejo parcial) --------------------------------------
 
@@ -3559,12 +3834,20 @@ class SoundBank:
             cache.move_to_end(key)
             return cache[key], True
 
-    def _lru_put(self, cache, key, value, max_items):
+    def _lru_put(self, cache, key, value, max_items, pinned=None):
         with self._cache_lock:
             cache[key] = value
             cache.move_to_end(key)
             while len(cache) > max_items:
-                cache.popitem(last=False)  # só o menos usado
+                # Despeja o menos usado NÃO fixado: miss posicional
+                # não pode expulsar a grade do jogador/orientação.
+                victim = next(
+                    (k for k in cache
+                     if not pinned or k not in pinned), None)
+                if victim is None:
+                    cache.popitem(last=False)
+                else:
+                    del cache[victim]
 
     @property
     def missing_sounds(self):
@@ -3733,26 +4016,55 @@ class SoundBank:
                     pcm = _lowpass_pcm(pcm, cutoff)
                 pcm = _circular_crossfade_pcm(pcm, fade_frames=4096)
             self._lru_put(self._engine_pcm_cache, key, pcm,
-                          self._ENGINE_CACHE_MAX)
+                          self._ENGINE_CACHE_MAX,
+                          pinned=self._pinned_engine_keys)
             return pcm
 
+    def _engine_key_wanted(self, key):
+        """Pedido enfileirado ainda é o desejado por alguma fonte?"""
+        if key in self._pinned_engine_keys:
+            return True
+        return key in self._engine_wanted.values()
+
+    def _engine_gen_worker_run(self):
+        """Fila única de geração: descarta obsoleto, cede CPU.
+
+        Antes cada miss abria uma thread e todas enfileiravam na
+        trava de geração gerando PCM já obsoleto (o fator muda com a
+        aceleração): threads contínuas queimando GIL a corrida toda
+        e oponente mudo esperando a fila. Agora um trabalhador só,
+        e chave que nenhuma fonte deseja mais é descartada sem gerar.
+        """
+        while True:
+            with self._cache_lock:
+                if not self._engine_gen_queue:
+                    self._engine_gen_worker = None
+                    return
+                key = self._engine_gen_queue.popleft()
+            try:
+                if self._engine_key_wanted(key):
+                    self._generate_engine_pcm(key)
+                else:
+                    with self._cache_lock:
+                        self._engine_gen_discarded += 1
+            except Exception:
+                pass
+            finally:
+                with self._cache_lock:
+                    self._engine_pcm_pending.discard(key)
+            time.sleep(0.001)
+
     def _engine_pcm_for_key(self, key, background=False):
-        """PCM do loop do motor para a chave ``(arquivo, fator)``.
+        """PCM do loop do motor para a chave ``(arquivo, fator[, balde])``.
 
-        Cache LRU com despejo parcial. A gravação real é reamostrada
-        para o tom e ganha o ganho do motor (ou o da ré, mais baixo);
-        banda ausente devolve ``None`` (motor mudo, sem exceção).
-
-        Com ``background=False`` (warmup, thread de fundo) um
-        cache-miss gera o PCM na hora, sob a trava. Com
+        Cache LRU com chaves essenciais fixadas. Com
+        ``background=False`` (warmup) um cache-miss gera na hora. Com
         ``background=True`` (quadro do jogo) um cache-miss **nunca**
-        gera síncrono nem espera o warmup: enfileira a geração numa
-        thread de fundo (uma por chave, sem duplicar) e devolve a
-        sentinela ``_PCM_PENDING`` -- quem chamou mantém o loop atual
-        tocando e tenta de novo no próximo quadro, quando o PCM já
-        estará no cache. Sem isso, um miss com o warmup ainda rodando
-        gerava PCM dentro do quadro, disputando CPU e os caches com a
-        thread de warmup.
+        gera síncrono nem espera o warmup: enfileira na fila única de
+        fundo (sem duplicar; pedido obsoleto é descartado pelo
+        trabalhador) e devolve ``_PCM_PENDING`` -- quem chamou mantém
+        o loop atual ou toca o PCM em cache mais próximo
+        (:meth:`_nearest_engine_pcm`) até o exato ficar pronto.
         """
         pcm, found = self._lru_get(self._engine_pcm_cache, key)
         if found:
@@ -3762,25 +4074,38 @@ class SoundBank:
         with self._cache_lock:
             if key in self._engine_pcm_pending:
                 return _PCM_PENDING
-            # Outra thread pode ter cacheado entre a consulta e aqui.
             pcm, found = self._lru_get(self._engine_pcm_cache, key)
             if found:
                 return pcm
             self._engine_pcm_pending.add(key)
-
-        def generate():
-            try:
-                self._generate_engine_pcm(key)
-            except Exception:
-                pass
-            finally:
-                with self._cache_lock:
-                    self._engine_pcm_pending.discard(key)
-
-        threading.Thread(
-            target=generate, name="kart-engine-pcm", daemon=True,
-        ).start()
+            self._engine_gen_queue.append(key)
+            if self._engine_gen_worker is None:
+                self._engine_gen_worker = threading.Thread(
+                    target=self._engine_gen_worker_run,
+                    name="kart-engine-pcm", daemon=True)
+                self._engine_gen_worker.start()
         return _PCM_PENDING
+
+    def _nearest_engine_pcm(self, key):
+        """PCM de motor em cache mais próximo da chave pedida.
+
+        Fallback imediato de miss posicional/do jogador sem loop
+        tocando: mesmo arquivo, balde mais próximo primeiro e fator
+        mais próximo depois -- o oponente soa já (tom/timbre quase
+        certos) em vez de ficar mudo esperando a geração.
+        """
+        bucket = key[2] if len(key) > 2 else 0
+        with self._cache_lock:
+            candidates = [k for k in self._engine_pcm_cache
+                          if k[0] == key[0]
+                          and self._engine_pcm_cache[k]]
+        if not candidates:
+            return None, None
+        best = min(candidates, key=lambda k: (
+            abs((k[2] if len(k) > 2 else 0) - bucket),
+            abs(k[1] - key[1])))
+        pcm, found = self._lru_get(self._engine_pcm_cache, best)
+        return (best, pcm) if found and pcm else (None, None)
 
     def _engine_pcm(self, ratio):
         """``(chave, PCM)`` do loop do motor para ``ratio``.
@@ -3842,38 +4167,63 @@ class SoundBank:
         """``True`` se esta repetição deve ser coalescida.
 
         O ritmo do bip de orientação É informação de proximidade
-        para o jogador cego (o jogo acelera o bip de 1,5 s na reta
-        para 0,34 s dentro da curva e o ping de 1,4 s para 0,55 s):
-        achatar isso num intervalo fixo apaga o código sonoro. Aqui
-        o intervalo mínimo acompanha a força/proximidade que o
-        próprio pedido carrega (pan/volume): curva forte/perto
-        mantém ritmo rápido audível, curva leve/longe espaça até
-        quase silêncio, e só a redundância real (mesmo lado, mesma
-        força, rápido demais para ser percebido como ritmo) é
-        coalescida. Troca de lado passa na hora. ``brake_warning``
-        tem prioridade: suprime curva/ping por 0,35 s.
+        para o jogador cego. ``volume`` aqui é o volume BRUTO pedido
+        pelo jogo, antes do piso de orientação -- antes o piso
+        (0,45) era aplicado antes do throttle e
+        ``strength=max(|pan|, volume)`` jogava toda força no mesmo
+        tier: curva forte dentro da curva (pedidos a cada 0,34 s,
+        banda de 0,38 s) soava mais devagar que a 30 m (1,50/s contra
+        1,83/s, ritmo invertido) e leve/longe não espaçava.
+
+        Curva: a força é recuperada do pedido real do jogo
+        (``pan = lado*(0,25+0,70*magnitude)``,
+        ``volume = (0,45+0,55*magnitude)*proximidade``, proximidade
+        1,0/0,8/0,6) e o intervalo é monotônico em força e
+        proximidade, compatível com a grade de pedidos do jogo
+        (0,34 s dentro, 0,40/0,55/0,80/1,10/1,50 s por distância):
+        forte dentro da curva não coalesce (intervalo 0,30 s),
+        leve/longe espaça para ~4,6 s. Ping: intervalos logo abaixo
+        dos pedidos do jogo (0,55/0,90/1,40 s por distância), para o
+        ritmo pedido passar inteiro e monotônico. Troca de lado
+        passa na hora; ``brake_warning`` suprime curva/ping 0,35 s.
         """
         if name in ("curve", "item_near") \
                 and now - self._last_brake_at < 0.35:
             return True
         if name == "curve":
-            strength = max(abs(pan), volume)
-            if strength >= 0.75:
-                stable, new_info_interval = 0.38, 0.30
-            elif strength >= 0.55:
-                stable, new_info_interval = 0.55, 0.42
-            elif strength >= 0.40:
-                stable, new_info_interval = 0.85, 0.60
+            magnitude = _clamp((abs(pan) - 0.25) / 0.70, 0.0, 1.0)
+            proximity = _clamp(
+                volume / max(0.05, 0.45 + 0.55 * magnitude), 0.5, 1.05)
+            proximity_norm = _clamp((proximity - 0.6) / 0.4, 0.0, 1.0)
+            score = 0.55 * magnitude + 0.45 * proximity_norm
+            if score >= 0.85:
+                interval = 0.30
+            elif score >= 0.65:
+                interval = 0.50
+            elif score >= 0.50:
+                interval = 0.85
+            elif score >= 0.44:
+                # Forte longe: 0,78 s casa com o pedido a 70 m sem
+                # inverter o ritmo audível entre 70/110/150 m.
+                interval = 0.78
+            elif score >= 0.40:
+                interval = 1.25
+            elif score >= 0.30:
+                interval = 1.70
+            elif score >= 0.20:
+                interval = 3.10
             else:
-                stable, new_info_interval = 1.60, 0.90
-            rule = (stable, new_info_interval)
+                interval = 4.60
+            rule = (interval, max(0.28, interval * 0.65))
         elif name == "item_near":
-            if volume >= 0.55:
-                rule = (0.55, 0.45)
-            elif volume >= 0.35:
-                rule = (0.90, 0.70)
+            # volume = nível posicional comprimido do ping
+            # (~0,84 a 10 m, 0,72 a 25 m, 0,52 a 55 m, 0,33 a 90 m).
+            if volume >= 0.65:
+                rule = (0.50, 0.42)
+            elif volume >= 0.45:
+                rule = (0.82, 0.65)
             else:
-                rule = (1.40, 1.00)
+                rule = (1.30, 0.95)
         else:
             rule = _SOUND_THROTTLE.get(name)
             if rule is None:
@@ -3943,7 +4293,7 @@ class SoundBank:
         (orientação/whoosh/derrapagem/fora-da-pista) têm teto de vozes
         simultâneas, substituindo a anterior em vez de empilhar.
         ``_spatial=(distância_m, atrás)`` e ``_pitch`` são internos do
-        posicional (passa-baixas/ITD e Doppler).
+        posicional (passa-baixas simétrico e Doppler).
         """
         name = SOUND_ALIASES.get(name, name)
         if not self.available or name not in SOUND_DESCRIPTIONS:
@@ -3958,12 +4308,15 @@ class SoundBank:
         # brake_warning direto pelos nomes próprios.
         if name in ("skid", "offroad") and _spatial is None:
             return self._update_loop_voice(name, pan, effect_volume)
+        now = time.monotonic()
+        # Throttle decide pela força BRUTA pedida; o piso de volume
+        # da orientação só levanta o nível ouvido, sem anular a
+        # informação de força/proximidade que o ritmo carrega.
+        if self._throttled(name, pan, effect_volume, now):
+            return True  # coalescido: tratado, sem som substituto
         floor = _GUIDANCE_VOLUME_FLOOR.get(name)
         if floor is not None:
             effect_volume = floor + (1.0 - floor) * effect_volume
-        now = time.monotonic()
-        if self._throttled(name, pan, effect_volume, now):
-            return True  # coalescido: tratado, sem som substituto
         # Rodízio de variante de gravação + tom/volume.
         variants = SOUND_VARIANTS.get(name, (SOUND_FILES[name],))
         variant_index = self._variant_index.get(name, 0)
@@ -4115,17 +4468,25 @@ class SoundBank:
         pcm = self._effect_pcm(name, filename) or self._effect_pcm(name)
         if pcm is None:
             return False
-        # Emenda fechada no PCM decodificado: o arquivo cru em
-        # loops=-1 clicava a cada ~0,8 s (skid até 0,149 FS; o
-        # Vorbis não preserva o ponto de loop de ruído). Crossfade
-        # circular uma vez por variante, cacheado: emenda < 0,01 FS.
-        if filename not in self._loop_pcm_cache:
-            self._loop_pcm_cache[filename] = \
-                _circular_crossfade_pcm(pcm, fade_frames=8192)
-        pcm = self._loop_pcm_cache[filename]
+        # Emenda fechada no PCM decodificado (o arquivo cru em
+        # loops=-1 clicava a cada ~0,8 s): os 6 PCMs de loop são
+        # pré-gerados no warmup essencial. Num miss (warmup ainda
+        # rodando) NUNCA se gera no quadro -- era um hitch de
+        # 28-105 ms justamente no início da derrapagem: toca o PCM
+        # cru já e a emenda fecha em fundo para a próxima ativação.
+        loop_pcm = self._loop_pcm_cache.get(filename)
+        if loop_pcm is None:
+            self._enqueue_loop_generation(name, filename, pcm)
+            loop_pcm = pcm
+            # Sem "#loop" na chave: o som cru não pode ocupar a
+            # chave do loop de emenda fechada no cache.
+            sound_filename = filename
+        else:
+            sound_filename = filename + "#loop"
+        pcm = loop_pcm
         try:
             sound, _channel_pan = self._get_sound(
-                name, filename + "#loop", pcm, 0.0, 1.0, None)
+                name, sound_filename, pcm, 0.0, 1.0, None)
             channel_index = self._allocate_effect_channel(name, now)
             if channel_index is None:
                 return True
@@ -4143,6 +4504,26 @@ class SoundBank:
             return False
         self._start_loop_watchdog()
         return True
+
+    def _enqueue_loop_generation(self, name, filename, pcm):
+        """Fecha a emenda do loop em fundo (miss fora do warmup)."""
+        with self._cache_lock:
+            if filename in self._loop_pcm_pending \
+                    or filename in self._loop_pcm_cache:
+                return
+            self._loop_pcm_pending.add(filename)
+
+        def generate():
+            try:
+                self._warm_loop_pcm(name, filename)
+            except Exception:
+                pass
+            finally:
+                with self._cache_lock:
+                    self._loop_pcm_pending.discard(filename)
+
+        threading.Thread(target=generate, name="kart-loop-pcm",
+                         daemon=True).start()
 
     def _apply_loop_volume(self, name, entry):
         level = (self._volume * self._effect_duck_factor
@@ -4239,9 +4620,10 @@ class SoundBank:
         vêm de :func:`positional_level` (lado = lado do objeto, volume
         cai com a distância, atrás mais baixo, inaudível a partir de
         100 m; alertas com lei comprimida). Por cima do pan/volume, o
-        timbre espacializa: passa-baixas por distância e por estar
-        atrás, atraso interaural e sombra da cabeça
-        (:func:`spatial_pcm`) e **Doppler** -- ``rel_velocity`` em m/s
+        timbre espacializa: passa-baixas simétrico por distância e
+        por estar atrás (lateralidade só no volume L/R do canal; o
+        PCM cacheado não embute sombra/ITD de um lado só) e
+        **Doppler** -- ``rel_velocity`` em m/s
         de aproximação (+) / afastamento (-) vira fator de tom
         ``1 + v/343`` com v limitado a ±42 m/s (velocidade máxima do
         jogo; ±12% de tom). Sem ele, a velocidade radial é estimada
@@ -4259,12 +4641,14 @@ class SoundBank:
         try:
             level = _clamp(float(volume), 0.0, 1.0) * gain
             # Compressão de nível do ping: disparado até 90 m, ele
-            # precisa existir para o ouvido em toda a faixa (a 90 m
-            # estava -23 dB abaixo do motor na própria banda --
-            # sinal disparado inaudível). level**0,45 levanta o
-            # longe sem inverter a ordem perto/longe.
+            # precisa existir para o ouvido em toda a faixa. Alcance
+            # útil declarado: forte até ~55 m, audível até os 90 m do
+            # disparo (nível ~0,33 a 90 m, 0,52 a 55 m, 0,72 a 25 m
+            # depois da compressão, antes de ganho/compensaçao, com
+            # sidechain abaixando motor/música sob o ping).
+            # level**0,36 levanta o longe sem inverter perto/longe.
             if name == "item_near" and level > 0.0:
-                level = level ** 0.45
+                level = level ** 0.36
             elif name == "opponent_pass" and level > 0.0:
                 level = level ** 0.80
             distance = float(rel_distance)
@@ -4343,9 +4727,24 @@ class SoundBank:
             self._music_duck_level = music_target
             self._apply_duck_volumes()
             return
+        # Primeiro passo síncrono: sob carga (warmup disputando o
+        # GIL) a thread da rampa podia não rodar nos primeiros
+        # 35 ms e a voz entrava sem ducking nenhum. Um passo de
+        # smoothstep já baixa audível sem degrau, e a thread segue
+        # a mesma linha do tempo a partir daí.
+        step_progress = min(1.0, self._DUCK_RAMP_STEP_S / duration)
+        eased = step_progress * step_progress \
+            * (3.0 - 2.0 * step_progress)
+        with self._duck_lock:
+            if generation == self._duck_ramp_gen:
+                self._duck_level = start_level + \
+                    (target - start_level) * eased
+                self._music_duck_level = start_music + \
+                    (music_target - start_music) * eased
+        self._apply_duck_volumes()
 
         def ramp():
-            started = time.monotonic()
+            started = time.monotonic() - self._DUCK_RAMP_STEP_S
             while True:
                 elapsed = time.monotonic() - started
                 progress = min(1.0, elapsed / duration)
@@ -4593,32 +4992,66 @@ class SoundBank:
         timer.start()
 
     def _bus_voice_count(self):
-        """Vozes audíveis no barramento (p/ compensação 1/sqrt).
+        """Vozes audíveis no barramento (p/ compensação).
 
-        Conta motor do jogador, música, motores posicionais e os
-        canais de efeito/loops registrados -- antes só efeitos e
-        loops entravam, e a soma com motor+música clipava.
+        Conta só o que está soando: canais de efeito terminados
+        saem do registro (antes contavam e a compensação abaixava
+        a mais), motor posicional mudo/pendente (sem canal ocupado)
+        não conta, e o motor do jogador só conta com loop tocando.
+        Headless, vale o estado lógico.
         """
-        count = len(self._effect_channels)
-        count += len(self._positional_engines)
-        if self._engine_running:
-            count += 1
+        if self.available and self._pygame is not None:
+            for index in list(self._effect_channels):
+                meta = self._effect_channels[index]
+                if isinstance(meta, dict) and meta.get("loop") \
+                        and meta.get("name") in self._loop_voices:
+                    continue  # loop registrado, play ainda a caminho
+                try:
+                    busy = self._pygame.mixer.Channel(
+                        index).get_busy()
+                except Exception:
+                    busy = True
+                if not busy:
+                    del self._effect_channels[index]
+            count = len(self._effect_channels)
+            for entry in self._positional_engines.values():
+                channel = entry.get("channel")
+                try:
+                    if channel is not None and channel.get_busy():
+                        count += 1
+                except Exception:
+                    count += 1
+            if self._engine_running and self._engine_channel is not None:
+                try:
+                    if self._engine_channel.get_busy():
+                        count += 1
+                except Exception:
+                    count += 1
+        else:
+            count = len(self._effect_channels)
+            count += len(self._positional_engines)
+            if self._engine_running:
+                count += 1
         if self.current_music is not None:
             count += 1
         return max(1, count)
 
     def _compensation(self, name, voices=None):
-        """Fator 1/sqrt(vozes); orientação compensa mais leve.
+        """Compensação de barramento; orientação compensa mais leve.
 
         Orientação é o canal principal do jogador cego: ela não pode
         cair como um efeito qualquer quando o barramento enche (o
-        sidechain abaixa motor/música em vez disso).
+        sidechain abaixa motor/música em vez disso). Fora da
+        orientação o expoente é 0,62 (antes 0,5): no empilhamento
+        máximo o p95 ficava a -1,8 dBFS, sem margem para um efeito
+        a mais; junto do teto de pico 0,44 e do canal do motor
+        mais baixo, a soma ganha a margem sem enterrar a orientação.
         """
         if voices is None:
             voices = self._bus_voice_count()
         if name in _GUIDANCE_SOUNDS:
             return 1.0 / math.sqrt(max(1, (voices + 2) // 3))
-        return 1.0 / math.sqrt(max(1, voices))
+        return 1.0 / max(1, voices) ** 0.62
 
     def _engine_channel_levels(self):
         ratio = abs(self._engine_ratio or 0.0)
@@ -4745,8 +5178,8 @@ class SoundBank:
 
         O loop só reinicia quando a banda muda ou o tom muda de
         verdade, com limite de ~6,7x/s com crossfade de 140 ms, e o PCM só é buscado/gerado
-        nesse momento (a grade inteira já vem pré-computada do warmup,
-        fora do quadro). O reinício é com crossfade entre os dois
+        nesse momento (a grade do jogador vem pré-computada do
+        warmup, fora do quadro). O reinício é com crossfade entre os dois
         canais do par: o loop novo entra com fade-in enquanto o antigo
         sai com fade-out, sem clique nem corte de fase.
         """
@@ -4764,6 +5197,7 @@ class SoundBank:
         # Decidir pela chave, sem gerar PCM: mesma banda/tom, tom quase
         # igual ou limite de reinícios = não toca no PCM neste quadro.
         key = _engine_key_for(ratio)
+        self._engine_wanted["player"] = key
         channel_busy = (self._engine_channel is not None
                         and self._engine_channel.get_busy())
         if channel_busy and key == self._engine_key:
@@ -4779,7 +5213,14 @@ class SoundBank:
             # de saltos de até 1,9 semitons a cada 0,2 s
         pcm = self._engine_pcm_for_key(key, background=True)
         if pcm is _PCM_PENDING:
-            return  # gerando fora do quadro; loop atual segue tocando
+            if channel_busy:
+                return  # loop atual segue tocando
+            # Sem loop ainda: toca já o PCM em cache mais próximo
+            # em vez de silêncio até a geração fechar.
+            near_key, pcm = self._nearest_engine_pcm(key)
+            if not pcm:
+                return
+            key = near_key  # troca pelo exato quando ele fechar
         if pcm is None:
             return  # arquivo do motor ausente: silêncio gracioso
         try:
@@ -4802,6 +5243,7 @@ class SoundBank:
 
     def stop_engine(self):
         """Desliga o som do motor."""
+        self._engine_wanted.pop("player", None)
         self._engine_running = False
         self._engine_ratio = None
         self._engine_key = None
@@ -4832,8 +5274,10 @@ class SoundBank:
         no canal estéreo a cada chamada, sem reiniciar o loop real; o
         loop só reinicia quando a banda/tom muda de verdade, com o mesmo
         limite de ~6,7x/s com crossfade de 140 ms e o mesmo crossfade entre o par de canais do
-        motor do jogador, e o PCM só é buscado nesse reinício (grade
-        pré-computada no warmup). Arquivo do motor ausente: o oponente
+        motor do jogador, e o PCM só é buscado nesse reinício (baldes
+        prováveis pré-computados no warmup; miss gera em fundo com
+        descarte de obsoleto e o PCM mais próximo toca já). Arquivo
+        do motor ausente: o oponente
         fica mudo (retorna ``True``, estado lógico mantido).
 
         No máximo :attr:`MAX_POSITIONAL_ENGINES` oponentes soam ao mesmo
@@ -4901,14 +5345,26 @@ class SoundBank:
             entry["distance"] = distance
             bucket = 0 if distance < 15 else 25 if distance < 35 \
                 else 45 if distance < 55 else 65
-            engine_key = (base_key[0], base_key[1], bucket)
+            # Balde 0 é a própria grade do jogador (chave de 2):
+            # oponente perto reaproveita o PCM já aquecido/fixado.
+            # Nos baldes distantes o fator quantiza em passos de
+            # 0,06 -- exatamente a grade aquecida -- para a
+            # aceleração não gerar miss a cada passo de 0,02.
+            if bucket == 0:
+                engine_key = base_key
+            else:
+                factor = round(base_key[1] / 0.06) * 0.06
+                engine_key = (base_key[0], round(factor, 2), bucket)
+            self._engine_wanted[key] = engine_key
             channel_busy = (entry["channel"] is not None
                             and entry["channel"].get_busy())
             if channel_busy and engine_key == entry["engine_key"]:
                 return True
             if (channel_busy and entry["engine_key"] is not None
                     and engine_key[0] == entry["engine_key"][0]
-                    and engine_key[2] == entry["engine_key"][2]
+                    and bucket == (entry["engine_key"][2]
+                                   if len(entry["engine_key"]) > 2
+                                   else 0)
                     and abs(engine_key[1] - entry["engine_key"][1])
                     < 0.012):
                 return True  # mesmo loop, tom quase igual
@@ -4916,7 +5372,16 @@ class SoundBank:
                 return True  # tom atualiza na próxima chamada liberada
             pcm = self._engine_pcm_for_key(engine_key, background=True)
             if pcm is _PCM_PENDING:
-                return True  # gerando fora do quadro; tenta no próximo
+                if channel_busy:
+                    return True  # loop atual segue; tenta no próximo
+                # Oponente novo não fica mudo esperando geração:
+                # toca o PCM em cache mais próximo (balde/fator) e
+                # troca pelo exato quando ele fechar.
+                near_key, pcm = self._nearest_engine_pcm(engine_key)
+                if not pcm:
+                    return True
+                entry["pending_key"] = engine_key
+                engine_key = near_key
             if pcm is None:
                 return True  # motor ausente: oponente mudo, sem erro
             sound = self._pygame.mixer.Sound(buffer=pcm)
@@ -4943,6 +5408,7 @@ class SoundBank:
 
         Retorna ``True`` se havia um motor ativo com essa chave.
         """
+        self._engine_wanted.pop(key, None)
         try:
             entry = self._positional_engines.pop(key, None)
         except TypeError:  # chave não-hasheável
@@ -5006,35 +5472,45 @@ class SoundBank:
 
     # -- internos ----------------------------------------------------------
 
-    #: Baldes de distância do PCM espacial (m): a grade real que o
-    #: warmup pré-gera e que play_positional pede.
-    _DISTANCE_BUCKETS = (0, 10, 20, 30, 45, 60, 80, 100)
+    #: Baldes de distância do PCM espacial (m) por evento: exatamente
+    #: a grade que o warmup pré-gera (``_SPATIAL_GRID``), para o
+    #: pedido do jogo cair numa chave aquecida -- inclusive atrás
+    #: (distância efetiva x1,5 mapeia no mesmo conjunto de baldes).
+    _DISTANCE_BUCKETS = (0, 12, 25, 40, 60, 85)
 
     def _get_sound(self, name, filename, pcm, pan, pitch=1.0,
                    spatial=None):
         """``(Sound, pan_de_canal)`` do efeito (cache LRU).
 
-        Chave enxuta e real: arquivo x tom (passos de 0,04) x
-        distância-balde. Pan NÃO entra no PCM (vai no volume L/R do
-        canal, exato) e o sinal da velocidade só entra na varredura
-        do ``opponent_pass`` (pré-gerada nos dois sentidos) -- antes
-        pan fino + sinal da velocidade faziam quase todo disparo
-        ser cache-miss e gerar PCM espacial no quadro (~115 ms).
-        Cache-miss fora do warmup nunca gera no quadro: enfileira a
-        geração em thread de fundo e devolve já o som mais próximo
-        em cache (ou o base, com pan/volume exatos no canal); o
-        próximo disparo pega o PCM espacial exato. Com numpy/scipy
-        a geração em si cai para poucos ms.
+        Chave enxuta e real: arquivo x tom x distância-balde. Pan
+        NÃO entra no PCM (vai no volume L/R do canal, exato) e o PCM
+        espacial é simétrico -- sem sombra/ITD de um lado só
+        embutidos, que antes eram gerados com pan +0,6 no warmup e
+        reutilizados para sons à esquerda: volume dizia esquerda,
+        timbre/tempo diziam direita. Só a varredura do
+        ``opponent_pass`` carrega lado, pré-gerada nos dois sentidos
+        e com o sentido na chave. Tom espacial é quantizado na grade
+        aquecida (0,92/1,00/1,08): Doppler extremo (0,88/1,12) e
+        microvariação combinados saturam na grade em vez de serem
+        miss na primeira vez. Cache-miss fora do warmup nunca gera
+        no quadro: enfileira em fundo e devolve já o som mais
+        próximo respeitando balde e sentido da varredura.
         """
-        pitch_q = round(_clamp(pitch, 0.8, 1.25) * 25) / 25
         channel_pan = _clamp(pan, -1.0, 1.0)
         if spatial is not None:
+            if name in ("shield", "oil"):
+                pitch_q = 1.0
+            else:
+                pitch_q = round(min(1.08, max(0.92, 0.92 + 0.08
+                    * round((_clamp(pitch, 0.88, 1.12) - 0.92)
+                            / 0.08))), 2)
             distance = abs(float(spatial[0]))
             behind = bool(spatial[1])
             velocity = spatial[3] if len(spatial) > 3 else 0.0
             effective = distance * 1.5 if behind else distance
-            bucket = min(self._DISTANCE_BUCKETS,
-                         key=lambda b: abs(b - effective))
+            buckets = self._SPATIAL_GRID.get(
+                name, (self._DISTANCE_BUCKETS,))[0]
+            bucket = min(buckets, key=lambda b: abs(b - effective))
             if name == "opponent_pass" and channel_pan != 0.0:
                 sweep = (1 if channel_pan > 0 else -1,
                          1 if velocity >= 0 else -1)
@@ -5043,9 +5519,11 @@ class SoundBank:
                 # metade da lateralidade pedida.
                 channel_pan = channel_pan * 0.5
             else:
+                sweep = None
                 spatial_key = (bucket, None)
         else:
-            bucket, velocity, spatial_key = 0, 0.0, None
+            pitch_q = round(_clamp(pitch, 0.8, 1.25) * 25) / 25
+            bucket, velocity, spatial_key, sweep = 0, 0.0, None, None
         key = (filename, pitch_q, spatial_key)
         sound, found = self._lru_get(self._sound_cache, key)
         if found:
@@ -5054,7 +5532,8 @@ class SoundBank:
             # Fora do warmup: nunca gerar PCM espacial no quadro.
             self._enqueue_sound_generation(
                 name, filename, pcm, pan, pitch_q, spatial, key)
-            fallback = self._fallback_sound(filename, pitch_q, pcm)
+            fallback = self._fallback_sound(
+                filename, pitch_q, pcm, bucket=bucket, sweep=sweep)
             if fallback is not None:
                 return fallback, channel_pan
         sound = self._generate_sound(
@@ -5062,75 +5541,111 @@ class SoundBank:
             velocity)
         if sound is not None:
             self._lru_put(self._sound_cache, key, sound,
-                          self._SOUND_CACHE_MAX)
+                          self._SOUND_CACHE_MAX,
+                          pinned=self._pinned_sound_keys)
         return sound, channel_pan
 
     def _generate_sound(self, name, filename, pcm, pan, pitch_q,
                         spatial, bucket, velocity):
-        """Gera o Sound espacializado (warmup ou thread de fundo)."""
+        """Gera o Sound espacializado (warmup ou thread de fundo).
+
+        Fora a varredura do opponent_pass, o PCM é simétrico:
+        passa-baixas por distância igual nos dois ouvidos e
+        lateralidade só no volume L/R do canal -- o mesmo PCM serve
+        aos dois lados sem pista contraditória de timbre/tempo.
+        """
         data = _resample_pcm(pcm, pitch_q) if pitch_q != 1.0 else pcm
-        if spatial is not None and name == "opponent_pass" \
-                and pan != 0.0:
-            pan_mag = 0.7 if pan > 0 else -0.7
-            if velocity >= 0:  # aproximando: centro -> lado
-                data = _pan_sweep_pcm(data, pan_mag * 0.25, pan_mag)
-            else:              # afastando: lado -> centro/atrás
-                data = _pan_sweep_pcm(data, pan_mag, pan_mag * 0.3)
-            data = spatial_pcm(data, 0.0, float(bucket), False)
-        elif spatial is not None:
-            # Passa-baixas por distância + sombra/ITD representativos
-            # (pan forte); o pan exato vai no volume L/R do canal,
-            # sem panoramizar duas vezes.
+        if spatial is not None:
             cutoff = 16000.0 * (900.0 / 16000.0) ** min(
                 1.0, float(bucket) / 100.0)
-            strong = abs(pan) > 0.5
-            far = cutoff * (1.0 - 0.55 * 0.75) if strong else cutoff
-            data = _lowpass_pcm(data, cutoff, far,
-                                1.0 if pan > 0 else -1.0)
-            if strong:
-                delay = int(round(0.00055 * _SAMPLE_RATE * 0.75))
-                data = _delay_channel_pcm(
-                    data, delay, 0 if pan > 0 else 1)
+            if name == "opponent_pass" and pan != 0.0:
+                pan_mag = 0.7 if pan > 0 else -0.7
+                if velocity >= 0:  # aproximando: centro -> lado
+                    data = _pan_sweep_pcm(data, pan_mag * 0.25, pan_mag)
+                else:              # afastando: lado -> centro/atrás
+                    data = _pan_sweep_pcm(data, pan_mag, pan_mag * 0.3)
+            data = _lowpass_pcm(data, cutoff)
         try:
             return self._pygame.mixer.Sound(buffer=data)
         except Exception:
             return None
 
-    def _fallback_sound(self, filename, pitch_q, pcm=None):
-        """Som em cache mais próximo (mesmo arquivo), ou o base.
+    def _fallback_sound(self, filename, pitch_q, pcm=None, bucket=0,
+                        sweep=None):
+        """Som em cache mais próximo, respeitando balde e sentido.
 
-        Sem nada em cache, o base é o PCM cru do arquivo (Sound
-        direto, sem filtragem): pan/volume exatos no canal e o PCM
-        espacial exato chega da thread de fundo para o próximo
-        disparo -- o quadro nunca espera geração espacial.
+        Antes o fallback escolhia só pelo tom: podia tocar balde de
+        100 m abafado para som perto, ou varredura de opponent_pass
+        no sentido errado. Agora o custo é balde primeiro, tom
+        depois, e varredura de sentido trocado nunca vence o PCM
+        base (que sai com pan/volume exatos no canal enquanto o
+        espacial exato gera em fundo).
         """
+        def cost(candidate):
+            _file, cand_pitch, cand_spatial = candidate
+            cand_bucket = cand_spatial[0] if cand_spatial else 0
+            cand_sweep = cand_spatial[1] if cand_spatial else None
+            total = abs(cand_bucket - bucket) * 2.0 \
+                + abs(cand_pitch - pitch_q) * 100.0
+            if sweep is not None and cand_sweep is not None \
+                    and cand_sweep != sweep:
+                total += 1000.0
+            return total
+
         with self._cache_lock:
             candidates = [k for k in self._sound_cache
                           if k[0] == filename]
+        # O base (balde 0, sem varredura) concorre como candidato.
+        base_cost = abs(bucket) * 2.0 + abs(1.0 - pitch_q) * 100.0
         if candidates:
-            best = min(candidates,
-                       key=lambda k: abs(k[1] - pitch_q))
-            sound, found = self._lru_get(self._sound_cache, best)
-            if found:
-                return sound
+            best = min(candidates, key=cost)
+            if cost(best) <= base_cost or not pcm:
+                sound, found = self._lru_get(self._sound_cache, best)
+                if found:
+                    return sound
         if pcm:
             try:
                 sound = self._pygame.mixer.Sound(buffer=pcm)
             except Exception:
                 return None
             self._lru_put(self._sound_cache, (filename, 1.0, None),
-                          sound, self._SOUND_CACHE_MAX)
+                          sound, self._SOUND_CACHE_MAX,
+                          pinned=self._pinned_sound_keys)
             return sound
         return None
 
     def _enqueue_sound_generation(self, name, filename, pcm, pan,
                                   pitch_q, spatial, key):
+        """Fila única de geração espacial, com teto e descarte.
+
+        Um trabalhador só (antes uma thread por miss), dedupe por
+        chave e teto de 64 pedidos: sob enxurrada de misses, o
+        pedido mais antigo não fixado sai da fila em vez de virar
+        CPU obsoleta competindo com o mixer.
+        """
         with self._cache_lock:
             if key in self._sound_pcm_pending:
                 return
             self._sound_pcm_pending.add(key)
+            self._sound_gen_queue.append(
+                (name, filename, pcm, pan, pitch_q, spatial, key))
+            while len(self._sound_gen_queue) > 64:
+                dropped = self._sound_gen_queue.popleft()
+                self._sound_pcm_pending.discard(dropped[-1])
+            if self._sound_gen_worker is None:
+                self._sound_gen_worker = threading.Thread(
+                    target=self._sound_gen_worker_run,
+                    name="kart-sound-pcm", daemon=True)
+                self._sound_gen_worker.start()
 
-        def generate():
+    def _sound_gen_worker_run(self):
+        while True:
+            with self._cache_lock:
+                if not self._sound_gen_queue:
+                    self._sound_gen_worker = None
+                    return
+                name, filename, pcm, pan, pitch_q, spatial, key = \
+                    self._sound_gen_queue.popleft()
             try:
                 bucket = key[2][0] if key[2] else 0
                 velocity = spatial[3] if spatial and len(spatial) > 3 \
@@ -5140,12 +5655,11 @@ class SoundBank:
                     bucket, velocity)
                 if sound is not None:
                     self._lru_put(self._sound_cache, key, sound,
-                                  self._SOUND_CACHE_MAX)
+                                  self._SOUND_CACHE_MAX,
+                                  pinned=self._pinned_sound_keys)
             except Exception:
                 pass
             finally:
                 with self._cache_lock:
                     self._sound_pcm_pending.discard(key)
-
-        threading.Thread(target=generate, name="kart-sound-pcm",
-                         daemon=True).start()
+            time.sleep(0.001)

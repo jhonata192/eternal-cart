@@ -146,7 +146,7 @@ indicado nas tabelas.
 | `engine_real_loop.ogg` | motor (base) | OpenGameArt "Car Engine Loop 96kHz, 4s", qubodup, **CC-BY 3.0** (acima) | ver fonte acima |
 | `reverse_beep.ogg` | aviso de ré (sinal único) | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 (família do bong, não o vidro do ping) | bong duplo grave (tom 0,72x, dois pulsos), RMS -16,5 dB |
 | `back_on_track.ogg` | voltou para a pista (sinal único) | pneu real (`skid_3.ogg`, CC-BY 3.0 acima) + Kenney `pluck_002.ogg`, CC0 | chirp de pneu no asfalto + pluck subindo (não reutiliza o som de confirmar do menu), RMS -16,5 dB |
-| `brake_warning.ogg` | aviso de freio (sinal único) | Kenney Interface Sounds, `Audio/error_004.ogg`, CC0 | zumbido triplo descendente (tons 0,85/0,80/0,75x), RMS -15,5 dB — família distinta de curva (pluck), ping (vidro) e ré (bong) |
+| `brake_warning.ogg` | aviso de freio (sinal único) | Kenney Interface Sounds, `Audio/error_004.ogg`, CC0 | zumbido triplo descendente (tons 0,85/0,80/0,75x) com EQ de harmônicos sobre a mesma gravação (shelf +8 dB acima de 750 Hz, pico em 1150 Hz, corte em 320 Hz, joelho suave): banda 800-2500 Hz de -26,2 para -19,8 dB e 800-1500 Hz de -29,7 para -22,6 dB, RMS -15,8 dB após o codec — família distinta de curva (pluck), ping (vidro) e ré (bong) |
 | `curve_end.ogg` | fim da curva (sinal único) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | pluck duplo centrado, segundo 0,8x do tom |
 | `curve_2/3`, `item_near_2/3`, `menu_*_2/3`, `skid_2/3`, `offroad_2/3` | variantes em rodízio | mesmas gravações dos arquivos-base acima | trechos/tons (±5%) da mesma gravação, onset/RMS/centroide casados (ΔRMS ≤ 0,3 dB e centroide ≤ 1,1x medidos após o codec); skid/offroad com crossfade circular + emenda fechada no PCM |
 
@@ -207,7 +207,7 @@ bandas `engine_loop_1..5.wav` foram removidas).
 
 ```
 23b24d8195e0d198a5b3ff130cd0f8c172fa017d955c238f50b362748245ba3e  back_on_track.ogg
-e3b682691743e8bbd96ed5c417e4eaa84c88c20477a7aa865120f04434cb4af3  brake_warning.ogg
+058854a129661dc8f83b3e37b3ebeeee8b349f5bbdc413f7547b72ee2466cef1  brake_warning.ogg
 e8185fe78c18693f03949854fdb718cbb51b7e95c793d7a1f35a4999c239c0aa  collision.ogg
 33142756b4201613a6e5c42e467801038ebe47a2dc3dbc6934dcad37e54a0297  collision_2.ogg
 458f423f1dcf941483645512b72a374fdc04f271d5ae598eec37345eda298c8a  collision_3.ogg
