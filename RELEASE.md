@@ -11,8 +11,8 @@ testes e, se eles passarem, publica uma **release** nova com
 | 1 | `eternal-cart-<versão>-windows-x64-portable.zip` | Jogo **portátil** para Windows, já compilado. Descompactar e jogar, sem instalar. |
 | 2 | `eternal-cart-<versão>-windows-x64-setup.exe` | **Instalador** do jogo para Windows, arquivo único, com atalhos e desinstalador. |
 | 3 | `eternal-cart-server-<versão>-windows-x64.exe` | **Servidor** compilado para Windows, arquivo único, janela de console. |
-| 4 | `eternal-cart_<versão-deb>_all.deb` | **Jogo** para Linux (Debian/Ubuntu e derivados). |
-| 5 | `eternal-cart-server_<versão-deb>_all.deb` | **Servidor** para Linux (Debian/Ubuntu e derivados). |
+| 4 | `eternal-cart_<versão-deb>_amd64.deb` | **Jogo** para Linux (Debian/Ubuntu e derivados, amd64), **autossuficiente**: Python, pygame e SDL embutidos, sem precisar de `python3-pygame`. |
+| 5 | `eternal-cart-server_<versão-deb>_all.deb` | **Servidor** para Linux (Debian/Ubuntu e derivados, qualquer arquitetura). |
 
 A configuração fica em
 [`.github/workflows/release.yml`](.github/workflows/release.yml) e os
@@ -163,30 +163,50 @@ se o download veio da release oficial antes de liberar no antivírus.
 
 ## Os pacotes de Linux (`.deb`)
 
-Os `.deb` levam o código Python (sem compilar, `Architecture: all`) e
-dependem dos pacotes da distribuição — nada é baixado com `pip`
-durante a instalação, então funciona offline depois que as
-dependências estiverem no sistema e tudo fica sob controle do `dpkg`:
+> **Correção de 24/12/2026:** antes, o `.deb` do jogo dependia do
+> `python3-pygame` da distribuição — e `dpkg -i` não resolve
+> dependências, então a instalação quebrava com *"eternal-cart
+> depende de python3-pygame, não instalado"* (além de nem toda
+> distribuição ter pygame `>= 2.5.2`). Agora o jogo é
+> **autossuficiente**, igual aos pacotes de Windows.
 
-- **Jogo:** `Depends: python3 (>= 3.10), python3-pygame` e
-  `Recommends: speech-dispatcher, espeak-ng` (voz do jogo e caminho
-  do Orca; sem eles, os sons posicionais ainda permitem jogar).
-- **Servidor:** `Depends: python3 (>= 3.10)` — só biblioteca padrão,
-  sem pygame e sem interface gráfica; roda num VPS modesto.
+- **Jogo (`_amd64.deb`):** compilado com PyInstaller (*one-folder*),
+  com **Python, pygame e SDL embutidos** em `/usr/lib/eternal-cart`.
+  **Não depende de `python3` nem de `python3-pygame`** — instala
+  offline, com `dpkg -i` ou `apt install ./arquivo.deb`, sem baixar
+  nada. O `Depends` é só o mínimo de sistema que o bundle não
+  embute, calculado do próprio binário no build: `libc6` (piso de
+  glibc do build — o pipeline compila em Ubuntu 22.04, então roda em
+  Ubuntu 22.04+ e Debian 12+) e `libxcb1` (presente em qualquer
+  desktop X11/Wayland). `speech-dispatcher` e `espeak-ng` são só
+  `Recommends` (voz do jogo e caminho do Orca; sem eles, os sons
+  posicionais ainda permitem jogar). Como é binário compilado, a
+  arquitetura é `amd64` — o nome do pacote e o versionamento não
+  mudaram, só o sufixo que antes era `_all`.
+- **Servidor (`_all.deb`):** continua código Python com
+  `Depends: python3 (>= 3.10)`, de propósito: ele usa só a
+  biblioteca padrão, `python3` existe em toda distribuição e assim
+  ele roda em qualquer arquitetura/VPS modesto, sem pygame e sem
+  interface gráfica. Embutir um Python nele só aumentaria o pacote
+  e o prenderia a amd64 sem ganho.
 
 ### 4. Jogo (`.deb`)
 
 ```sh
-sudo apt install ./eternal-cart_<versão>_all.deb
+sudo dpkg -i eternal-cart_<versão>_amd64.deb
+# ou, equivalente (o apt também traz os Recommends de voz):
+sudo apt install ./eternal-cart_<versão>_amd64.deb
 eternal-cart            # abre o jogo
 eternal-cart --help
 ```
 
-Instala o comando `eternal-cart`, os arquivos em
-`/usr/share/eternal-cart` (código e `assets`), atalho no menu de
-aplicativos e ícone. A configuração fica em
-`~/.kart_acessivel/config.json` e não é apagada ao desinstalar
-(`sudo apt remove eternal-cart`).
+Nenhum dos dois comandos precisa baixar `python3-pygame` (nem
+`python3`): está tudo dentro do pacote. Instala o comando
+`eternal-cart`, o jogo em `/usr/lib/eternal-cart` (executável,
+`_internal` com Python/pygame/SDL/`assets` e as licenças das
+bibliotecas), atalho no menu de aplicativos e ícone. A configuração
+fica em `~/.kart_acessivel/config.json` e não é apagada ao
+desinstalar (`sudo apt remove eternal-cart`).
 
 ### 5. Servidor (`.deb`)
 
@@ -202,12 +222,10 @@ Instala o comando `eternal-cart-server` e os arquivos em
 podem ser instalados juntos no mesmo computador: ficam em pastas
 separadas e não sobrescrevem arquivos um do outro.
 
-> Observação: o `python3-pygame` da distribuição pode ser mais antigo
-> que o pygame `>=2.5.2` usado nos testes com `pip` (por exemplo,
-> Debian/Ubuntu antigos trazem pygame 2.1). O jogo usa só recursos
-> básicos do pygame, mas se algo se comportar diferente numa
-> distribuição antiga, a alternativa é rodar do código-fonte com o
-> `install.sh`, que instala o pygame atual num ambiente virtual.
+> Observação: o pygame embutido no `.deb` do jogo é o mesmo dos
+> testes (`>= 2.5.2`, via `pip` no build), não o `python3-pygame` da
+> distribuição — então a versão do pygame do sistema, antiga ou
+> ausente, não afeta o jogo instalado.
 
 ## Como o pipeline funciona
 
@@ -223,8 +241,13 @@ aba Actions, só a partir da `main`):
    com PyInstaller, gera o `.zip` portátil e o instalador com Inno
    Setup (já presente nos runners `windows-latest`; se faltar, o
    script tenta o Chocolatey).
-4. **Linux** — `packaging/build_deb.sh` gera os dois `.deb` com
-   `dpkg-deb` e o workflow confere o conteúdo de cada um.
+4. **Linux** — em `ubuntu-22.04` (piso de glibc baixo, ver acima),
+   instala Python 3.12, pygame e PyInstaller; `packaging/build_deb.sh`
+   compila o jogo (*one-folder*) e gera os dois `.deb` com
+   `dpkg-deb`. O workflow confere o conteúdo de cada um, garante que
+   o `Depends` do jogo **não** menciona `python3` e roda o smoke
+   test do executável extraído do `.deb` do jogo (sem janela nem
+   som), provando que o pacote abre sozinho.
 5. **Publicar** — junta os arquivos, confere que são **exatamente
    cinco** e cria a release com o `gh` CLI usando o `GITHUB_TOKEN`
    (só este job tem `contents: write`). Se a release da tag já
@@ -237,12 +260,15 @@ paralelo não colidem.
 
 ## Como gerar os pacotes na sua máquina
 
-Linux (`.deb`) — precisa de `dpkg-deb`:
+Linux (`.deb`) — precisa de `dpkg-deb` e de Python 3.11/3.12 com
+pygame e PyInstaller (o script compila o bundle do jogo; quem já tem
+um bundle *one-folder* pronto pode passá-lo como terceiro argumento):
 
 ```sh
+python3 -m pip install -r requirements.txt "pyinstaller>=6,<7"
 packaging/build_deb.sh 2026.12.24.1+teste dist
-dpkg-deb --info dist/eternal-cart_2026.12.24.1+teste_all.deb
-dpkg-deb --contents dist/eternal-cart_2026.12.24.1+teste_all.deb
+dpkg-deb --info dist/eternal-cart_2026.12.24.1+teste_amd64.deb
+dpkg-deb --contents dist/eternal-cart_2026.12.24.1+teste_amd64.deb
 ```
 
 Windows (`.zip`, instalador e servidor) — precisa de Python 3.12 e do
@@ -271,9 +297,15 @@ powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1 `
   alerta do SmartScreen aparece, só o teste manual num Windows de
   verdade confirma. Idem para o `.deb` instalado numa distribuição
   real com Orca.
-- **Só x64 no Windows e `Architecture: all` no Linux.** Não há build
-  para Windows ARM nem `.deb` compilado por arquitetura (não precisa:
-  é código Python).
+- **Só x64/amd64 no jogo (Windows e Linux).** Não há build para
+  Windows ARM nem `.deb` do jogo para ARM: o bundle embutido é
+  binário da arquitetura de build. O `.deb` do **servidor** continua
+  `Architecture: all` (código Python, só biblioteca padrão) e roda
+  em qualquer arquitetura com `python3 >= 3.10`. O `.deb` do jogo
+  também pede o piso de glibc do build (Ubuntu 22.04+ / Debian 12+,
+  declarado no `Depends: libc6 (>= ...)`); distribuições mais
+  antigas que isso não instalam — a alternativa nelas é rodar do
+  código-fonte com o `install.sh`.
 - **Uma release por commit enche a lista de releases.** É o
   comportamento pedido; se um dia incomodar, dá para apagar releases
   antigas manualmente ou mudar o gatilho — o pipeline não apaga nada

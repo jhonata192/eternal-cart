@@ -2,32 +2,65 @@
 # Eternal Cart - constroi os dois pacotes .deb (jogo e servidor).
 #
 # Uso:
-#   packaging/build_deb.sh [VERSAO_DEBIAN] [PASTA_DE_SAIDA]
+#   packaging/build_deb.sh [VERSAO_DEBIAN] [PASTA_DE_SAIDA] [PASTA_DO_BUNDLE]
 #
 # Exemplos:
 #   packaging/build_deb.sh                              # versao local de teste
 #   packaging/build_deb.sh 2026.12.24.42+abc1234 dist   # como no GitHub Actions
+#   packaging/build_deb.sh 2026.12.24.42+abc1234 dist /tmp/bundle/eternal-cart
 #
 # A versao segue o formato do Debian (comeca com digito; letras, digitos
 # e os sinais . + - ~ sao aceitos). No pipeline de release ela e derivada
 # do commit: AAAA.MM.DD.<numero-do-run>+<sha-curto>. Veja RELEASE.md.
 #
 # Decisoes de empacotamento (documentadas em RELEASE.md):
-# - Architecture: all. O pacote leva o codigo Python (sem compilar) e
-#   depende do Python e do pygame da distribuicao (python3-pygame), em
-#   vez de baixar pacotes com pip durante a instalacao: assim a
-#   instalacao funciona offline, o apt resolve tudo e nada e gravado
-#   fora do controle do dpkg.
+# - JOGO AUTOSSUFICIENTE (correcao de 24/12/2026): o .deb do jogo NAO
+#   depende mais de python3 nem de python3-pygame da distribuicao.
+#   Motivo: `dpkg -i` nao resolve dependencias (a instalacao quebrava
+#   com "eternal-cart depende de python3-pygame, nao instalado") e nem
+#   toda distribuicao tem python3-pygame >= 2.5.2. Em vez disso, o
+#   jogo e compilado com PyInstaller (one-folder, igual ao Windows):
+#   Python, pygame e o SDL vao embutidos em /usr/lib/eternal-cart/ e
+#   /usr/bin/eternal-cart e so um atalho para o executavel de la.
+#   Instala com `sudo dpkg -i arquivo.deb` ou
+#   `sudo apt install ./arquivo.deb`, sem baixar nada.
+# - Como o bundle e binario compilado, o .deb do jogo e da arquitetura
+#   da maquina de build (amd64 no GitHub Actions e no PC do jogador):
+#   eternal-cart_<versao>_amd64.deb, Architecture: amd64. O nome do
+#   pacote e o versionamento nao mudam; so o sufixo de arquitetura,
+#   que antes era _all porque era so codigo Python.
+# - Depends do jogo = minimo honesto, calculado do bundle com readelf:
+#   libc6 (versao minima = maior simbolo GLIBC_ que o bundle usa; no
+#   Actions o build roda em ubuntu-22.04, entao o piso fica em
+#   glibc 2.35, compativel com Ubuntu 22.04+ e Debian 12+) e libxcb1
+#   (a libX11 embutida precisa dela; existe em qualquer desktop
+#   X11/Wayland). SDL, ALSA/PulseAudio, Python e pygame vao dentro do
+#   pacote. speech-dispatcher/espeak-ng continuam so Recommends: sao
+#   a voz do jogo (spd-say/espeak-ng do sistema), nao requisito para
+#   abrir.
+# - SERVIDOR continua como antes, de proposito: ele usa so a
+#   biblioteca padrao, entao o .deb dele segue Architecture: all com
+#   Depends: python3 (>= 3.10) - roda em qualquer arquitetura/VPS e
+#   python3 existe em toda distribuicao. Embutir um Python nele so
+#   aumentaria o pacote e prenderia o servidor a amd64 sem ganho.
 # - Jogo e servidor ficam em pastas separadas
-#   (/usr/share/eternal-cart e /usr/share/eternal-cart-server) para os
+#   (/usr/lib/eternal-cart e /usr/share/eternal-cart-server) para os
 #   dois .deb poderem ser instalados juntos, sem um sobrescrever
 #   arquivos do outro. Cada um tem seu comando em /usr/bin.
-# - O servidor usa so a biblioteca padrao: depende apenas de python3.
+#
+# Para compilar o bundle, este script precisa de Python 3.11/3.12 com
+# pygame e PyInstaller instalados (e o que o job build-linux do
+# release.yml faz). Quem ja tem um bundle pronto pode passar a pasta
+# dele como terceiro argumento (ou na variavel
+# ETERNAL_CART_BUNDLE_DIR) e o script so empacota. A variavel PYTHON
+# escolhe o interpretador do build (padrao: python3).
 
 set -euo pipefail
 
 VERSION="${1:-0.1.0+local}"
 OUT_DIR="${2:-dist}"
+BUNDLE_DIR="${3:-${ETERNAL_CART_BUNDLE_DIR:-}}"
+PYTHON="${PYTHON:-python3}"
 
 # Raiz do projeto = pasta pai da pasta packaging/, nao importa de onde
 # o script foi chamado.
@@ -55,11 +88,194 @@ for required in main.py run_server.py kart_acessivel; do
     fi
 done
 
+# Arquitetura do .deb do jogo = arquitetura do bundle compilado.
+if command -v dpkg >/dev/null 2>&1; then
+    ARCH="$(dpkg --print-architecture)"
+else
+    case "$(uname -m)" in
+        x86_64) ARCH="amd64" ;;
+        aarch64) ARCH="arm64" ;;
+        *) ARCH="$(uname -m)" ;;
+    esac
+fi
+
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 STAGE_ROOT="$(mktemp -d)"
 trap 'rm -rf "$STAGE_ROOT"' EXIT
+
+# ------------------------------------------------- bundle do jogo
+# Compila o cliente com PyInstaller (one-folder, com console: no Linux
+# --help/--smoke imprimem no terminal e o atalho do menu usa
+# Terminal=false, entao nao abre console para quem clica no icone).
+# numpy/yaml/tkinter ficam de fora: o jogo nao os usa (o pygame so os
+# puxaria como opcionais) e eles inchariam o pacote em ~20 MB.
+build_bundle() {
+    local dest="$1"
+    if ! "$PYTHON" -c "import pygame" >/dev/null 2>&1; then
+        echo "Erro: pygame nao encontrado no Python de build ($PYTHON)." >&2
+        echo "Instale com: $PYTHON -m pip install -r requirements.txt" >&2
+        exit 1
+    fi
+    if ! "$PYTHON" -c "import PyInstaller" >/dev/null 2>&1; then
+        echo "Erro: PyInstaller nao encontrado no Python de build ($PYTHON)." >&2
+        echo "Instale com: $PYTHON -m pip install \"pyinstaller>=6,<7\"" >&2
+        echo "Ou passe um bundle ja compilado como terceiro argumento." >&2
+        exit 1
+    fi
+    local args=(
+        -m PyInstaller
+        --noconfirm --clean
+        --onedir --console
+        --name eternal-cart
+        --distpath "$STAGE_ROOT/bundle-dist"
+        --workpath "$STAGE_ROOT/bundle-work"
+        --specpath "$STAGE_ROOT"
+        --exclude-module numpy
+        --exclude-module yaml
+        --exclude-module tkinter
+    )
+    if [ -d "$ROOT_DIR/assets" ]; then
+        # Caminho absoluto: o --add-data relativo e resolvido a partir
+        # da pasta do .spec, nao da pasta atual.
+        args+=(--add-data "$ROOT_DIR/assets:assets")
+    fi
+    args+=("$ROOT_DIR/main.py")
+    echo "Compilando o jogo com PyInstaller (one-folder)..."
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy "$PYTHON" "${args[@]}"
+    cp -a "$STAGE_ROOT/bundle-dist/eternal-cart" "$dest"
+
+    # Licencas do Python/pygame embutidos, dentro do bundle.
+    mkdir -p "$dest/licenses"
+    "$PYTHON" - "$dest/licenses" <<'PYEOF' || \
+        echo "Aviso: nao foi possivel copiar as licencas das bibliotecas." >&2
+import glob, os, shutil, sys, sysconfig
+
+dest = sys.argv[1]
+# Onde os pacotes estao de verdade (venv, dist-packages etc.): a pasta
+# do proprio pygame e o purelib do interpretador.
+sites = {sysconfig.get_paths()["purelib"]}
+try:
+    import pygame
+    sites.add(os.path.dirname(os.path.dirname(os.path.abspath(pygame.__file__))))
+except Exception:
+    pass
+copied = []
+for candidate in [os.path.join(sys.base_prefix, "LICENSE.txt"),
+                  os.path.join(sys.base_prefix, "LICENSE"),
+                  os.path.join(sysconfig.get_paths()["stdlib"], "LICENSE.txt"),
+                  os.path.join(sysconfig.get_paths()["stdlib"], "LICENSE")]:
+    if os.path.isfile(candidate):
+        shutil.copy(candidate, os.path.join(dest, "Python-LICENSE.txt"))
+        copied.append("Python")
+        break
+for package in ["pygame"]:
+    patterns = []
+    for site in sites:
+        patterns += [
+            os.path.join(site, package, "LICENSE*"),
+            os.path.join(site, package, "COPYING*"),
+            os.path.join(site, package, "docs", "LGPL.txt"),
+            os.path.join(site, package + "-*.dist-info", "LICENSE*"),
+            os.path.join(site, package + "-*.dist-info", "licenses", "*"),
+        ]
+    found = []
+    for pattern in patterns:
+        found.extend(p for p in glob.glob(pattern) if os.path.isfile(p))
+    for path in sorted(set(found)):
+        name = package + "-" + os.path.basename(path)
+        shutil.copy(path, os.path.join(dest, name))
+        copied.append(name)
+    if not found:
+        # O wheel do pygame nao traz arquivo de licenca; registra a
+        # licenca declarada nos metadados do pacote instalado.
+        for site in sites:
+            for meta in glob.glob(os.path.join(
+                    site, package + "-*.dist-info", "METADATA")):
+                declared = ""
+                with open(meta, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if line.startswith("License:"):
+                            declared = line.split(":", 1)[1].strip()
+                            break
+                if declared:
+                    note = os.path.join(dest, package + "-LICENSE-note.txt")
+                    with open(note, "w", encoding="utf-8") as fh:
+                        fh.write(
+                            "O pacote %s embutido neste jogo declara a "
+                            "seguinte licenca nos metadados da "
+                            "distribuicao instalada:\n\n%s\n\n"
+                            "Texto completo e codigo-fonte: "
+                            "https://www.pygame.org/\n" % (package, declared))
+                    copied.append(package + "-LICENSE-note.txt")
+                break
+print("Licencas copiadas:", ", ".join(copied) if copied else "nenhuma encontrada")
+PYEOF
+}
+
+if [ -n "$BUNDLE_DIR" ]; then
+    if [ ! -x "$BUNDLE_DIR/eternal-cart" ] || [ ! -d "$BUNDLE_DIR/_internal" ]; then
+        echo "Erro: '$BUNDLE_DIR' nao parece um bundle one-folder do jogo" >&2
+        echo "(faltam o executavel eternal-cart e/ou a pasta _internal)." >&2
+        exit 1
+    fi
+    BUNDLE_DIR="$(cd "$BUNDLE_DIR" && pwd)"
+    echo "Usando bundle ja compilado: $BUNDLE_DIR"
+else
+    BUNDLE_DIR="$STAGE_ROOT/bundle"
+    build_bundle "$BUNDLE_DIR"
+fi
+
+# Depends minimo honesto do jogo, lido do proprio bundle: a maior
+# versao de glibc referenciada vira o piso do libc6, e bibliotecas de
+# sistema conhecidas que o bundle nao embute (hoje: libxcb, pedida
+# pela libX11 embutida) entram pelo nome do pacote Debian. SDL,
+# ALSA/PulseAudio e o resto ja vao dentro do pacote (pygame wheel +
+# PyInstaller), conferido com readelf/ldd na validacao local.
+compute_client_depends() {
+    local bundle="$1"
+    local glibc_min="" depends="libc6"
+    if command -v readelf >/dev/null 2>&1; then
+        glibc_min="$(find "$bundle" -type f -exec readelf -V {} + 2>/dev/null \
+            | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)*' \
+            | sed 's/^GLIBC_//' | sort -V | tail -n 1 || true)"
+        if [ -n "$glibc_min" ]; then
+            depends="libc6 (>= $glibc_min)"
+        fi
+        # Sonames pedidos (NEEDED) que nao existem dentro do bundle.
+        local needed bundled soname
+        needed="$(find "$bundle" -type f -exec readelf -d {} + 2>/dev/null \
+            | grep '(NEEDED)' | sed -E 's/.*\[(.*)\].*/\1/' | sort -u || true)"
+        bundled="$(find "$bundle" -type f -printf '%f\n' | sort -u)"
+        for soname in $needed; do
+            if printf '%s\n' "$bundled" | grep -qx "$soname"; then
+                continue
+            fi
+            case "$soname" in
+                # Familia da glibc: tudo vem do pacote libc6.
+                libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|\
+                librt.so.1|libresolv.so.2|ld-linux-*.so.*) ;;
+                libxcb.so.1) depends="$depends, libxcb1" ;;
+                libasound.so.2) depends="$depends, libasound2t64 | libasound2" ;;
+                *)
+                    echo "Aviso: o bundle pede $soname, que nao vai dentro" >&2
+                    echo "do pacote nem esta no mapa de Depends. Confira se" >&2
+                    echo "ele existe na maquina do jogador ou declare o" >&2
+                    echo "pacote correspondente em packaging/build_deb.sh." >&2
+                    ;;
+            esac
+        done
+    else
+        echo "Aviso: readelf nao encontrado; Depends do jogo sem piso" >&2
+        echo "de glibc e sem libxcb1. Instale binutils para o calculo" >&2
+        echo "completo (o GitHub Actions ja tem)." >&2
+    fi
+    printf '%s' "$depends"
+}
+
+CLIENT_DEPENDS="$(compute_client_depends "$BUNDLE_DIR")"
+echo "Depends do jogo (calculado do bundle): $CLIENT_DEPENDS"
 
 # Copia somente os modulos .py do pacote (sem __pycache__ nem .pyc).
 copy_python_package() {
@@ -82,7 +298,8 @@ copy_docs() {
             cp "$doc" "$doc_dir/"
         fi
     done
-    cat > "$doc_dir/copyright" <<'EOF'
+    if [ "$pkg" = "eternal-cart" ]; then
+        cat > "$doc_dir/copyright" <<'EOF'
 Eternal Cart
 
 O Eternal Cart e um projeto original: o codigo, os nomes, as pistas e
@@ -92,11 +309,26 @@ material de estudo e uso pessoal, e peca autorizacao ao autor antes
 de redistribuir ou vender copias (veja a secao "Licenca e
 originalidade" do README.md).
 
-As bibliotecas utilizadas (Python, pygame) pertencem aos respectivos
-autores e seguem as licencas proprias delas; no Linux elas vem dos
-pacotes da distribuicao (python3, python3-pygame), com as licencas em
-/usr/share/doc/python3 e /usr/share/doc/python3-pygame.
+Este pacote e autossuficiente: o Python, o pygame e o SDL embutidos
+em /usr/lib/eternal-cart pertencem aos respectivos autores e seguem
+as licencas proprias deles, copiadas em
+/usr/lib/eternal-cart/licenses/.
 EOF
+    else
+        cat > "$doc_dir/copyright" <<'EOF'
+Eternal Cart
+
+O Eternal Cart e um projeto original: o codigo, os nomes, as pistas e
+os sons foram criados para este jogo. A licenca de distribuicao ainda
+sera definida pelo autor do projeto; ate la, considere o codigo como
+material de estudo e uso pessoal, e peca autorizacao ao autor antes
+de redistribuir ou vender copias (veja a secao "Licenca e
+originalidade" do README.md).
+
+O servidor usa somente a biblioteca padrao do Python da distribuicao
+(pacote python3), cuja licenca fica em /usr/share/doc/python3.
+EOF
+    fi
     # Registro simples da versao empacotada (nao e um changelog Debian
     # completo, e so para o usuario saber o que instalou).
     cat > "$doc_dir/changelog" <<EOF
@@ -111,7 +343,7 @@ EOF
 }
 
 write_control() {
-    local stage="$1" pkg="$2" depends="$3" recommends="$4" description="$5"
+    local stage="$1" pkg="$2" arch="$3" depends="$4" recommends="$5" description="$6"
     local installed_size
     installed_size="$(du -sk "$stage/usr" | cut -f1)"
     mkdir -p "$stage/DEBIAN"
@@ -120,7 +352,7 @@ write_control() {
         echo "Version: $VERSION"
         echo "Section: games"
         echo "Priority: optional"
-        echo "Architecture: all"
+        echo "Architecture: $arch"
         echo "Maintainer: Jonathan (jhonata192)"
         echo "Installed-Size: $installed_size"
         echo "Depends: $depends"
@@ -133,15 +365,17 @@ write_control() {
 }
 
 build_package() {
-    local stage="$1" pkg="$2"
-    local deb="$OUT_DIR/${pkg}_${VERSION}_all.deb"
+    local stage="$1" pkg="$2" arch="$3"
+    local deb="$OUT_DIR/${pkg}_${VERSION}_${arch}.deb"
     # Normaliza permissoes: a pasta temporaria nasce 700 e os arquivos
     # copiados podem vir com permissoes restritas do repositorio; o
     # dpkg-deb exige DEBIAN entre 0755 e 0775 e o pacote instalado
-    # precisa ser legivel por todos. Executaveis voltam a 755 depois.
+    # precisa ser legivel por todos. Quem ja era executavel (o binario
+    # do jogo, as bibliotecas .so do bundle, os comandos em /usr/bin)
+    # continua executavel; o resto vira 644.
     find "$stage" -type d -exec chmod 755 {} +
-    find "$stage" -type f -exec chmod 644 {} +
-    chmod 755 "$stage/usr/bin/"*
+    find "$stage" -type f -perm /111 -exec chmod 755 {} +
+    find "$stage" -type f ! -perm /111 -exec chmod 644 {} +
     local maintainer_script
     for maintainer_script in "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm" \
                              "$stage/DEBIAN/preinst" "$stage/DEBIAN/prerm"; do
@@ -157,24 +391,20 @@ build_package() {
 
 # ---------------------------------------------------------------- jogo
 CLIENT_STAGE="$STAGE_ROOT/eternal-cart"
-CLIENT_SHARE="$CLIENT_STAGE/usr/share/eternal-cart"
-mkdir -p "$CLIENT_SHARE" "$CLIENT_STAGE/usr/bin"
+mkdir -p "$CLIENT_STAGE/usr/lib" "$CLIENT_STAGE/usr/bin"
 
-cp main.py "$CLIENT_SHARE/"
-copy_python_package "$CLIENT_SHARE"
-
-# Assets (imagens) vao junto mesmo que o codigo desenhe por conta
-# propria: o pacote fica completo para quando forem usados.
-if [ -d assets ]; then
-    mkdir -p "$CLIENT_SHARE/assets"
-    cp assets/* "$CLIENT_SHARE/assets/" 2>/dev/null || true
-fi
+# O bundle inteiro (executavel + _internal com Python, pygame, SDL e
+# assets) vai para /usr/lib/eternal-cart, igual a pasta do jogo no
+# Windows. Nao precisa de python3 nem de python3-pygame instalados.
+cp -a "$BUNDLE_DIR" "$CLIENT_STAGE/usr/lib/eternal-cart"
 
 cat > "$CLIENT_STAGE/usr/bin/eternal-cart" <<'EOF'
 #!/bin/sh
 # Eternal Cart (jogo) - comando instalado pelo pacote .deb.
+# O jogo e autossuficiente: Python, pygame e SDL vao embutidos em
+# /usr/lib/eternal-cart, sem depender do python3 da distribuicao.
 # Aceita os mesmos argumentos do main.py: --help, --smoke, --fullscreen.
-exec python3 /usr/share/eternal-cart/main.py "$@"
+exec /usr/lib/eternal-cart/eternal-cart "$@"
 EOF
 chmod 755 "$CLIENT_STAGE/usr/bin/eternal-cart"
 
@@ -217,8 +447,8 @@ EOF
     chmod 755 "$CLIENT_STAGE/DEBIAN/$script"
 done
 
-write_control "$CLIENT_STAGE" "eternal-cart" \
-    "python3 (>= 3.10), python3-pygame" \
+write_control "$CLIENT_STAGE" "eternal-cart" "$ARCH" \
+    "$CLIENT_DEPENDS" \
     "speech-dispatcher, espeak-ng" \
     "Corrida de kart acessivel, jogavel por audio e teclado
  Jogo de kart pseudo-3D para Windows e Linux, desenhado por codigo e
@@ -226,12 +456,15 @@ write_control "$CLIENT_STAGE" "eternal-cart" \
  leitor de tela (Orca/speech-dispatcher), modo offline contra o
  computador e modo online com servidor separado.
  .
+ Pacote autossuficiente: Python, pygame e SDL vao embutidos em
+ /usr/lib/eternal-cart. Nao precisa de python3 nem de python3-pygame
+ instalados; instala com dpkg -i ou apt install ./arquivo.deb.
  Instala o comando eternal-cart. A configuracao do jogador fica em
  ~/.kart_acessivel/config.json e nao e apagada ao desinstalar.
  speech-dispatcher e espeak-ng sao recomendados para a voz do jogo;
  sem eles, os sons posicionais ainda permitem jogar."
 
-build_package "$CLIENT_STAGE" "eternal-cart"
+build_package "$CLIENT_STAGE" "eternal-cart" "$ARCH"
 
 # ------------------------------------------------------------ servidor
 SERVER_STAGE="$STAGE_ROOT/eternal-cart-server"
@@ -252,7 +485,7 @@ chmod 755 "$SERVER_STAGE/usr/bin/eternal-cart-server"
 
 copy_docs "eternal-cart-server" "$SERVER_STAGE"
 
-write_control "$SERVER_STAGE" "eternal-cart-server" \
+write_control "$SERVER_STAGE" "eternal-cart-server" "all" \
     "python3 (>= 3.10)" \
     "" \
     "Servidor online do Eternal Cart
@@ -265,8 +498,9 @@ write_control "$SERVER_STAGE" "eternal-cart-server" \
  TCP 8765, em todas as redes (IPv4); use --host e --port para mudar.
  Pare com Ctrl+C."
 
-build_package "$SERVER_STAGE" "eternal-cart-server"
+build_package "$SERVER_STAGE" "eternal-cart-server" "all"
 
 echo
 echo "Pacotes .deb da versao $VERSION em: $OUT_DIR"
-ls -l "$OUT_DIR"/*.deb
+ls -l "$OUT_DIR/eternal-cart_${VERSION}_${ARCH}.deb" \
+      "$OUT_DIR/eternal-cart-server_${VERSION}_all.deb"

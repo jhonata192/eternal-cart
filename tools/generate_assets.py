@@ -53,20 +53,43 @@ def main():
     os.makedirs(ASSETS, exist_ok=True)
     generated = []
 
-    # Logo oficial com fundo transparente (divulgação, telas, README).
+    # Sistema de lockups (ver IDENTIDADE_VISUAL.md): principal com
+    # painel embutido (usável sobre qualquer fundo), compacto
+    # horizontal, símbolo isolado e variantes clara/mono/reversa.
     logo = _transparent(1200, 520)
     art.draw_logo(logo, (20, 16, 1160, 488))
     _save(logo, "logo.png", generated)
 
-    # Ícone quadrado: kart do jogador sobre azul-marinho com bandeira.
-    icon = _transparent(512, 512)
-    pygame.draw.rect(icon, art.COLORS["navy"], icon.get_rect(),
-                     border_radius=72)
-    art.draw_checkered_strip(icon, (36, 36, 440, 56), rows=2)
-    art.draw_kart(icon, 256, 452, 1.55, art.COLORS["cyan"], turbo=True)
-    pygame.draw.rect(icon, art.COLORS["gold"], icon.get_rect(), 10,
-                     border_radius=72)
-    _save(icon, "icone.png", generated)
+    compact = _transparent(1160, 316)
+    art.draw_logo_compact(compact, (10, 10, 1140, 296))
+    _save(compact, "logo-compacto.png", generated)
+
+    symbol = _transparent(800, 464)
+    art.draw_symbol(symbol, (40, 40, 720, 384))
+    _save(symbol, "logo-simbolo.png", generated)
+
+    light = _transparent(1160, 316)
+    art.draw_logo_compact(light, (10, 10, 1140, 296), variant="light")
+    _save(light, "logo-claro.png", generated)
+
+    mono = _transparent(1160, 316)
+    art.draw_logo_compact(mono, (10, 10, 1140, 296), variant="mono")
+    _save(mono, "logo-mono.png", generated)
+
+    reversed_logo = pygame.Surface((1160, 316))
+    reversed_logo.fill(art.COLORS["navy"])
+    art.draw_logo_compact(reversed_logo, (10, 10, 1140, 296),
+                          variant="reversed", panel=False)
+    _save(reversed_logo, "logo-reverso.png", generated)
+
+    # Ícone do jogo em todas as escalas de uso: 512 (loja/divulgação)
+    # até 16 (favicon/barra de título), com versão simplificada
+    # desenhada de verdade em 48/32/16 (não é só redução do 512).
+    for icon_size in (512, 256, 128, 64, 48, 32, 16):
+        icon = _transparent(icon_size, icon_size)
+        art.draw_icon(icon, (0, 0, icon_size, icon_size))
+        name = "icone.png" if icon_size == 512 else f"icone-{icon_size}.png"
+        _save(icon, name, generated)
 
     # Um kart de cada cor, fundo transparente.
     for color, name in zip(art.KART_COLORS, art.KART_COLOR_NAMES):
@@ -75,8 +98,9 @@ def main():
         _save(kart, f"kart-{name}.png", generated)
 
     # Kart do jogador com turbo e com escudo (prévia dos estados).
-    turbo = _transparent(440, 400)
-    art.draw_kart(turbo, 220, 318, 1.55, art.COLORS["cyan"], turbo=True)
+    # Canvas alto: as chamas do turbo se estendem bem abaixo do chão.
+    turbo = _transparent(440, 580)
+    art.draw_kart(turbo, 220, 320, 1.55, art.COLORS["cyan"], turbo=True)
     _save(turbo, "kart-azul-turbo.png", generated)
     shield = _transparent(480, 400)
     art.draw_kart(shield, 240, 368, 1.55, art.COLORS["cyan"], shield=True)
@@ -108,7 +132,7 @@ def main():
                             [(512 - w0, y0), (512 + w0, y0),
                              (512 + w1, y1), (512 - w1, y1)])
     art.draw_logo(menu, (112, 26, 800, 330))
-    art.draw_kart(menu, 512, 706, 1.05, art.KART_COLORS[0], turbo=True)
+    art.draw_kart(menu, 512, 598, 0.95, art.KART_COLORS[0], turbo=True)
     art.draw_kart(menu, 238, 648, 0.62, art.KART_COLORS[1])
     art.draw_kart(menu, 786, 648, 0.62, art.KART_COLORS[3])
     _save(menu, "fundo-menu.png", generated)

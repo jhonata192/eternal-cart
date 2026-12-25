@@ -20,6 +20,12 @@ listas em texto puro, sem tabelas nem imagens.
 
 - Nome: Eternal Cart. "Eternal" é a corrida que nunca acaba, a vontade de
   correr mais uma volta; "Cart" é o kart, escrito com C de propósito.
+- Símbolo: a volta infinita. Uma fita de pista em forma de infinito,
+  metade ciano (o jogador) e metade dourada (a vitória), com a faixa
+  central tracejada da pista e um cruzamento em viaduto no centro. É o
+  sinal gráfico do "eternal": sempre mais uma volta, a corrida não
+  termina. O símbolo funciona sozinho, sem o nome, do ícone de 512
+  pixels até o de 16.
 - Frase de assinatura: "Corrida acessível para todos". Ela resume o jogo:
   quem enxerga vê a corrida pseudo-3D completa e quem não enxerga dirige
   pelo som posicional e pela voz, na mesma corrida.
@@ -32,27 +38,89 @@ listas em texto puro, sem tabelas nem imagens.
   óleo, curva, chegada — também é falado pela voz, anunciado pelo leitor
   de tela ou indicado por som posicional. A arte é a versão visual da
   mesma informação, nunca uma informação exclusiva de quem enxerga.
+- Cor nunca é o único identificador: item tem forma própria, piloto tem
+  padrão de pintura, número e capacete próprios, e o jogador tem um
+  marcador dourado. Daltonismo não pode apagar quem é quem.
 
-## 2. O logo
+## 2. O sistema de lockups do logo
 
-O logo é desenhado por código pela função `draw_logo` e tem quatro partes,
-de cima para baixo:
+O logo tem no máximo dois elementos: o símbolo (volta infinita) e o nome.
+Nada de bandeira, linhas de velocidade e kart disputando espaço — isso
+era o logo antigo e desmoronava nos tamanhos reais de uso. O nome é
+"ETERNAL" em branco e "CART" em dourado, exatamente do mesmo tamanho,
+inclinados para a frente, com contorno suave, extrusão escura e um corte
+de velocidade sublinhando as duas palavras (ciano sob ETERNAL, dourado
+sob CART) como parte do próprio lettering.
 
-- Bandeira quadriculada preta e branca ondulando, como bandeira de chegada
-  ao vento.
-- O nome em letras maiúsculas bem grossas: "ETERNAL" em branco e "CART" em
-  dourado, com contorno escuro e sombra, para ler de longe sobre qualquer
-  fundo (céu, grama ou azul-marinho).
-- Três linhas de velocidade, em ciano, dourado e vermelho, encurtando de
-  cima para baixo.
-- Um kart azul-ciano visto de trás, o kart do jogador, e embaixo a frase
-  "CORRIDA ACESSÍVEL PARA TODOS" em letras claras com contorno.
+Lockups oficiais:
 
-O arquivo `assets/logo.png` é esse logo com fundo transparente, em
-1200 por 520 pixels, pronto para divulgação. O arquivo `assets/icone.png`
-é a versão quadrada de 512 por 512: kart do jogador com turbo sobre fundo
-azul-marinho, bandeira quadriculada no topo e moldura dourada, para ícone
-de atalho ou do executável.
+- Principal: símbolo sobre o nome, slogan embaixo. Para divulgação,
+  telas de abertura grandes e o fundo ilustrado do menu. Função:
+  `draw_logo` em retângulos de proporção intermediária (por exemplo
+  1200 por 520 ou 800 por 330). Tamanho mínimo recomendado: 360 de
+  largura.
+- Compacto horizontal: símbolo à esquerda, só o nome à direita, slogan
+  embaixo do nome quando couber legível. É o lockup das faixas largas e
+  baixas do jogo: menu principal (580 por 158) e primeira abertura (500
+  por 154) na janela de 1024 por 720. Função: `draw_logo_compact`, ou
+  `draw_logo`, que escolhe o compacto sozinho quando a proporção do
+  retângulo é de 2,6 para 1 ou mais. Tamanho mínimo recomendado: 300
+  por 84.
+- Símbolo isolado: só a volta infinita, proporção 2 para 1. Para ícone,
+  avatar, favicon e marca d'água. Função: `draw_symbol`. Abaixo de 64
+  pixels de largura ela usa automaticamente a versão simplificada (fita
+  mais grossa, sem tracejado nem viaduto), legível a 32 e 16 pixels.
+- Quadrado: símbolo sobre o nome em duas linhas (ETERNAL sobre CART),
+  para retângulos quase quadrados. `draw_logo` escolhe esse arranjo
+  quando a proporção é menor que 1,25 para 1.
+
+Variantes de cor, pelo parâmetro `variant`:
+
+- "color" (padrão): branco, dourado e ciano sobre fundo escuro. Leva o
+  painel azul-marinho embutido por padrão (ver abaixo).
+- "light": para fundo claro ou céu, sem painel. ETERNAL em azul-marinho,
+  CART em âmbar escuro, símbolo em ciano escuro e âmbar escuro.
+- "mono": tinta única escura (monocromático), para impressão, carimbo e
+  fundo claro de uma cor só.
+- "reversed": tinta única branca (reverso), para fundo escuro de uma cor
+  só, sem painel ou com painel.
+
+Regras de uso, sem exceção:
+
+- Slogan nunca abaixo de 25 pixels de fonte. Se o slogan "CORRIDA
+  ACESSÍVEL PARA TODOS" não couber nesse tamanho dentro do retângulo,
+  ele é omitido — nunca encolhido nem reduzido por escala depois de
+  renderizado. Nos tamanhos reais do menu (580 por 158) e da primeira
+  tela (500 por 154) ele cabe e aparece; em faixas menores, some e o
+  nome continua legível.
+- Nunca branco sobre céu, nuvem ou sol sem painel. Branco sobre o céu
+  claro do Vale do Eco tem contraste de apenas 1,4 para 1. Por isso a
+  variante colorida desenha um painel azul-marinho embutido atrás do
+  logo (`panel=True`, padrão): sobre o painel, o branco tem contraste
+  de 19 para 1 e o dourado de 11,9 para 1. Sobre fundo já escuro pode
+  passar `panel=False`. Sobre fundo claro sem painel, use
+  `variant="light"`: azul-marinho sobre branco tem 19 para 1, âmbar
+  escuro sobre branco tem 5 para 1 e ciano escuro sobre branco tem
+  5,9 para 1.
+- Respiro: deixe em volta do lockup uma margem livre de pelo menos 12
+  por cento da largura do símbolo (o painel embutido já inclui esse
+  respiro por dentro). Não encoste texto, borda de tela ou outro
+  desenho no logo.
+- Não distorça: o símbolo mantém a proporção 2 para 1 e o nome não é
+  esticado. Para caber num espaço diferente, mude o retângulo e deixe
+  `draw_logo` escolher o lockup pela proporção.
+- Não recolorir fora das variantes, não trocar a ordem das metades do
+  símbolo (ciano à esquerda, dourado à direita) e não acrescentar
+  elementos ao lockup.
+
+O ícone do jogo (`draw_icon`) é o símbolo inclinado ocupando cerca de 88
+por cento da largura do quadro, sobre azul-marinho de ponta a ponta, com
+moldura dourada e faixa quadriculada na base a partir de 96 pixels. Em
+48, 32 e 16 pixels vale a versão simplificada: símbolo mais grosso, sem
+quadriculado. Os arquivos `assets/icone.png` (512) e
+`assets/icone-256.png` até `assets/icone-16.png` são gerados um a um
+nesses tamanhos — a versão pequena é desenhada simplificada, não é só
+redução da grande.
 
 ## 3. Paleta de cores oficial
 
@@ -65,13 +133,18 @@ só. Os códigos abaixo são os valores hexadecimais de cada cor.
 - Azul-marinho claro, código 161E42: painel elevado, item selecionado.
 - Tinta, código 080A16: contorno grosso de karts, itens, logo e texto.
 - Branco, código FFFFFF: texto principal e a palavra ETERNAL do logo.
-- Texto suave, código CDDAF0: texto secundário sobre o azul-marinho.
+- Texto suave, código CDDAF0: texto secundário e slogan sobre o
+  azul-marinho (contraste de 13,5 para 1).
 - Dourado, código FFC400: destaque máximo. A palavra CART do logo, a
-  caixa de item, a borda dos painéis e o raio do turbo.
+  metade direita do símbolo, a caixa de item, a borda dos painéis e o
+  raio do turbo.
 - Dourado escuro, código C48000: sombra e lado escuro das peças douradas.
-- Ciano, código 00BAFF: a cor do jogador e do escudo. Quem enxerga acha o
-  próprio kart pelo ciano; o escudo usa o mesmo ciano por ser proteção.
+- Ciano, código 00BAFF: a cor do jogador e do escudo, e a metade
+  esquerda do símbolo. Quem enxerga acha o próprio kart pelo ciano; o
+  escudo usa o mesmo ciano por ser proteção.
 - Ciano claro, código 96E6FF: brilho do escudo e detalhes de água e óleo.
+- Ciano escuro, código 0069A8, e âmbar escuro, código A85C00: as cores
+  da variante "light" do logo, para fundo claro.
 - Vermelho, código EB3737: alerta, zebra da pista e fita da caixa de item.
 - Verde, código 2ECC71: confirmação e sinal de largada.
 - Laranja, código FF7A1A: chama do turbo nos escapamentos.
@@ -82,94 +155,132 @@ só. Os códigos abaixo são os valores hexadecimais de cada cor.
 - Faixa da pista, código FAE88C: a linha central tracejada, amarelo claro.
 
 Contraste: texto branco ou dourado sobre o azul-marinho 0A0E24 tem
-contraste altíssimo, acima de 12 para 1, bem além do mínimo de leitura.
+contraste de 19 para 1 e 11,9 para 1, bem além do mínimo de leitura.
 Nunca escreva texto importante sobre céu, grama ou asfalto sem painel
 atrás ou contorno escuro grosso; as funções de `art.py` já fazem isso.
 
-### Cores dos karts
+### Cores, padrões e números dos pilotos
 
-Cada piloto tem uma cor de carroceria, capacete e macacão. A lista oficial
-é `KART_COLORS`, na mesma ordem que o cliente já usa: o índice zero é o
-jogador. Os nomes em português ficam em `KART_COLOR_NAMES`, para a voz
-poder anunciar a cor e para nomear os arquivos de prévia.
+Cada piloto tem cor de carroceria, capacete e macacão, e também padrão
+de pintura, desenho de capacete e número traseiro próprios. A lista
+oficial de cores é `KART_COLORS`, a de padrões é `KART_PATTERNS`, na
+mesma ordem que o cliente já usa: o índice zero é o jogador e o número
+exibido é o índice mais um.
 
-- Índice 0, azul-ciano, código 00AAFF: o jogador. É sempre esta cor, para
-  quem enxerga se reconhecer na pista e no minimapa.
-- Índice 1, vermelho, código EB3737.
-- Índice 2, laranja, código FF8C00.
-- Índice 3, roxo, código 9B50E6.
-- Índice 4, verde, código 28C85A.
-- Índice 5, rosa, código FF5AB4.
-- Índice 6, amarelo, código FAD228.
-- Índice 7, turquesa, código 00C8BE.
-- Índice 8, branco, código F0F0F0.
-- Índice 9, verde-limão, código 78C83C.
+- Índice 0, azul-ciano, código 00AAFF, número 1: o jogador. Faixa
+  central branca com chevrons dourados, capacete com faixa branca e
+  banda dourada, marcador dourado acima do capacete. É sempre esta cor,
+  para quem enxerga se reconhecer na pista e no minimapa.
+- Índice 1, vermelho, código EB3737, número 2: faixa diagonal branca.
+- Índice 2, laranja, código FF8C00, número 3: banda quadriculada.
+- Índice 3, roxo, código 9B50E6, número 4: bolinhas brancas.
+- Índice 4, verde, código 28C85A, número 5: duas faixas verticais.
+- Índice 5, rosa, código FF5AB4, número 6: ziguezague branco.
+- Índice 6, amarelo, código FAD228, número 7: metade clara, metade cor.
+- Índice 7, turquesa, código 00C8BE, número 8: três faixas horizontais.
+  É o piloto que mais se confundia com o jogador só pela cor; o padrão,
+  o capacete listrado e o número 8 separam os dois mesmo para quem não
+  distingue azul de turquesa.
+- Índice 8, branco, código F0F0F0, número 9: faixa escura e filete
+  vermelho.
+- Índice 9, verde-limão, código 78C83C, número 10: chamas brancas.
 
-Cor nunca é o único identificador de um piloto: `draw_kart` aceita o nome
-do piloto e mostra uma plaquinha legível acima do capacete, e a voz
-anuncia ultrapassagens e posições pelo nome.
+Cor nunca é o único identificador de um piloto: além do padrão e do
+número, `draw_kart` aceita o nome do piloto e mostra uma plaquinha
+legível ancorada 8 pixels acima do capacete, e a voz anuncia
+ultrapassagens e posições pelo nome.
 
 ## 4. Tipografia
 
-- Família: a fonte padrão do sistema, pedida ao pygame com
-  `SysFont(None, tamanho, bold=True)` pela função `get_font`. Ela existe
-  no Windows e no Linux sem baixar nada, o que mantém o jogo leve e
-  redistribuível. Não embuta fonte de terceiros no projeto.
+- Família: a fonte embutida do próprio pygame, a freesansbold
+  (`freesansbold.ttf`), pedida com `pygame.font.SysFont(None, tamanho,
+  bold=True)` pela função `get_font`. Atenção: não é uma fonte do
+  sistema operacional. Ela viaja com o pygame, então o jogo renderiza
+  igual no Windows e no Linux, sem baixar nem embutir fonte de
+  terceiros. Não embuta fonte de terceiros no projeto.
+- Lettering do logo: sobre essa fonte, o nome ganha dinâmica por código
+  — inclinação para a frente, contorno suave em superamostragem,
+  extrusão escura e corte de velocidade. É desenho, não outra fonte.
 - Peso: negrito em títulos, HUD e menus. Texto comum também é grande;
   neste jogo, legibilidade vale mais que elegância.
 - Tamanhos de referência na janela lógica de 1024 por 720: título de tela
   por volta de 84, número grande do HUD (posição e velocidade) por volta
   de 64 a 84, opção de menu por volta de 44, texto de apoio por volta de
-  32 a 36 e rótulo pequeno nunca abaixo de 25.
+  32 a 36 e rótulo pequeno nunca abaixo de 25. O slogan do logo segue a
+  mesma regra: abaixo de 25, é omitido.
 - Caixa: títulos e rótulos em maiúsculas; frases e nomes de piloto em
   caixa normal, com acentos corretos em português.
 - Todo texto sobre fundo colorido leva contorno escuro ou painel
   azul-marinho atrás. Texto branco puro sobre céu claro é proibido.
+- Cache de fontes: `get_font` tem cache e ele é invalidado
+  automaticamente quando o pygame fecha (`pygame.register_quit`), para
+  reutilizar fonte de sessão encerrada não derrubar o processo. O
+  cliente não precisa limpar o cache na mão.
 
 ## 5. Os karts
 
 O kart é desenhado de trás, como o jogador o vê na corrida pseudo-3D, pela
 função `draw_kart`. A silhueta é propositalmente simples e reconhecível de
-longe: rodas traseiras grandes, carroceria larga com faixa branca central,
-para-choque com dois escapamentos, aerofólio, piloto de macacão e capacete
-na cor do kart, com faixa branca e luvas brancas.
+longe: rodas traseiras grandes e expostas com banda de rodagem, rodas
+dianteiras menores dentro das traseiras (perspectiva traseira), sidepods
+ligando a carroceria às rodas, placa de número na traseira, aerofólio
+com endplates laterais, piloto de macacão e capacete no padrão do
+piloto, com luvas brancas. Não há elipse de volante nem faixa na nuca do
+capacete: de trás, essas formas viravam ruído.
 
-- Escala: `scale=1.0` desenha um kart de cerca de 200 por 155 pixels. O
+- Escala: `scale=1.0` desenha um kart de cerca de 205 por 165 pixels. O
   kart do jogador fica perto de 1.0, embaixo na tela; os oponentes
   encolhem com a distância, na mesma proporção da pista pseudo-3D.
 - Posição: `x` é o centro horizontal do kart e `y` é o chão, a base das
-  rodas. É o mesmo ponto que a lógica da corrida já calcula para cada
-  oponente, então a integração é direta.
+  rodas traseiras. É o mesmo ponto que a lógica da corrida já calcula
+  para cada oponente, então a integração é direta.
+- Identidade: se a cor for uma das oficiais, padrão, capacete e número
+  entram sozinhos. Os parâmetros opcionais `pilot_index`, `number` e
+  `is_player` forçam a identidade quando a cor não basta. O jogador
+  ganha o marcador dourado (seta para baixo) acima da plaquinha ou do
+  capacete.
 - Curva: o parâmetro `tilt`, em graus de menos 30 a 30, inclina o kart
-  para o lado da curva. Positivo inclina para a direita.
-- Turbo: `turbo=True` acende chamas laranja, douradas e brancas nos dois
-  escapamentos. O mesmo turbo é anunciado por voz e pelo som de sopro.
+  para o lado da curva. Positivo inclina para a direita. A sombra no
+  chão não gira junto.
+- Turbo: `turbo=True` acende chamas longas, cerca de 2,6 vezes as
+  antigas, em camadas laranja, dourada e branca, saindo dos
+  escapamentos por cima do para-choque, sem nada ocluindo. Elas se
+  estendem bem abaixo da linha do chão: quem desenha o kart numa
+  superfície em cache precisa de margem inferior generosa (pelo menos
+  150 vezes a escala abaixo do chão), senão a chama é cortada. O mesmo
+  turbo é anunciado por voz e pelo som de sopro.
 - Escudo: `shield=True` desenha uma bolha ciano translúcida com brilho em
   volta do kart inteiro. A voz anuncia quando o escudo protege do óleo.
 - Óleo: `spin=True`, ou o ângulo em graus, gira o kart como quem rodou na
   poça. A plaquinha com o nome não gira junto, para continuar legível.
-- Nome: `name` mostra a plaquinha com o nome do piloto acima do capacete,
-  com borda na cor do kart. Em kart muito pequeno, abaixo da escala 0.32,
-  a plaquinha some sozinha para não virar borrão.
+- Nome: `name` mostra a plaquinha com o nome do piloto ancorada 8 pixels
+  acima do capacete, com borda na cor do kart (dourada e mais grossa
+  para o jogador). Em kart muito pequeno, abaixo da escala 0.32, a
+  plaquinha some sozinha para não virar borrão; padrão e número
+  continuam identificando o piloto até escalas menores.
 
-## 6. Itens e caixa de item
+## 6. Itens, caixa de item e poça de óleo
 
 Os três itens têm forma e cor próprias, para serem reconhecidos pela forma
-e não só pela cor. Os ícones são desenhados por `draw_item_icon` e a caixa
-da pista por `draw_item_box`.
+e não só pela cor. Os ícones são desenhados por `draw_item_icon`, a caixa
+da pista por `draw_item_box` e a poça da pista por `draw_oil_puddle`.
 
 - Turbo: raio dourado com contorno escuro e linhas de velocidade ciano à
   esquerda. Borda do espaço de item em dourado.
 - Escudo: escudo ciano com miolo ciano claro e cruz branca no centro, o
   sinal universal de proteção. Borda do espaço de item em ciano.
-- Óleo: gota roxa caindo sobre uma poça escura com brilho roxo e bolhas
-  ciano claras. Borda do espaço de item em roxo.
+- Óleo: poça irregular de contorno com lobos, corpo escuro, borda roxa,
+  brilho oleoso e respingos. Nada de gota em forma de pin nem elipse
+  perfeita de disco voador. Borda do espaço de item em roxo. A poça na
+  pista usa a mesma forma irregular, com o parâmetro `seed` variando o
+  contorno entre poças.
 - Espaço vazio: painel azul-marinho com um ponto de interrogação claro.
   É o que o HUD mostra quando o jogador não guarda item nenhum; a tecla I
   fala o mesmo por voz.
-- Caixa de item: cubo dourado pseudo-3D com fita vermelha e um ponto de
-  interrogação branco bem grande, com brilho pulsante atrás. O parâmetro
-  `pulse` anima o brilho; passe o tempo em segundos para ela respirar.
+- Caixa de item: cubo dourado pseudo-3D grande, ocupando quase todo o
+  tamanho pedido, com fita vermelha cruzada, ponto de interrogação
+  branco bem grande, sombra no chão e halo suave em degradê. O parâmetro
+  `pulse` anima o halo; passe o tempo em segundos para ela respirar.
   Na corrida, a caixa também é indicada por pings posicionais, então quem
   não enxerga a encontra pelo ouvido.
 
@@ -188,43 +299,59 @@ sol, montanha, colina, grama, terra, cenário e mar são as mesmas que o
 cliente já consome; asfalto, zebra, destaque e névoa são as chaves novas
 que completam o tema.
 
+O horizonte é baixo e dessaturado: as silhuetas de montanha e colina são
+misturadas à névoa (`fog`) do tema e uma faixa de névoa cobre a linha do
+horizonte, para o fundo não competir com a pista. O céu é desenhado em
+degradê linha a linha, sem banding. Não há placa fixa de seta no fundo:
+direção de curva é informação da corrida, anunciada por voz e som, não
+enfeite permanente apontando sempre para o mesmo lado.
+
 - Vale do Eco, índice 0: dia verde entre colinas. Céu azul vivo, sol alto
   amarelo claro, colinas verdes, grama verde em duas faixas, terra marrom,
-  zebra vermelha e branca, árvores redondas e placas de curva. É a pista
-  de aprender, e o visual é o mais claro e calmo dos três.
+  zebra vermelha e branca, árvores redondas com copas e tamanhos
+  variados e arbustos. É a pista de aprender, e o visual é o mais claro
+  e calmo dos três.
 - Serra da Neblina, índice 1: entardecer roxo na montanha. Céu roxo
-  escuro descendo para laranja, sol baixo alaranjado, montanhas roxas,
-  grama verde escura, terra acinzentada, zebra vermelha e branca e
-  pinheiros. O clima é técnico e fechado, como as curvas da pista.
+  escuro descendo para laranja, sol baixo alaranjado, picos triangulares
+  de verdade, faixas de neblina atravessando a serra, pinheiros e
+  pedras, grama verde escura, terra acinzentada, zebra vermelha e
+  branca. O clima é técnico e fechado, como as curvas da pista.
 - Circuito do Farol, índice 2: pôr do sol à beira-mar. Céu azul descendo
-  para pêssego, sol baixo, mar azul encostado no horizonte à esquerda,
-  areia no lugar da grama, zebra azul e branca e palmeiras. É a pista
-  rápida das retas longas, e o visual é aberto e luminoso.
+  para pêssego, sol baixo, mar azul com marolas encostado no horizonte à
+  esquerda, costa de areia com espuma na beira da água, um farol de
+  verdade sobre a costa (torre listrada vermelha e branca, galeria,
+  lanterna acesa e feixe de luz varrendo), areia no lugar da grama,
+  zebra azul e branca e palmeiras inclinadas. É a pista rápida das
+  retas longas, e o visual é aberto e luminoso.
 
 A função `draw_background` desenha o fundo inteiro de uma pista: degradê
-do céu, sol com brilho, nuvens, mar quando houver, montanhas e colinas em
-silhueta, chão em faixas alternadas e o cenário no horizonte, tudo com
-paralaxe a partir do parâmetro `offset`. A estrada em si — asfalto, zebra,
-faixa central, karts, caixas e poças — o cliente desenha por cima, a
-partir da linha do horizonte, que por padrão fica a 37 por cento da altura
-da tela. Nos menus, passe o tempo como `offset` e o fundo se move sozinho,
-devagar, atrás do logo.
+do céu, sol com brilho, nuvens, mar e costa quando houver, silhuetas e
+névoa do horizonte, chão em faixas alternadas e o cenário no horizonte,
+tudo com paralaxe a partir do parâmetro `offset`. A estrada em si —
+asfalto, zebra, faixa central, karts, caixas e poças — o cliente desenha
+por cima, a partir da linha do horizonte, que por padrão fica a 37 por
+cento da altura da tela. Nos menus, passe o tempo como `offset` e o fundo
+se move sozinho, devagar, atrás do logo.
 
 ## 8. HUD, menus e telas
 
 - Painel padrão: `draw_hud_panel` desenha o painel azul-marinho
-  translúcido com cantos arredondados e borda dourada, com título
-  opcional em maiúsculas douradas no topo. É o fundo de HUD, menus,
-  lobby, pausa e resultados.
+  praticamente opaco (alfa mínimo de 242, mesmo se o cliente pedir
+  menos), com cantos arredondados e borda dourada, com título opcional
+  em maiúsculas douradas no topo. É o fundo de HUD, menus, lobby, pausa
+  e resultados. Texto de menu nunca fica sobre céu ou grama vazando
+  pelo painel.
 - HUD da corrida: posição grande à esquerda, volta e tempo no centro,
   velocidade grande à direita, espaço de item com `draw_item_icon` e o
   minimapa de progresso. Todo número do HUD também é falado pela tecla
   Tab, e mudança de posição, última volta e chegada são anunciadas na
   hora, por voz e som.
 - Menus: fundo da pista com `draw_background`, logo com `draw_logo` no
-  menu principal, opções em texto grande sobre painel, opção selecionada
-  com destaque dourado e seta ou moldura bem visível. Cada opção também é
-  falada ao navegar; o destaque visual nunca substitui a fala.
+  menu principal (o lockup compacto entra sozinho no retângulo de 580
+  por 158, com painel embutido sobre o céu), opções em texto grande
+  sobre painel opaco, opção selecionada com destaque dourado e seta ou
+  moldura bem visível. Cada opção também é falada ao navegar; o destaque
+  visual nunca substitui a fala.
 - Contagem regressiva e avisos: números e palavras enormes no centro da
   tela, com contorno escuro, acompanhados dos bips e da voz. Última volta
   e chegada ganham a faixa quadriculada de `draw_checkered_strip`.
@@ -240,27 +367,46 @@ Importe uma vez, no cliente:
 O import é leve: `art.py` só importa o pygame dentro das funções de
 desenho, então importar o módulo não abre janela nem exige pygame
 instalado. As constantes `COLORS`, `KART_COLORS`, `KART_COLOR_NAMES`,
-`TRACK_THEMES` e `ITEM_NAMES` podem ser lidas a qualquer momento.
+`KART_PATTERNS`, `TRACK_THEMES` e `ITEM_NAMES` podem ser lidas a
+qualquer momento.
 
 Chamadas por tela, na janela lógica de 1024 por 720:
 
-- Primeira abertura e menu principal: `art.draw_background(tela, 0,
-  offset=tempo)` para o fundo vivo do Vale do Eco e
-  `art.draw_logo(tela, (112, 26, 800, 330))` para o logo. Opções do menu
-  sobre `art.draw_hud_panel(tela, retangulo, title="Menu")`.
+- Janela: defina o ícone com `pygame.display.set_icon`, desenhando uma
+  superfície com `art.draw_icon(superficie, (0, 0, 64, 64))` (ou
+  carregando `assets/icone-64.png`). Hoje o jogo não chama `set_icon` e
+  a janela fica com o ícone padrão do pygame.
+- Primeira abertura: `art.draw_background(tela, 0, offset=tempo)` e
+  `art.draw_logo(tela, (262, 4, 500, 154))`. O lockup compacto com
+  painel entra sozinho; o slogan aparece porque cabe acima de 25
+  pixels.
+- Menu principal: fundo vivo do Vale do Eco e
+  `art.draw_logo(tela, (222, 6, 580, 158))`. Opções do menu sobre
+  `art.draw_hud_panel(tela, retangulo, title="Menu")`. Não peça alfa
+  baixo para o painel: o mínimo aplicado é 242.
 - Escolha de pista: um cartão por pista com
   `art.draw_background` no tema dela em miniatura, o nome em texto grande
   e a descrição falada ao selecionar. O tema pode ser passado por índice,
   pelo nome da pista ou pelo dicionário de `TRACK_THEMES`.
 - Corrida: `art.draw_background(tela, tema, offset=distancia)` a cada
   quadro, depois a estrada pseudo-3D usando `tema["asphalt"]`,
-  `tema["rumble"]` e `tema["dirt"]` nas faixas, as caixas com
+  `tema["rumble"]` e `tema["dirt"]` nas faixas, as poças de óleo com
+  `art.draw_oil_puddle(tela, retangulo, seed=indice_da_poca)` (não
+  desenhe elipse própria), as caixas com
   `art.draw_item_box(tela, x, y, tamanho, pulse=tempo)`, os oponentes com
   `art.draw_kart(tela, x, y, escala, art.KART_COLORS[indice],
   name=nome, tilt=curva, turbo=..., shield=..., spin=...)` do mais longe
   para o mais perto, o kart do jogador por último e o HUD por cima de
   tudo, com `art.draw_hud_panel` e `art.draw_item_icon(tela, retangulo,
-  item_guardado)`.
+  item_guardado)`. Padrão, número, capacete e marcador do jogador entram
+  sozinhos a partir da cor; `pilot_index` e `is_player` existem para
+  quando a cor não for uma das oficiais.
+- Cache de superfícies: se o cliente desenha o kart numa superfície em
+  cache, a margem abaixo do chão precisa comportar as chamas do turbo
+  (pelo menos 150 vezes a escala) e a margem acima precisa comportar
+  plaquinha e marcador do jogador (pelo menos 90 vezes a escala acima
+  do chão, mais a altura da plaquinha). Com margem menor, chama e
+  marcador são cortados na borda da superfície.
 - Lobby online: painel com o código da sala em texto enorme, lista de
   jogadores com um kart pequeno de cada cor ao lado do nome e o estado
   pronto ou esperando em texto, sempre falado também.
@@ -268,14 +414,16 @@ Chamadas por tela, na janela lógica de 1024 por 720:
   classificação em texto grande e, nos resultados,
   `art.draw_checkered_strip` no topo do painel.
 - Fontes: use `art.get_font(tamanho)` em vez de criar fonte nova a cada
-  quadro; ela já tem cache e devolve a tipografia oficial.
+  quadro; ela já tem cache (invalidado sozinho no fechamento do pygame)
+  e devolve a tipografia oficial.
 
 Cuidados para não quebrar a acessibilidade:
 
 - Nunca mostre uma informação só no desenho. Se entrar um aviso visual
   novo, entre junto o anúncio por voz ou o som correspondente.
-- Nunca dependa só da cor: item tem forma, kart tem nome, opção
-  selecionada tem moldura e fala, posição é número grande e falado.
+- Nunca dependa só da cor: item tem forma, piloto tem padrão, número,
+  capacete e nome, opção selecionada tem moldura e fala, posição é
+  número grande e falado.
 - Não reduza os tamanhos de referência da seção 4 nem troque o fundo
   azul-marinho dos painéis por fundo claro atrás de texto branco.
 - Não carregue os PNGs de `assets/` dentro do jogo. A arte procedural é a
@@ -297,12 +445,26 @@ modo dummy, no Windows e no Linux:
 
 Arquivos gerados, todos desenhados por código e redistribuíveis:
 
-- `logo.png`, 1200 por 520, fundo transparente: o logo oficial.
-- `icone.png`, 512 por 512: ícone quadrado do jogo.
+- `logo.png`, 1200 por 520, fundo transparente: lockup principal com
+  painel embutido, pronto para divulgação sobre qualquer fundo.
+- `logo-compacto.png`, 1160 por 316: lockup compacto horizontal.
+- `logo-simbolo.png`, 800 por 464, fundo transparente: só a volta
+  infinita.
+- `logo-claro.png`, 1160 por 316, fundo transparente: variante para
+  fundo claro, sem painel.
+- `logo-mono.png`, 1160 por 316, fundo transparente: variante
+  monocromática escura.
+- `logo-reverso.png`, 1160 por 316: variante reversa branca sobre
+  azul-marinho.
+- `icone.png`, 512 por 512, e `icone-256.png`, `icone-128.png`,
+  `icone-64.png`, `icone-48.png`, `icone-32.png` e `icone-16.png`:
+  ícone do jogo em cada escala, com versão simplificada desenhada de
+  verdade em 48, 32 e 16.
 - `kart-azul.png` até `kart-verde-limao.png`, 440 por 360, fundo
-  transparente: um kart de cada uma das dez cores oficiais.
-- `kart-azul-turbo.png` e `kart-azul-escudo.png`: o kart do jogador com
-  as chamas do turbo e com a bolha do escudo.
+  transparente: um kart de cada piloto, com padrão, capacete e número.
+- `kart-azul-turbo.png`, 440 por 580 (canvas alto para as chamas), e
+  `kart-azul-escudo.png`, 480 por 400: o kart do jogador com as chamas
+  do turbo e com a bolha do escudo.
 - `item-turbo.png`, `item-escudo.png` e `item-oleo.png`, 256 por 256:
   os ícones dos três itens, já sobre o painel do HUD.
 - `caixa-de-item.png`, 256 por 256, fundo transparente: a caixa dourada.
@@ -316,9 +478,9 @@ ou tema mudar em `art.py`, rode o script de novo e os PNGs acompanham.
 
 ## 11. Originalidade
 
-A identidade do Eternal Cart é original deste projeto: nome, logo, paleta,
-karts, itens, caixas, cenários e fundos foram criados por código para este
-jogo. Não há personagens, símbolos, fontes ou imagens de terceiros, e nada
-que remeta a franquias existentes de corrida de kart. Qualquer pessoa pode
-copiar, modificar e redistribuir esta arte junto com o jogo, nos termos da
-licença do projeto.
+A identidade do Eternal Cart é original deste projeto: nome, símbolo,
+logo, paleta, padrões dos pilotos, karts, itens, caixas, cenários e
+fundos foram criados por código para este jogo. Não há personagens,
+símbolos, fontes ou imagens de terceiros, e nada que remeta a franquias
+existentes de corrida de kart. Qualquer pessoa pode copiar, modificar e
+redistribuir esta arte junto com o jogo, nos termos da licença do projeto.

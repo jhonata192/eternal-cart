@@ -32,6 +32,7 @@ volta ao desenho interno equivalente.
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import os
 import random
@@ -577,22 +578,129 @@ def _load_settings():
         return _FbSettings()
 
 
+#: Opções de baixa visão do cliente (B6). Ficam no mesmo config.json,
+#: em chaves próprias: ``config.Settings`` ainda não as conhece, então
+#: o cliente lê/grava essas chaves por cima, sem apagar as demais.
+VISUAL_SETTING_KEYS = ("ui_scale", "large_font", "high_contrast",
+                       "reduce_motion")
+_UI_SCALES = (1.0, 1.15, 1.3)
+
+
+def _config_file_path():
+    getter = getattr(_config_mod, "default_config_path", None)
+    if callable(getter):
+        try:
+            return str(getter())
+        except Exception:
+            pass
+    return os.path.join(os.path.expanduser("~"), ".kart_acessivel",
+                        "config.json")
+
+
+def _coerce_bool(value, default=False):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "sim", "on", "ligada", "ligado"):
+            return True
+        if text in ("0", "false", "nao", "não", "off", "desligada",
+                    "desligado"):
+            return False
+    return default
+
+
+def _normalize_visual_settings(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    try:
+        scale = float(raw.get("ui_scale", 1.0))
+    except (TypeError, ValueError):
+        scale = 1.0
+    scale = min(_UI_SCALES, key=lambda candidate: abs(candidate - scale))
+    return {
+        "ui_scale": scale,
+        "large_font": _coerce_bool(raw.get("large_font")),
+        "high_contrast": _coerce_bool(raw.get("high_contrast")),
+        "reduce_motion": _coerce_bool(raw.get("reduce_motion")),
+    }
+
+
+def _load_visual_settings(settings):
+    """Baixa visão salva: atributo do settings, config.json ou ambiente."""
+    raw = {}
+    for key in VISUAL_SETTING_KEYS:
+        value = getattr(settings, key, None)
+        if value is not None:
+            raw[key] = value
+    if len(raw) < len(VISUAL_SETTING_KEYS):
+        try:
+            with open(_config_file_path(), encoding="utf-8") as handle:
+                stored = json.load(handle)
+            if isinstance(stored, dict):
+                for key in VISUAL_SETTING_KEYS:
+                    raw.setdefault(key, stored.get(key))
+        except Exception:
+            pass
+    env = {
+        "ui_scale": os.environ.get("ETERNAL_CART_UI_SCALE"),
+        "large_font": os.environ.get("ETERNAL_CART_LARGE_FONT"),
+        "high_contrast": os.environ.get("ETERNAL_CART_HIGH_CONTRAST"),
+        "reduce_motion": os.environ.get("ETERNAL_CART_REDUCE_MOTION"),
+    }
+    for key, value in env.items():
+        if value not in (None, ""):
+            raw[key] = value
+    return _normalize_visual_settings(raw)
+
+
+def _persist_visual_settings(settings):
+    """Mescla as chaves de baixa visão no config.json (sem apagar o resto)."""
+    values = {key: getattr(settings, key, None)
+              for key in VISUAL_SETTING_KEYS}
+    if all(value is None for value in values.values()):
+        return
+    values = _normalize_visual_settings(values)
+    path = _config_file_path()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            stored = json.load(handle)
+        if not isinstance(stored, dict):
+            stored = {}
+    except Exception:
+        stored = {}
+    stored.update(values)
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(stored, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+    except Exception:
+        pass
+
+
 def _save_settings(settings):
+    saved = False
     try:
         saver = getattr(settings, "save", None)
         if callable(saver):
             saver()
-            return
+            saved = True
     except TypeError:
         pass
     except Exception:
         return
-    try:
-        saver = getattr(_config_mod, "save", None)
-        if callable(saver):
-            saver(settings)
-    except Exception:
-        pass
+    if not saved:
+        try:
+            saver = getattr(_config_mod, "save", None)
+            if callable(saver):
+                saver(settings)
+        except Exception:
+            pass
+    # config.Settings.to_dict() não conhece as chaves de baixa visão e
+    # a gravação acima as apagaria: remescla por cima, sempre.
+    _persist_visual_settings(settings)
 
 
 # ---------------------------------------------------------------------------
@@ -737,6 +845,161 @@ def _shade(color, factor):
     return tuple(max(0, min(255, int(channel * factor))) for channel in color)
 
 
+def _blend(color, target, ratio):
+    """Mistura ``color`` em direção a ``target`` (névoa de profundidade)."""
+    ratio = max(0.0, min(1.0, float(ratio)))
+    return tuple(int(color[i] + (target[i] - color[i]) * ratio)
+                 for i in range(3))
+
+
+def _surface_has_pixels(surface):
+    try:
+        width, height = surface.get_size()
+        for y in range(0, height, max(1, height // 16)):
+            for x in range(0, width, max(1, width // 16)):
+                if surface.get_at((x, y))[3] > 0:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
+def _art_icon_surface(size=256):
+    """Ícone do art.py, se o designer expuser um (qualquer nome usual).
+
+    Aceita função que devolve uma Surface (``make_icon(256)``) ou que
+    desenha numa superfície (``draw_icon(surface, rect)``). Ignora o
+    ícone de item (``draw_item_icon``), que não é o ícone do jogo.
+    """
+    if _art_mod is None or pygame is None:
+        return None
+    names = [
+        "make_icon", "get_icon", "icon_surface", "make_app_icon",
+        "get_app_icon", "app_icon_surface", "draw_icon", "draw_app_icon",
+        "draw_game_icon", "make_game_icon", "icon", "app_icon",
+    ]
+    for name in dir(_art_mod):
+        lowered = name.lower()
+        if "icon" in lowered and "item" not in lowered \
+                and name not in names:
+            names.append(name)
+    for name in names:
+        fn = getattr(_art_mod, name, None)
+        if not callable(fn):
+            continue
+        attempts = []
+        try:
+            params = [p for p in inspect.signature(fn).parameters.values()
+                      if p.kind in (p.POSITIONAL_ONLY,
+                                    p.POSITIONAL_OR_KEYWORD)]
+        except (TypeError, ValueError):
+            params = []
+        first = params[0].name.lower() if params else ""
+        if first in ("surface", "surf", "tela", "screen", "dest"):
+            attempts = ["draw_rect", "draw_size", "draw_xy"]
+        elif first in ("size", "width", "w", "lado"):
+            attempts = ["size", "tuple", "none"]
+        elif first in ("rect", "box"):
+            attempts = ["rect_only", "size", "none"]
+        else:
+            attempts = ["size", "tuple", "none", "draw_rect"]
+        for attempt in attempts:
+            try:
+                if attempt == "size":
+                    result = fn(size)
+                elif attempt == "tuple":
+                    result = fn((size, size))
+                elif attempt == "rect_only":
+                    result = fn((0, 0, size, size))
+                elif attempt == "none":
+                    result = fn()
+                else:
+                    surface = pygame.Surface((size, size), pygame.SRCALPHA)
+                    if attempt == "draw_rect":
+                        result = fn(surface, (0, 0, size, size))
+                    elif attempt == "draw_size":
+                        result = fn(surface, size)
+                    else:
+                        result = fn(surface, 0, 0, size)
+                    if isinstance(result, pygame.Surface):
+                        surface = result
+                    result = surface
+            except Exception:
+                continue
+            if isinstance(result, pygame.Surface) \
+                    and result.get_width() > 0 \
+                    and _surface_has_pixels(result):
+                return result
+    return None
+
+
+def _asset_icon_surface():
+    """Ícone de ``assets/`` (icone.png e afins), se o arquivo existir."""
+    if pygame is None:
+        return None
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for relative in (("assets", "icone.png"), ("assets", "icon.png"),
+                     ("assets", "icone.ico"), ("assets", "icon.ico"),
+                     ("icone.png",), ("icon.png",)):
+        path = os.path.join(root, *relative)
+        if not os.path.isfile(path):
+            continue
+        try:
+            surface = pygame.image.load(path)
+        except Exception:
+            continue
+        if surface.get_width() > 0 and _surface_has_pixels(surface):
+            return surface
+    return None
+
+
+def _fallback_icon_surface(size=256):
+    """Ícone interno simples, para set_icon nunca ficar sem chamada."""
+    surface = pygame.Surface((size, size), pygame.SRCALPHA)
+    pygame.draw.rect(surface, (10, 14, 36, 255), (0, 0, size, size),
+                     border_radius=size // 8)
+    pygame.draw.rect(surface, (255, 196, 0, 255), (0, 0, size, size),
+                     width=max(4, size // 32), border_radius=size // 8)
+    cell = size // 8
+    for row in range(2):
+        for col in range(8):
+            color = (255, 255, 255) if (row + col) % 2 == 0 else (8, 10, 22)
+            pygame.draw.rect(surface, color,
+                             (col * cell, size // 10 + row * cell,
+                              cell, cell))
+    # Kart ciano visto de trás, bem simplificado.
+    cx, ground = size // 2, int(size * 0.86)
+    for side in (-1, 1):
+        pygame.draw.rect(surface, (18, 18, 24),
+                         (cx + side * int(size * 0.30) - size // 12,
+                          ground - int(size * 0.24),
+                          size // 6, int(size * 0.24)),
+                         border_radius=size // 24)
+    pygame.draw.rect(surface, (0, 170, 255),
+                     (cx - int(size * 0.30), ground - int(size * 0.30),
+                      int(size * 0.60), int(size * 0.20)),
+                     border_radius=size // 20)
+    pygame.draw.circle(surface, (0, 170, 255),
+                       (cx, ground - int(size * 0.42)), size // 7)
+    pygame.draw.rect(surface, (255, 255, 255),
+                     (cx - size // 28, ground - int(size * 0.56),
+                      size // 14, int(size * 0.44)))
+    return surface
+
+
+def _make_window_icon():
+    """(superfície, origem) do ícone: art.py, assets/ ou interno."""
+    for source, maker in (("art", _art_icon_surface),
+                          ("assets", _asset_icon_surface)):
+        try:
+            surface = maker()
+        except Exception:
+            surface = None
+        if surface is not None:
+            return surface, source
+    return _fallback_icon_surface(), "interno"
+
+
 class Game:
     """Jogo completo: gráficos pseudo-3D, menus falados, corrida
     offline e online — jogável com os olhos ou só com os ouvidos."""
@@ -751,6 +1014,19 @@ class Game:
             self.settings.validate()
         except Exception:
             pass
+        # Baixa visão (B6): escala da interface/HUD, fonte grande, alto
+        # contraste e reduzir movimento/piscar — salvos no config.json.
+        visual = _load_visual_settings(self.settings)
+        self.ui_scale = visual["ui_scale"]
+        self.large_font = visual["large_font"]
+        self.high_contrast = visual["high_contrast"]
+        self.reduce_motion = visual["reduce_motion"]
+        for key, value in visual.items():
+            try:
+                setattr(self.settings, key, value)
+            except Exception:
+                pass
+        self._font_cache = {}
         self.tracks = list(get_tracks()) or _fb_get_tracks()
 
         pygame.init()
@@ -759,6 +1035,17 @@ class Game:
             pygame.mixer.init()
         except Exception:
             pass
+        # Ícone da janela ANTES de abrir a janela (várias plataformas só
+        # aceitam assim): art.py, assets/icone.png ou desenho interno,
+        # sempre com fallback silencioso — nunca quebra a abertura.
+        self._window_icon_source = None
+        try:
+            icon, self._window_icon_source = _make_window_icon()
+            if icon.get_width() > 256 or icon.get_height() > 256:
+                icon = pygame.transform.smoothscale(icon, (256, 256))
+            pygame.display.set_icon(icon)
+        except Exception:
+            self._window_icon_source = None
         # Janela redimensionável + tela cheia (F11): tudo é desenhado num
         # quadro lógico fixo de 1024x720 e escalado com letterbox para a
         # janela real, então nenhum layout quebra ao redimensionar.
@@ -769,14 +1056,15 @@ class Game:
         self._window_size = WINDOW_SIZE
         self._click_rects = []  # (rect lógico, ação) registrados ao desenhar
         pygame.display.set_caption(GAME_NAME)
+        if self._window_icon_source is None:
+            # Segunda tentativa já com a janela aberta (fallback).
+            try:
+                icon, self._window_icon_source = _make_window_icon()
+                pygame.display.set_icon(icon)
+            except Exception:
+                pass
         self.clock = pygame.time.Clock()
-        self.font_huge = pygame.font.SysFont(None, 190, bold=True)
-        self.font_title = pygame.font.SysFont(None, 84, bold=True)
-        self.font_big = pygame.font.SysFont(None, 64, bold=True)
-        self.font = pygame.font.SysFont(None, 44)
-        self.font_medium = pygame.font.SysFont(None, 36, bold=True)
-        self.font_small = pygame.font.SysFont(None, 32)
-        self.font_tiny = pygame.font.SysFont(None, 25, bold=True)
+        self._refresh_fonts()
 
         self.speech = self._make_speech()
         self.sounds = self._make_sounds()
@@ -798,7 +1086,11 @@ class Game:
         self._notice_text = ""
         self._notice_until = 0.0
         self._result_lines = []
+        self._result_rows = []   # (posição, nome, tempo, é_jogador, estimado)
         self._result_position = None
+        self._menu_scroll = 0    # janela rolável das listas longas (B1)
+        self._seen_lap = None
+        self._last_lap_banner_until = 0.0
         self._steer_visual = 0.0
         self._go_flash_until = 0.0
         self._countdown_value = None
@@ -824,6 +1116,12 @@ class Game:
         self._speech_busy_until = 0.0
         self._speech_pending = None      # dict(text, priority, key, at, force)
         self._speech_last_by_key = {}
+        # Piso/hierarquia entre urgentes: nenhum urgente é cortado em
+        # fragmentos; quem perde a hierarquia espera o piso e fala depois.
+        self._speech_started_at = 0.0
+        self._speech_floor_until = 0.0
+        self._speech_current_rank = 0
+        self._speech_current_key = None
         self._items_announced = set()    # item já explicado uma vez
         self._track_announced_at = 0.0   # p/ não cortar o anúncio da pista
         self._countdown_spoken = set()
@@ -866,6 +1164,60 @@ class Game:
         self._online_last_countdown = None
         self._input_timer = 0.0
         self._engine_on = False
+
+    # -- baixa visão (B6) ------------------------------------------------------
+    def _font_scale(self):
+        scale = float(getattr(self, "ui_scale", 1.0) or 1.0)
+        if getattr(self, "large_font", False):
+            scale *= 1.15
+        return max(1.0, min(1.45, scale))
+
+    def _scaled_font_size(self, size, cap=230):
+        """Tamanho de fonte escalado, com piso de 25 (nunca abaixo)."""
+        return max(25, min(cap, int(round(float(size) * self._font_scale()))))
+
+    def _refresh_fonts(self):
+        self._font_cache = {}
+        self.font_huge = pygame.font.SysFont(
+            None, self._scaled_font_size(190, cap=220), bold=True)
+        self.font_title = pygame.font.SysFont(
+            None, self._scaled_font_size(84, cap=96), bold=True)
+        self.font_big = pygame.font.SysFont(
+            None, self._scaled_font_size(64, cap=80), bold=True)
+        self.font = pygame.font.SysFont(
+            None, self._scaled_font_size(44, cap=56))
+        self.font_medium = pygame.font.SysFont(
+            None, self._scaled_font_size(36, cap=46), bold=True)
+        self.font_small = pygame.font.SysFont(
+            None, self._scaled_font_size(32, cap=42))
+        self.font_tiny = pygame.font.SysFont(
+            None, self._scaled_font_size(25, cap=36), bold=True)
+
+    def _hc(self):
+        return bool(getattr(self, "high_contrast", False))
+
+    def _reduce_motion(self):
+        return bool(getattr(self, "reduce_motion", False))
+
+    def _panel_alpha(self, alpha):
+        """Painel opaco (B4): nenhum fundo vazando atrás de texto."""
+        return 255 if self._hc() else max(242, min(255, int(alpha)))
+
+    def _apply_visual_settings(self, save=True):
+        visual = _normalize_visual_settings({
+            key: getattr(self, key, None) for key in VISUAL_SETTING_KEYS})
+        for key, value in visual.items():
+            setattr(self, key, value)
+            try:
+                setattr(self.settings, key, value)
+            except Exception:
+                pass
+        self._refresh_fonts()
+        # Painéis/logo em cache foram desenhados com o contraste antigo.
+        self._art_cache = {}
+        self._bg_cache = {}
+        if save:
+            _save_settings(self.settings)
 
     # -- construção de áudio -------------------------------------------------
     def _make_speech(self):
@@ -1009,6 +1361,44 @@ class Game:
             except Exception:
                 pass
             items = self._menu_items(menu)
+        # Baixa visão (B6): o cliente acrescenta as opções que
+        # menus.py/config.py ainda não têm, antes do Voltar.
+        visual_actions = {getattr(item, "action", "") for item in items}
+        on_off = lambda value: "ligada" if value else "desligada"  # noqa: E731
+        visual_items = [
+            MenuItem(
+                f"Escala da interface: {int(round(self.ui_scale * 100))}%",
+                "settings_ui_scale", self.ui_scale,
+                "Tamanho dos menus e do HUD: 100, 115 ou 130 por cento. "
+                "Use as setas para a esquerda e para a direita."),
+            MenuItem(
+                f"Fonte grande: {on_off(self.large_font)}",
+                "settings_large_font", self.large_font,
+                "Aumenta todas as fontes do jogo. Nenhuma fonte fica "
+                "abaixo de 25. Enter ou setas laterais alternam."),
+            MenuItem(
+                f"Alto contraste: {on_off(self.high_contrast)}",
+                "settings_high_contrast", self.high_contrast,
+                "Painéis totalmente opacos, fundo escurecido e texto "
+                "branco e amarelo bem fortes. Enter ou setas alternam."),
+            MenuItem(
+                f"Reduzir movimento: {on_off(self.reduce_motion)}",
+                "settings_reduce_motion", self.reduce_motion,
+                "Para animações e piscadas dos menus e avisos: fundo "
+                "parado, sem confete e sem banner piscando."),
+        ]
+        missing = [item for item in visual_items
+                   if item.action not in visual_actions]
+        if missing:
+            back_at = next(
+                (i for i, item in enumerate(items)
+                 if getattr(item, "action", "") in ("settings_back", "back")),
+                len(items))
+            try:
+                menu.items = items[:back_at] + missing + items[back_at:]
+            except Exception:
+                pass
+            items = self._menu_items(menu)
         if self._reader_controls_speech():
             # A fala sai pelo leitor do jogador: volume/velocidade daqui
             # não valem. Avisa na descrição (falada e escrita) dos dois
@@ -1049,8 +1439,21 @@ class Game:
                 pass
         return now < self._speech_busy_until
 
+    #: Hierarquia entre urgentes (maior interrompe menor, após o piso).
+    _URGENT_RANKS = {
+        "countdown": 90, "finished": 88, "repeat": 85, "status": 85,
+        "item_query": 85, "menu": 82, "lap": 72, "spin": 68,
+        "offroad": 64, "collision": 62, "curve_speech": 58,
+        "position": 40,
+    }
+
+    def _urgent_rank(self, key, force=False):
+        if force:
+            return 100
+        return self._URGENT_RANKS.get(str(key or ""), 50)
+
     def _speak_now(self, text, interrupt, force, priority=None,
-                   key=None, max_age=None):
+                   key=None, max_age=None, rank=None):
         # Última fala de verdade (para a tecla F3 repetir): pendentes
         # descartados pelo escalonador não entram aqui.
         self._last_speech_text = str(text)
@@ -1082,8 +1485,16 @@ class Game:
                 print(f"[voz] {text}", flush=True)
         except Exception:
             print(f"[voz] {text}", flush=True)
-        self._speech_busy_until = time.monotonic() \
-            + self._speech_estimate(text)
+        now = time.monotonic()
+        estimate = self._speech_estimate(text)
+        self._speech_busy_until = now + estimate
+        self._speech_started_at = now
+        # Piso mínimo audível: nenhum urgente corta outro antes disto
+        # (fragmentos de 0,35 s não dizem nada a quem joga ouvindo).
+        self._speech_floor_until = now + min(1.5, max(0.9, estimate * 0.55))
+        self._speech_current_rank = rank if rank is not None else \
+            self._urgent_rank(key, force)
+        self._speech_current_key = key
 
     def speak(self, text, interrupt=True, force=False, priority=None,
               key=None, max_age=4.0):
@@ -1092,7 +1503,11 @@ class Game:
         Prioridades (o cliente coalesce/descarta fala velha mesmo se o
         backend só tiver fila simples):
         - ``urgent`` (ou ``interrupt=True``, padrão dos menus): fala já,
-          interrompendo e descartando qualquer pendente;
+          mas respeitando o piso mínimo e a hierarquia entre urgentes
+          (contagem/chegada > volta > fora da pista/colisão/curva >
+          posição): quem chega durante o piso de um urgente de posto
+          igual ou maior espera como pendente e fala logo depois, em
+          vez de cortar o anterior em fragmentos;
         - ``normal``: se a voz está ocupada, guarda só o pendente mais
           novo (avisos do mesmo ``key`` substituem o anterior) e fala
           quando liberar, se ainda estiver fresco (``max_age``);
@@ -1111,18 +1526,42 @@ class Game:
             priority = "urgent" if interrupt else "normal"
         now = time.monotonic()
         if priority == "urgent" or force:
-            self._speech_pending = None
-            self._speak_now(text, interrupt=True, force=force,
-                            priority=priority, key=key)
+            rank = self._urgent_rank(key, force)
+            floor_until = getattr(self, "_speech_floor_until", 0.0)
+            current_rank = getattr(self, "_speech_current_rank", 0)
+            started = getattr(self, "_speech_started_at", 0.0)
+            # Pedido do próprio jogador (F3/Tab/menu) e força total
+            # interrompem na hora; contagem pode cortar após 0,45 s;
+            # o resto espera o piso se não superar o posto atual.
+            may_interrupt = (
+                force or rank >= 82 or now >= floor_until
+                or (rank > current_rank and now - started >= 0.55)
+                or not self._speech_is_busy(now))
+            if may_interrupt:
+                self._speech_pending = None
+                self._speak_now(text, interrupt=True, force=force,
+                                priority=priority, key=key, rank=rank)
+                return
+            pending = self._speech_pending
+            if pending is not None \
+                    and pending.get("priority") == "urgent" \
+                    and pending.get("rank", 0) > rank:
+                return  # já há urgente de posto maior esperando
+            self._speech_pending = {
+                "text": text, "priority": "urgent", "key": key,
+                "at": now, "force": force, "rank": rank,
+                "max_age": max(max_age, 3.0)}
             return
         if not self._speech_is_busy(now) and self._speech_pending is None:
             self._speak_now(text, interrupt=False, force=force,
                             priority=priority, key=key, max_age=max_age)
             return
         pending = self._speech_pending
-        if pending is not None and pending["priority"] == "normal" \
+        if pending is not None and pending["priority"] in ("normal", "urgent") \
                 and priority == "low":
-            return  # não deixa aviso fraco atropelar um normal
+            return  # não deixa aviso fraco atropelar um normal/urgente
+        if pending is not None and pending["priority"] == "urgent":
+            return  # urgente esperando o piso tem precedência
         self._speech_pending = {"text": text, "priority": priority,
                                 "key": key, "at": now, "force": force,
                                 "max_age": max_age}
@@ -1153,30 +1592,41 @@ class Game:
         if now - pending["at"] > pending.get("max_age", 4.0):
             self._speech_pending = None
             return
-        if self._speech_is_busy(now):
+        if pending.get("priority") == "urgent":
+            # Esperou o piso do urgente anterior: agora interrompe,
+            # mesmo que a estimativa da fala anterior ainda não acabou.
+            if now < getattr(self, "_speech_floor_until", 0.0) \
+                    and self._speech_is_busy(now):
+                return
+        elif self._speech_is_busy(now):
             return
         self._speech_pending = None
         if not pending["force"] and not self.accessibility_on:
             return
-        self._speak_now(pending["text"], interrupt=False,
+        self._speak_now(pending["text"], interrupt=True,
                         force=pending["force"],
                         priority=pending["priority"],
                         key=pending.get("key"),
-                        max_age=pending.get("max_age"))
+                        max_age=pending.get("max_age"),
+                        rank=pending.get("rank"))
 
     def _repeat_last_speech(self):
         """F3: repete a última fala (consulta barata, padrão audiogame).
 
-        Na primeira tela a fala é forçada (dá para reouvir a pergunta);
-        com a acessibilidade desligada, respeita o silêncio escolhido
-        (F2 religa). Tab continua sendo a consulta de posição/volta.
+        Sempre com ``force=True``: mesmo com a acessibilidade desligada
+        dá para reouvir a última fala — em especial o anúncio de
+        desligamento com o caminho de recuperação (F2 religa). É um
+        pedido explícito do jogador, não um anúncio automático.
+        Tab continua sendo a consulta de posição/volta.
         """
         text = getattr(self, "_last_speech_text", "")
         if text:
-            self.speak(text, priority="urgent", key="repeat")
+            self.speak(text, priority="urgent", key="repeat", force=True)
         else:
             self.speak("Nada para repetir ainda. F3 repete a última "
-                       "fala e F4 cala a fala.", priority="urgent")
+                       "fala e F4 cala a fala. F2 liga e desliga a "
+                       "acessibilidade.", priority="urgent",
+                       key="repeat", force=True)
 
     def _silence_speech(self):
         """F4: cala a fala atual e descarta o pendente do cliente.
@@ -1187,6 +1637,8 @@ class Game:
         """
         self._speech_pending = None
         self._speech_busy_until = 0.0
+        self._speech_floor_until = 0.0
+        self._speech_current_rank = 0
         stop = getattr(self.speech, "stop", None)
         if callable(stop):
             try:
@@ -1349,13 +1801,19 @@ class Game:
                 self.play("offroad", pan=return_side * (0.45 + 0.45 * excess),
                           volume=0.65 + 0.35 * excess)
             side_word = "esquerda" if return_side < 0 else "direita"
-            if not self._was_offroad:
+            # Reentrada também tem throttle: sair/entrar/sair na borda
+            # do asfalto não pode virar uma metralhadora de urgentes.
+            if not self._was_offroad \
+                    and now - self._last_offroad_speech >= 3.5:
                 self._last_offroad_speech = now
                 self.speak(f"Fora da pista! Vire para a {side_word} "
-                           "para voltar!", priority="urgent")
-            elif now - self._last_offroad_speech >= 4.0:
+                           "para voltar!", priority="urgent",
+                           key="offroad")
+            elif self._was_offroad \
+                    and now - self._last_offroad_speech >= 4.0:
                 self._last_offroad_speech = now
-                self.speak(f"Vire para a {side_word}!", priority="urgent")
+                self.speak(f"Vire para a {side_word}!", priority="urgent",
+                           key="offroad")
         elif self._was_offroad:
             self.play("lap", volume=0.5)
             self.speak_throttled("back_on_track", "De volta à pista.",
@@ -1627,6 +2085,53 @@ class Game:
         label = getattr(item, "label", "")
         description = getattr(item, "description", "")
         self.speak(f"{label}. {description}" if description else label)
+
+    def _preselected_track_menu(self):
+        """Menu de pistas já focado na pista salva (B8)."""
+        menu = track_menu(self.tracks)
+        saved = self._clamp_track(
+            getattr(self.settings, "track_index",
+                    self.selected_track_index))
+        self.selected_track_index = saved
+        items = self._menu_items(menu)
+        for index, item in enumerate(items):
+            if getattr(item, "value", index) == saved:
+                try:
+                    menu.index = index
+                except Exception:
+                    pass
+                description = str(getattr(item, "description", "") or "")
+                if "salva" not in description.lower():
+                    try:
+                        item.description = ("Pista salva. " + description).strip()
+                    except Exception:
+                        pass
+                break
+        self._menu_scroll = 0
+        return menu
+
+    def _preselected_difficulty_menu(self):
+        """Menu de dificuldade já focado na dificuldade salva (B8)."""
+        menu = difficulty_menu()
+        saved = getattr(self.settings, "difficulty", None) \
+            or self.selected_difficulty
+        self.selected_difficulty = saved
+        for index, item in enumerate(self._menu_items(menu)):
+            if getattr(item, "value", None) == saved:
+                try:
+                    menu.index = index
+                except Exception:
+                    pass
+                description = str(getattr(item, "description", "") or "")
+                if "salva" not in description.lower():
+                    try:
+                        item.description = (
+                            "Dificuldade salva. " + description).strip()
+                    except Exception:
+                        pass
+                break
+        self._menu_scroll = 0
+        return menu
 
     def _menu_items(self, menu):
         items = getattr(menu, "items", None)
@@ -1944,9 +2449,9 @@ class Game:
             return
 
         if state == ST_TRACK:
-            if action == "menu_up":
+            if action == "menu_up" or key in (pygame.K_LEFT, pygame.K_a):
                 self._menu_move(-1)
-            elif action == "menu_down":
+            elif action == "menu_down" or key in (pygame.K_RIGHT, pygame.K_d):
                 self._menu_move(1)
             elif action == "confirm":
                 self.play("menu_select")
@@ -1954,9 +2459,16 @@ class Game:
                 value = getattr(item, "value", None)
                 self.selected_track_index = self._clamp_track(
                     value if isinstance(value, int) else self._menu_index())
+                try:
+                    self.settings.track_index = self.selected_track_index
+                except Exception:
+                    pass
+                _save_settings(self.settings)
                 track = self.tracks[self.selected_track_index]
                 self.speak(f"Pista escolhida: {track.name}.")
-                self._set_menu(ST_DIFFICULTY, difficulty_menu(), announce=False)
+                self._set_menu(ST_DIFFICULTY,
+                               self._preselected_difficulty_menu(),
+                               announce=False)
                 self.speak(self._menu_announcement(self.menu), interrupt=False)
             elif action == "back":
                 self.play("menu_back")
@@ -1964,9 +2476,9 @@ class Game:
             return
 
         if state == ST_DIFFICULTY:
-            if action == "menu_up":
+            if action == "menu_up" or key in (pygame.K_LEFT, pygame.K_a):
                 self._menu_move(-1)
-            elif action == "menu_down":
+            elif action == "menu_down" or key in (pygame.K_RIGHT, pygame.K_d):
                 self._menu_move(1)
             elif action == "confirm":
                 self.play("menu_select")
@@ -1974,6 +2486,11 @@ class Game:
                 value = getattr(item, "value", None)
                 if value is not None:
                     self.selected_difficulty = value
+                    try:
+                        self.settings.difficulty = value
+                    except Exception:
+                        pass
+                    _save_settings(self.settings)
                 label = DIFFICULTY_LABELS.get(
                     self.selected_difficulty, str(self.selected_difficulty)) \
                     if isinstance(DIFFICULTY_LABELS, dict) else str(self.selected_difficulty)
@@ -1981,7 +2498,7 @@ class Game:
                     announce_prefix=f"Dificuldade {label}. ")
             elif action == "back":
                 self.play("menu_back")
-                self._set_menu(ST_TRACK, track_menu(self.tracks))
+                self._set_menu(ST_TRACK, self._preselected_track_menu())
             return
 
         if state == ST_TUTORIAL:
@@ -2081,7 +2598,7 @@ class Game:
         action = getattr(item, "action", None)
         if self.state == ST_MAIN:
             if action == "play_offline":
-                self._set_menu(ST_TRACK, track_menu(self.tracks))
+                self._set_menu(ST_TRACK, self._preselected_track_menu())
             elif action == "play_online":
                 self._set_menu(ST_ONLINE, online_menu())
             elif action == "tutorial":
@@ -2149,12 +2666,10 @@ class Game:
         pages = list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES
         page = max(0, min(len(pages) - 1, page))
         text = str(pages[page])
-        if page == 1:
-            text += (" Se desligar a acessibilidade por engano, não se "
-                     "preocupe: aperte F2 em qualquer tela para religar, "
-                     "ou, no menu principal, desça três vezes até "
-                     "Configurações, aperte Enter e Enter de novo no "
-                     "primeiro item.")
+        if page == 1 and "F2" not in text:
+            # Só o atalho que falta — o caminho contável já está no
+            # texto da página e não é repetido (B7, parágrafo duplicado).
+            text += " A tecla F2 também religa em qualquer tela."
         if page == len(pages) - 1:
             text += (" A tecla F11 alterna a tela cheia, F2 liga e "
                      "desliga a acessibilidade, F3 repete a última fala, "
@@ -2288,6 +2803,33 @@ class Game:
                         pass
                 self.play("menu_select")
             return
+        if action in ("settings_ui_scale", "settings_large_font",
+                      "settings_high_contrast", "settings_reduce_motion"):
+            # Baixa visão: aplica e salva na hora, mantendo o foco.
+            if action == "settings_ui_scale":
+                self.ui_scale = cycle(list(_UI_SCALES), self.ui_scale)
+                changed = (f"Escala da interface: "
+                           f"{int(round(self.ui_scale * 100))} por cento.")
+            else:
+                field = action.replace("settings_", "")
+                setattr(self, field, not getattr(self, field))
+                names = {"large_font": "Fonte grande",
+                         "high_contrast": "Alto contraste",
+                         "reduce_motion": "Reduzir movimento"}
+                changed = (f"{names[field]}: "
+                           f"{'ligada' if getattr(self, field) else 'desligada'}.")
+            self._apply_visual_settings(save=True)
+            index = self._menu_index()
+            self.menu = self._make_settings_menu()
+            items = self._menu_items(self.menu)
+            if items:
+                try:
+                    self.menu.index = min(index, len(items) - 1)
+                except Exception:
+                    pass
+            self.play("menu_move")
+            self.speak(changed)
+            return
         if any(k in hint for k in ("voice_volume", "volume da voz", "volume_voz")):
             s.voice_volume = round(max(0.0, min(1.0, float(s.voice_volume) + 0.1 * delta)), 2)
             try:
@@ -2410,6 +2952,9 @@ class Game:
         self._reset_race_audio_state()
         self._countdown_value = 3
         self._result_lines = []
+        self._result_rows = []
+        self._seen_lap = None
+        self._last_lap_banner_until = 0.0
         self._engine_start()
         self._announce_race_start(track.name, laps, announce_prefix)
 
@@ -2583,14 +3128,15 @@ class Game:
             self.play("lap")
             if lap is not None:
                 if lap >= total_laps:
-                    self.speak("Última volta! Acelera!", priority="urgent")
+                    self.speak("Última volta! Acelera!", priority="urgent",
+                               key="lap")
                 else:
                     self.speak(f"Volta {lap} de {total_laps}.",
-                               priority="urgent")
+                               priority="urgent", key="lap")
         elif code == "spin":
             self.play_positional("collision", 0.0, 0.0)
             self.speak("Você escorregou no óleo e rodou!",
-                       priority="urgent")
+                       priority="urgent", key="spin")
         elif code == "shield_block":
             self.play_positional("item_used", 0.0, 0.0)
             self.speak("Escudo te protegeu!", priority="normal",
@@ -2673,33 +3219,52 @@ class Game:
             text += f" Seu tempo: {minutes} minutos e {seconds} segundos."
         self._result_position = position
         self._result_lines = []
+        self._result_rows = []
         spoken = []
         view = self._race_view()
         if view:
             everyone = [dict(view, name="Você", is_player=True)] + \
                 view["opponents"]
-            everyone.sort(key=lambda k: (
-                0 if k.get("finished") else 1,
-                k.get("finish_time") if k.get("finished")
-                and k.get("finish_time") is not None else 0.0,
-                -k["distance"]))
-            for index, kart in enumerate(everyone, start=1):
+            # Mesma fonte única de posição do HUD (B3).
+            self._assign_positions(everyone[0], everyone[1:])
+            everyone.sort(key=lambda k: k["position"])
+            for kart in everyone:
+                index = kart["position"]
                 suffix = " (você)" if kart.get("is_player") else ""
                 finish_time = kart.get("finish_time")
                 if kart.get("is_player") and isinstance(
                         race_time, (int, float)) and race_time > 0:
                     finish_time = race_time
-                line = f"{index}º  {kart['name']}{suffix}"
+                # Quem não terminou de verdade tem tempo ESTIMADO, e é
+                # dito assim na tela e na voz — nunca como tempo real.
+                estimated = bool(kart.get("estimated")) or (
+                    not kart.get("finished") and not kart.get("is_player"))
+                if estimated and not (
+                        isinstance(finish_time, (int, float))
+                        and finish_time > 0):
+                    remaining = max(0.0, view["total_distance"]
+                                    - kart["distance"])
+                    pace = max(16.0, min(MAX_SPEED,
+                                         kart.get("speed") or 24.0))
+                    base = race_time if isinstance(
+                        race_time, (int, float)) else view["time"]
+                    finish_time = base + remaining / pace
                 if isinstance(finish_time, (int, float)) and finish_time > 0:
-                    line += f"  —  {self._format_time(finish_time)}"
-                elif not kart.get("finished"):
-                    line += "  —  ainda na pista"
+                    time_label = (f"tempo estimado "
+                                  f"{self._format_time(finish_time)}"
+                                  if estimated else
+                                  self._format_time(finish_time))
+                else:
+                    time_label = "tempo estimado indisponível"
+                    estimated = True
+                line = f"{index}º  {kart['name']}{suffix}  —  {time_label}"
                 self._result_lines.append(line)
+                self._result_rows.append(
+                    (index, kart["name"], time_label,
+                     bool(kart.get("is_player")), estimated))
                 spoken.append(f"{index}º, {kart['name']}"
                               + (" (você)" if kart.get("is_player") else "")
-                              + (f", {self._format_time(finish_time)}"
-                                 if isinstance(finish_time, (int, float))
-                                 and finish_time > 0 else ""))
+                              + f", {time_label}")
         if isinstance(race_time, (int, float)) and race_time > 0:
             self._result_lines.append(
                 f"Seu tempo: {self._format_time(race_time)}")
@@ -2716,7 +3281,19 @@ class Game:
                    key="menu", max_age=30.0)
 
     def _current_player_state(self):
-        """(posição, volta, velocidade, item) do jogador, offline ou online."""
+        """(posição, volta, velocidade, item) do jogador, offline ou online.
+
+        A posição vem da mesma fonte única do HUD (_race_view), para a
+        voz nunca dizer um número e a tela mostrar outro.
+        """
+        view = self._race_view() if self.state in (
+            ST_RACE, ST_ONLINE_RACE) else None
+        if view is not None:
+            lap = view.get("lap")
+            if lap is None and self.race is not None:
+                lap = getattr(self.race, "lap", None)
+            return (view.get("position"), lap, view.get("speed", 0.0),
+                    view.get("item"))
         if self.state == ST_ONLINE_RACE:
             me = self._online_me()
             if me is not None:
@@ -3317,6 +3894,9 @@ class Game:
         self._reset_race_audio_state()
         self._countdown_value = 3
         self._result_lines = []
+        self._result_rows = []
+        self._seen_lap = None
+        self._last_lap_banner_until = 0.0
         self._engine_start()
         # Pista/voltas da sala (o convidado corre o que o anfitrião
         # escolheu), anunciadas sem a contagem cortar.
@@ -3449,21 +4029,38 @@ class Game:
             pid = _get(entry, "id") or _get(entry, "player_id")
             is_me = my_id is not None and pid is not None \
                 and str(pid) == str(my_id)
-            entries.append((int(position), str(name), race_time, is_me))
+            estimated = bool(_get(entry, "estimated", False)
+                             or _get(entry, "estimated_finish", False)
+                             or _get(entry, "finished", None) is False)
+            entries.append((int(position), str(name), race_time, is_me,
+                            estimated))
+        # Posições únicas 1..N mesmo se o servidor mandar duplicadas.
         entries.sort(key=lambda entry: entry[0])
+        entries = [(index, name, race_time, is_me, estimated)
+                   for index, (_pos, name, race_time, is_me, estimated)
+                   in enumerate(entries, start=1)]
         self._result_lines = []
+        self._result_rows = []
         spoken = []
         my_position = None
-        for position, name, race_time, is_me in entries:
-            line = f"{position}º  {name}" + (" (você)" if is_me else "")
+        for position, name, race_time, is_me, estimated in entries:
             if isinstance(race_time, (int, float)) and race_time > 0:
-                line += f"  —  {self._format_time(race_time)}"
+                time_label = (f"tempo estimado "
+                              f"{self._format_time(race_time)}"
+                              if estimated else
+                              self._format_time(race_time))
+            else:
+                time_label = "tempo estimado indisponível"
+                estimated = True
+            line = (f"{position}º  {name}"
+                    + (" (você)" if is_me else "")
+                    + f"  —  {time_label}")
             self._result_lines.append(line)
+            self._result_rows.append(
+                (position, name, time_label, is_me, estimated))
             spoken.append(f"{position}º, {name}"
                           + (" (você)" if is_me else "")
-                          + (f", {self._format_time(race_time)}"
-                             if isinstance(race_time, (int, float))
-                             and race_time > 0 else ""))
+                          + f", {time_label}")
             if is_me:
                 my_position = position
         if my_position is None:
@@ -3516,6 +4113,34 @@ class Game:
         self._check_lobby()
 
     # -- visão unificada da corrida (offline e online) -------------------------
+    @staticmethod
+    def _assign_positions(player_entry, opponents):
+        """Fonte única de posição (B3): 1..N sem duplicar nem pular.
+
+        Jogador e oponentes são ranqueados juntos (terminou primeiro,
+        pelo tempo; depois, pela distância). Empate de distância — a
+        largada, com todos em 0 — desempata pela dica de grid/servidor
+        (``position_hint``), nunca gerando dois 4º sem 1º.
+        """
+        everyone = [player_entry] + list(opponents)
+
+        def sort_key(entry):
+            hint = entry.get("position_hint")
+            return (
+                0 if entry.get("finished") else 1,
+                entry.get("finish_time")
+                if entry.get("finished")
+                and isinstance(entry.get("finish_time"), (int, float))
+                else 0.0,
+                -float(entry.get("distance", 0.0) or 0.0),
+                hint if isinstance(hint, (int, float)) else 999,
+            )
+
+        for index, entry in enumerate(sorted(everyone, key=sort_key),
+                                      start=1):
+            entry["position"] = index
+        return player_entry["position"]
+
     def _race_view(self):
         """Estado da corrida num formato só, para desenhar e posicionar sons.
 
@@ -3552,15 +4177,28 @@ class Game:
                     "lateral": float(_get(player, "lateral", 0.0) or 0.0),
                     "speed": float(_get(player, "speed", 0.0) or 0.0),
                     "item": _get(player, "item"),
-                    "position": _get(player, "position"),
+                    "position": None,
+                    "position_hint": _get(player, "position"),
                     "lap": _get(player, "lap"),
                     "shield": float(_get(player, "shield_time", 0.0) or 0.0),
                     "boost": float(_get(player, "boost_time", 0.0) or 0.0),
                     "spin": float(_get(player, "spin_time", 0.0) or 0.0),
                     "finished": bool(_get(player, "finished", False)),
                     "finish_time": _get(player, "finish_time"),
-                    "color_index": index + 1,
+                    "estimated": bool(_get(player, "estimated", False)
+                                      or _get(player, "estimated_finish",
+                                              False)),
+                    # Jogador é sempre o ciano (0); oponentes pegam as
+                    # cores seguintes em sequência, sem buraco.
+                    "color_index": len(opponents) + 1,
                 })
+            me_entry = {
+                "distance": float(_get(me, "distance", 0.0) or 0.0),
+                "finished": bool(_get(me, "finished", False)),
+                "finish_time": _get(me, "finish_time"),
+                "position_hint": _get(me, "position"),
+            }
+            my_position = self._assign_positions(me_entry, opponents)
             pools = []
             for pool in (_get(snapshot, "oil_pools") or _get(snapshot, "pools")
                          or _get(snapshot, "oil") or []):
@@ -3574,7 +4212,7 @@ class Game:
                 "lateral": float(_get(me, "lateral", 0.0) or 0.0),
                 "speed": float(_get(me, "speed", 0.0) or 0.0),
                 "item": _get(me, "item"),
-                "position": _get(me, "position"),
+                "position": my_position,
                 "lap": _get(me, "lap"),
                 "time": float(_get(snapshot, "time", 0.0) or 0.0),
                 "countdown": _get(snapshot, "countdown"),
@@ -3586,6 +4224,8 @@ class Game:
                 "spin": float(_get(me, "spin_time", 0.0) or 0.0),
                 "finished": bool(_get(me, "finished", False)),
                 "finish_time": _get(me, "finish_time"),
+                "estimated": bool(_get(me, "estimated", False)
+                                  or _get(me, "estimated_finish", False)),
                 "opponents": opponents, "pools": pools,
             }
         race = self.race
@@ -3613,22 +4253,29 @@ class Game:
                 "spin": float(getattr(opponent, "spin_time", 0.0) or 0.0),
                 "finished": bool(getattr(opponent, "finished", False)),
                 "finish_time": getattr(opponent, "finish_time", None),
+                "estimated": bool(
+                    getattr(opponent, "estimated_finish", False)
+                    or getattr(opponent, "estimated", False)),
                 "color_index": index + 1,
             })
-        # Posições dos oponentes pela distância (quem terminou, pelo tempo).
-        ranked = sorted(
-            [{"name": "__player__",
-                          "distance": float(getattr(player, "distance", 0.0) or 0.0),
-                          "finished": bool(getattr(player, "finished", False)),
-                          "finish_time": getattr(player, "finish_time", None)}]
-            + opponents,
-            key=lambda k: (0 if k["finished"] else 1,
-                           k["finish_time"] if k["finished"]
-                           and k["finish_time"] is not None else 0.0,
-                           -k["distance"]))
-        for index, kart in enumerate(ranked, start=1):
-            if kart["name"] != "__player__":
-                kart["position"] = index
+        # Fonte única de posição (B3): jogador e oponentes ranqueados
+        # juntos. Na contagem todos estão em distância 0 e o desempate
+        # é o grid: jogador no slot dele, oponentes nos demais slots.
+        grid_position = getattr(race, "position", None)
+        if not isinstance(grid_position, int) \
+                or not 1 <= grid_position <= len(opponents) + 1:
+            grid_position = len(opponents) // 2 + 1
+        for index, opponent in enumerate(opponents):
+            slot = index + 1
+            opponent["position_hint"] = slot if slot < grid_position \
+                else slot + 1
+        player_entry = {
+            "distance": float(getattr(player, "distance", 0.0) or 0.0),
+            "finished": bool(getattr(player, "finished", False)),
+            "finish_time": getattr(player, "finish_time", None),
+            "position_hint": grid_position,
+        }
+        my_position = self._assign_positions(player_entry, opponents)
         pools = []
         for pool in (getattr(race, "_pools", None)
                      or getattr(race, "pools", None)
@@ -3643,7 +4290,7 @@ class Game:
             "lateral": float(getattr(player, "lateral", 0.0) or 0.0),
             "speed": float(getattr(player, "speed", 0.0) or 0.0),
             "item": getattr(player, "item", None),
-            "position": getattr(race, "position", None),
+            "position": my_position,
             "lap": getattr(race, "lap", None),
             "time": float(getattr(race, "time", 0.0) or 0.0),
             "countdown": getattr(race, "countdown", None),
@@ -3655,11 +4302,17 @@ class Game:
             "spin": float(getattr(player, "spin_time", 0.0) or 0.0),
             "finished": bool(getattr(player, "finished", False)),
             "finish_time": getattr(player, "finish_time", None),
+            "estimated": bool(getattr(player, "estimated_finish", False)
+                              or getattr(player, "estimated", False)),
             "opponents": opponents, "pools": pools,
         }
 
     # -- desenho: utilidades -----------------------------------------------------
     def _font(self, size, bold=True):
+        # Piso de 25 e escala de baixa visão em TODA fonte do cliente:
+        # nada de auto-shrink abaixo de 25 para caber (B6) — quem não
+        # cabe é truncado, quebrado em linhas ou rolado.
+        size = self._scaled_font_size(size)
         if _art_mod is not None:
             try:
                 return _art_mod.get_font(size, bold=bold)
@@ -3672,6 +4325,15 @@ class Game:
         if key not in cache:
             cache[key] = pygame.font.SysFont(None, size, bold=bold)
         return cache[key]
+
+    def _fit_text(self, text, font, max_width):
+        """Trunca com reticências sem reduzir a fonte abaixo de 25."""
+        text = str(text)
+        if font.size(text)[0] <= max_width:
+            return text
+        while text and font.size(text + "…")[0] > max_width:
+            text = text[:-1]
+        return text + "…" if text else "…"
 
     def _draw_text(self, text, y, font, color=(255, 255, 255), x=60):
         surface = font.render(str(text)[:110], True, color)
@@ -3738,17 +4400,162 @@ class Game:
             cache[key] = surface
         return surface
 
+    #: Proporção desenhada do logo completo (assets/logo.png: 1200x520).
+    _LOGO_ASPECT = 1200.0 / 520.0
+    _SLOGAN = "CORRIDA ACESSÍVEL PARA TODOS"
+
+    def _compact_logo_fn(self):
+        """Lockup compacto do art.py, se o designer já o expôs."""
+        if _art_mod is None:
+            return None
+        names = ["draw_logo_compact", "draw_compact_logo",
+                 "draw_lockup_compact", "draw_compact_lockup",
+                 "draw_logo_lockup", "make_logo_compact",
+                 "make_compact_logo", "logo_compact_surface",
+                 "compact_logo_surface"]
+        for name in dir(_art_mod):
+            lowered = name.lower()
+            if ("compact" in lowered or "lockup" in lowered) \
+                    and ("logo" in lowered or "lockup" in lowered) \
+                    and name not in names:
+                names.append(name)
+        for name in names:
+            fn = getattr(_art_mod, name, None)
+            if callable(fn):
+                return fn
+        return None
+
+    def _compact_logo_aspect(self):
+        for name in ("LOGO_COMPACT_ASPECT", "COMPACT_LOGO_ASPECT",
+                     "LOGO_LOCKUP_ASPECT", "LOCKUP_ASPECT",
+                     "LOGO_COMPACT_RATIO", "COMPACT_LOGO_RATIO"):
+            value = getattr(_art_mod, name, None) if _art_mod else None
+            if isinstance(value, (int, float)) and value > 0.5:
+                return float(value)
+            if isinstance(value, (tuple, list)) and len(value) == 2 \
+                    and value[1]:
+                return float(value[0]) / float(value[1])
+        for name in ("LOGO_COMPACT_SIZE", "COMPACT_LOGO_SIZE",
+                     "LOGO_LOCKUP_SIZE"):
+            value = getattr(_art_mod, name, None) if _art_mod else None
+            if isinstance(value, (tuple, list)) and len(value) == 2 \
+                    and value[1]:
+                return float(value[0]) / float(value[1])
+        return None
+
+    def _call_compact_logo(self, fn, width, height):
+        """Chama o lockup compacto em qualquer assinatura usual."""
+        surface = pygame.Surface((width, height), pygame.SRCALPHA)
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            params = {}
+        attempts = []
+        if "subtitle" in params:
+            attempts.append(lambda: fn(surface, (0, 0, width, height),
+                                       subtitle=True))
+        attempts += [
+            lambda: fn(surface, (0, 0, width, height)),
+            lambda: fn(surface, 0, 0, width, height),
+            lambda: fn(width, height),
+            lambda: fn((width, height)),
+        ]
+        for attempt in attempts:
+            try:
+                result = attempt()
+            except Exception:
+                continue
+            candidate = result if isinstance(result, pygame.Surface) \
+                else surface
+            if candidate.get_width() > 0 and _surface_has_pixels(candidate):
+                if candidate.get_size() != (width, height):
+                    candidate = pygame.transform.smoothscale(
+                        candidate, (width, height))
+                return candidate
+            surface.fill((0, 0, 0, 0))
+        return None
+
     def _draw_logo(self, rect, subtitle=True):
-        """Logo oficial (art.draw_logo) com cache; False sem art.py."""
+        """Logo oficial com cache; False sem art.py.
+
+        Sem lockup compacto, o logo completo entra em letterbox na
+        proporção desenhada (1200x520) dentro de ``rect`` — nunca
+        espremido em 580x158/500x154 — e sem o slogan embutido (que
+        cairia para ~13 px): o slogan é desenhado pelo cliente a
+        25 px ou mais, ou omitido se não couber.
+        """
         if _art_mod is None:
             return False
         x, y, width, height = (int(value) for value in rect)
+        compact = self._compact_logo_fn()
+        if compact is not None:
+            surface = self._art_surface(
+                ("logo_compact", width, height), (width, height),
+                lambda surf: surf.blit(
+                    self._call_compact_logo(compact, width, height)
+                    or pygame.Surface((width, height), pygame.SRCALPHA),
+                    (0, 0)))
+            if _surface_has_pixels(surface):
+                self.screen.blit(surface, (x, y))
+                return True
+        draw_logo = getattr(_art_mod, "draw_logo", None)
+        if not callable(draw_logo):
+            return False
+        logo_w = min(width, int(height * self._LOGO_ASPECT))
+        logo_h = int(logo_w / self._LOGO_ASPECT)
+        if logo_h > height:
+            logo_h = height
+            logo_w = int(logo_h * self._LOGO_ASPECT)
         surface = self._art_surface(
-            ("logo", width, height, bool(subtitle)), (width, height),
-            lambda surf: _art_mod.draw_logo(
-                surf, (0, 0, width, height), subtitle=subtitle))
-        self.screen.blit(surface, (x, y))
+            ("logo", logo_w, logo_h, False), (logo_w, logo_h),
+            lambda surf: draw_logo(surf, (0, 0, logo_w, logo_h),
+                                   subtitle=False))
+        self.screen.blit(surface, (x + (width - logo_w) // 2,
+                                   y + (height - logo_h) // 2))
         return True
+
+    def _draw_logo_panel(self, top=30):
+        """Logo sobre painel escuro opaco; devolve o y logo abaixo.
+
+        Menu principal e primeira tela: nunca logo solto sobre céu,
+        nuvem e sol. Com lockup compacto usa a faixa larga dele; sem,
+        logo completo na proporção desenhada + slogan do cliente a
+        25 px ou mais (omitido se não couber na largura).
+        """
+        if _art_mod is None:
+            return None
+        compact = self._compact_logo_fn()
+        if compact is not None:
+            aspect = self._compact_logo_aspect()
+            logo_w = 520
+            logo_h = int(logo_w / aspect) if aspect else 158
+            logo_h = max(120, min(190, logo_h))
+            panel_w = logo_w + 40
+            center_x = self._header_center_x(panel_w)
+            panel = (center_x - panel_w // 2, top, panel_w, logo_h + 28)
+            self._panel(panel, alpha=248)
+            if self._draw_logo((panel[0] + 20, top + 14, logo_w, logo_h),
+                               subtitle=True):
+                return panel[1] + panel[3]
+            return None
+        logo_w, logo_h = 400, int(400 / self._LOGO_ASPECT)  # 400x173
+        slogan_font = self.font_tiny  # >= 25, escalado na baixa visão
+        slogan_w = slogan_font.size(self._SLOGAN)[0]
+        show_slogan = slogan_w <= 476
+        slogan_h = slogan_font.get_height() + 8 if show_slogan else 0
+        center_x = self._header_center_x(500)
+        panel = (center_x - 250, top, 500, logo_h + slogan_h + 24)
+        self._panel(panel, alpha=248)
+        if not self._draw_logo((center_x - logo_w // 2, top + 10,
+                                logo_w, logo_h), subtitle=False):
+            return None
+        if show_slogan:
+            self._text_center(self._SLOGAN, top + 12 + logo_h,
+                              slogan_font,
+                              (255, 255, 255) if self._hc()
+                              else (205, 218, 240), x=center_x,
+                              shadow=False)
+        return panel[1] + panel[3]
 
     def _checkered_strip(self, rect, rows=2):
         """Faixa quadriculada (art.draw_checkered_strip) com cache."""
@@ -3769,8 +4576,15 @@ class Game:
                     self.screen, color,
                     (x + col * square, y + row * square, square, square))
 
-    def _panel(self, rect, alpha=205, color=(12, 16, 38), radius=22,
+    def _panel(self, rect, alpha=248, color=(12, 16, 38), radius=22,
                border=(255, 210, 60)):
+        # B4: painel atrás de texto é opaco (alpha >= 242; 255 no alto
+        # contraste) — o fundo não vaza através dele.
+        alpha = self._panel_alpha(alpha)
+        if self._hc():
+            color = (0, 0, 0) if tuple(color) == (12, 16, 38) else color
+            if border:
+                border = (255, 255, 255)
         if _art_mod is not None and tuple(color) == (12, 16, 38):
             # Painel oficial do HUD/menus (art.draw_hud_panel), em cache.
             # border=None continua sem borda visível (borda azul-marinho),
@@ -3881,7 +4695,8 @@ class Game:
         pygame.draw.rect(self.screen, theme["grass"][1],
                          (0, horizon, width, height - horizon))
 
-    def _draw_scenery_item(self, kind, x, y_bottom, size, variant):
+    def _draw_scenery_item(self, kind, x, y_bottom, size, variant,
+                           direction=None):
         """Árvore/pinheiro/palmeira/placa/luminária desenhados por formas."""
         if size < 6:
             return
@@ -3922,7 +4737,9 @@ class Game:
             pygame.draw.rect(self.screen, (30, 30, 30), board,
                              width=max(1, int(size * 0.035)),
                              border_radius=max(2, int(size * 0.05)))
-            direction = 1 if variant % 2 else -1
+            # Direção vem da curva real (curve_at), nunca do variant.
+            if direction not in (-1, 1):
+                return
             cy = board.centery
             pygame.draw.polygon(self.screen, (25, 25, 25), [
                 (x - direction * size * 0.2, cy - size * 0.07),
@@ -4027,13 +4844,20 @@ class Game:
         O brilho pulsante entra em degraus no cache; a caixa também é
         indicada por pings posicionais e pela voz, nunca só pelo desenho.
         """
+        # Sombra no chão: a caixa flutua, mas ancorada na pista.
+        shadow = pygame.Surface((int(size * 1.15), max(4, int(size * 0.3))),
+                                pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (0, 0, 0, 120), shadow.get_rect())
+        self.screen.blit(shadow, (cx - size * 0.575, cy + size * 0.62))
         if _art_mod is None or size < 7:
             self._draw_item_box_fallback(cx, cy, size)
             return
         now = time.monotonic()
-        bob = math.sin(now * 3.2 + cx * 0.05) * size * 0.08
+        bob = 0.0 if self._reduce_motion() else \
+            math.sin(now * 3.2 + cx * 0.05) * size * 0.08
         qsize = max(8, int(round(size / 2.0) * 2))
-        pulse = (round((now % 1.0) / 0.25) * 0.25) % 1.0
+        pulse = 0.5 if self._reduce_motion() else \
+            (round((now % 1.0) / 0.25) * 0.25) % 1.0
         surf_size = int(qsize * 1.9) + 8
         surface = self._art_surface(
             ("item_box", qsize, pulse), (surf_size, surf_size),
@@ -4193,14 +5017,14 @@ class Game:
                                 width=max(2, int(width * 0.025)))
             self.screen.blit(bubble, (cx - width * 0.75,
                                       bottom - height * 1.5))
-        if name and width >= 36:  # nome acima do kart quando perto
-            font = self._font(25 if width > 80 else 21)
+        if name and width >= 64:  # nome acima do kart quando perto
+            font = self._font(25)
             label = ("Você" if is_player else str(name))[:16]
             text = font.render(label, True, (255, 255, 255))
             rect = text.get_rect(midbottom=(cx, helmet_cy - helmet_r - 8))
             pill = rect.inflate(18, 8)
             surface = pygame.Surface(pill.size, pygame.SRCALPHA)
-            pygame.draw.rect(surface, (8, 10, 26, 205), surface.get_rect(),
+            pygame.draw.rect(surface, (8, 10, 26, 248), surface.get_rect(),
                              border_radius=pill.height // 2)
             pygame.draw.rect(surface, color + (255,), surface.get_rect(),
                              width=2, border_radius=pill.height // 2)
@@ -4251,7 +5075,8 @@ class Game:
         """Caixa de item flutuante com brilho e interrogação."""
         if size < 7:
             return
-        bob = math.sin(time.monotonic() * 3.2 + cx * 0.05) * size * 0.08
+        bob = 0.0 if self._reduce_motion() else \
+            math.sin(time.monotonic() * 3.2 + cx * 0.05) * size * 0.08
         cy += bob
         glow = pygame.Surface((int(size * 2.1), int(size * 2.1)),
                               pygame.SRCALPHA)
@@ -4274,14 +5099,15 @@ class Game:
                          (cx - half, cy - half, size, size),
                          width=max(1, int(size * 0.06)),
                          border_radius=max(2, int(size * 0.12)))
-        if size >= 20:
+        if size >= 34:  # "?" só quando cabe a 25 px ou mais
             self._text_center("?", cy - size * 0.42,
-                              self._font(int(size * 0.95), bold=True),
-                              (255, 255, 255), x=cx)
+                              self._font(max(25, int(size * 0.8)),
+                                         bold=True),
+                              (255, 255, 255), x=cx, shadow=False)
 
     # -- desenho: corrida pseudo-3D --------------------------------------------------
     _HORIZON = 268
-    _DRAW_DISTANCE = 252.0
+    _DRAW_DISTANCE = 340.0
     _STRIP = 4.0
 
     def _project_factor(self, rel_distance):
@@ -4347,12 +5173,13 @@ class Game:
         factor = strip["factor0"] + (strip["factor1"] - strip["factor0"]) * ratio
         return center + lateral * half * 0.82, y, factor, half
 
-    def _draw_race(self):
+    def _draw_race(self, show_hud=True):
         view = self._race_view()
         if view is None:
             self._draw_background()
-            self._text_center("Preparando a corrida...", 300, self.font_big,
-                              (255, 255, 255))
+            self._panel((262, 292, 500, 84), alpha=248)
+            self._text_center("Preparando a corrida...", 308, self.font_big,
+                              (255, 255, 255), shadow=False)
             return
         theme = self._theme(view["track_index"])
         strips = self._road_strips(view)
@@ -4362,17 +5189,27 @@ class Game:
         track = view["track"]
         lap_length = track.lap_length or 1.0
         # Faixas do fundo para a frente: grama, terra, zebra, asfalto.
+        fog_color = theme.get("fog", theme["sky_bottom"])
         for strip in reversed(strips):
             phase = int((strip["world"]) // 12) % 2
-            grass = theme["grass"][phase]
-            dirt = theme["dirt"][phase]
+            # Névoa de profundidade: longe mistura com o horizonte,
+            # sem pop-in seco na borda da distância de desenho.
+            fog_ratio = max(0.0, min(0.82,
+                                     (max(0.0, strip["z"]) / self._DRAW_DISTANCE)
+                                     ** 1.6 * 0.95))
+            grass = _blend(theme["grass"][phase], fog_color, fog_ratio)
+            dirt = _blend(theme["dirt"][phase], fog_color, fog_ratio)
             pygame.draw.rect(self.screen, grass,
                              (0, strip["y1"], WINDOW_SIZE[0],
                               strip["y0"] - strip["y1"] + 1))
-            rumble = theme.get("rumble",
-                               ((228, 48, 48), (245, 245, 245)))[phase]
-            asphalt = theme.get("asphalt",
-                                ((86, 88, 96), (76, 78, 86)))[phase]
+            rumble = _blend(theme.get("rumble",
+                                      ((228, 48, 48),
+                                       (245, 245, 245)))[phase],
+                            fog_color, fog_ratio)
+            asphalt = _blend(theme.get("asphalt",
+                                       ((86, 88, 96),
+                                        (76, 78, 86)))[phase],
+                             fog_color, fog_ratio)
             for scale, color in ((1.24, dirt), (1.10, rumble),
                                  (1.0, asphalt)):
                 pygame.draw.polygon(self.screen, color, [
@@ -4426,6 +5263,14 @@ class Game:
         oil_shine = palette.get("cyan_light", (170, 160, 235))
         drawables = []
         # Enfeites de beira de pista a cada ~24 m, alternando os lados.
+        # Placa de curva NÃO é enfeite aleatório: só aparece antes de
+        # uma curva de verdade, apontando para o lado dela (curve_at).
+        def curve_at(distance):
+            try:
+                return float(track.curve_at(distance))
+            except Exception:
+                return 0.0
+
         first_scenery = int(view["distance"] // 24) * 24
         for offset in range(0, int(self._DRAW_DISTANCE) + 48, 24):
             world = first_scenery + offset
@@ -4434,13 +5279,24 @@ class Game:
                 continue
             variant = int(world // 24)
             side = 1 if variant % 2 else -1
-            kind = theme["scenery"] if variant % 4 else \
-                ("sign" if variant % 8 == 4 else "lamp")
+            kind = theme["scenery"] if variant % 4 else "lamp"
             drawables.append((rel, "scenery",
                               (kind, side * (1.45 + (variant % 3) * 0.22),
-                               variant)))
+                               variant, None)))
             drawables.append((rel + 12, "scenery",
-                              (theme["scenery"], -side * 1.6, variant + 7)))
+                              (theme["scenery"], -side * 1.6, variant + 7,
+                               None)))
+            # Curva forte começando 35-85 m depois da placa, e a placa
+            # ainda na reta (ou na curva contrária): placa no lado de
+            # fora da curva, seta para o lado para onde a pista vira.
+            ahead_curve = curve_at(world + 60)
+            if abs(ahead_curve) >= 0.35 \
+                    and abs(curve_at(world + 36)) < 0.35 \
+                    and abs(curve_at(world)) < 0.35:
+                direction = 1 if ahead_curve > 0 else -1
+                drawables.append((rel, "scenery",
+                                  ("sign", -direction * 1.5, variant,
+                                   direction)))
         # Caixas de item a cada 400 m (três, como nos kart games).
         first_box = (int(view["distance"] // 400) + 1) * 400.0
         for box_distance in (first_box, first_box + 400.0):
@@ -4452,7 +5308,8 @@ class Game:
         for pool in view["pools"]:
             rel = pool["distance"] - view["distance"]
             if -4 < rel <= self._DRAW_DISTANCE:
-                drawables.append((rel, "oil", pool["lateral"]))
+                drawables.append((rel, "oil", (pool["lateral"],
+                                              pool["distance"])))
         # Oponentes (perto demais, no máximo 4: sem parede de karts
         # tapando a pista na largada).
         near_karts = 0
@@ -4468,26 +5325,40 @@ class Game:
                 drawables.append((rel, "kart", opponent))
         for rel, kind, data in sorted(drawables, key=lambda d: -d[0]):
             if kind == "scenery":
-                item_kind, lateral, variant = data
+                item_kind, lateral, variant, direction = data
                 x, y, factor, _half = self._project(strips, rel, lateral)
-                self._draw_scenery_item(item_kind, x, y,
-                                        190.0 * factor ** 0.78, variant)
+                self._draw_scenery_item(
+                    item_kind, x, y, 190.0 * factor ** 0.78, variant,
+                    direction=direction)
             elif kind == "item_box":
                 x, y, factor, _half = self._project(strips, rel, data)
-                size = 74.0 * factor ** 0.78
+                size = 84.0 * factor ** 0.78
                 self._draw_item_box(x, y - size * 0.75, size)
             elif kind == "oil":
-                x, y, factor, half = self._project(strips, rel, data)
-                w = half * 0.62
-                h = max(3.0, w * 0.24)
-                pygame.draw.ellipse(self.screen, oil_edge,
-                                    (x - w / 2 - 3, y - h / 2 - 3,
-                                     w + 6, h + 6))
-                pygame.draw.ellipse(self.screen, oil_body,
-                                    (x - w / 2, y - h / 2, w, h))
-                pygame.draw.ellipse(self.screen, oil_shine,
-                                    (x - w * 0.3, y - h * 0.32,
-                                     w * 0.42, h * 0.4))
+                lateral, pool_distance = data
+                x, y, factor, half = self._project(strips, rel, lateral)
+                w = half * 0.66
+                h = max(3.0, w * 0.26)
+                # Poça irregular e estável (forma daquela poça, não
+                # tremendo a cada quadro): polígono com raios variados.
+                rng = random.Random(int(pool_distance * 10) + 77)
+                points = []
+                for step in range(14):
+                    angle = step / 14 * math.pi * 2
+                    radius = rng.uniform(0.68, 1.12)
+                    points.append((x + math.cos(angle) * w / 2 * radius,
+                                   y + math.sin(angle) * h / 2 * radius))
+                pygame.draw.polygon(self.screen, oil_edge, points)
+                inner = [(x + (px - x) * 0.86, y + (py - y) * 0.82)
+                         for px, py in points]
+                pygame.draw.polygon(self.screen, oil_body, inner)
+                for shine_x, shine_y, shine_w in (
+                        (-0.22, -0.14, 0.34), (0.16, 0.08, 0.2)):
+                    pygame.draw.ellipse(
+                        self.screen, oil_shine,
+                        (x + shine_x * w - shine_w * w / 2,
+                         y + shine_y * h - h * 0.14,
+                         shine_w * w, h * 0.28))
             elif kind == "kart":
                 opponent = data
                 x, y, factor, _half = self._project(
@@ -4505,11 +5376,18 @@ class Game:
                     tilt=opponent_tilt, spin=opponent.get("spin", 0.0),
                     shield=opponent.get("shield", 0.0) > 0,
                     boost=opponent.get("boost", 0.0) > 0)
+        # Véu de névoa no horizonte, sobre objetos distantes.
+        for band in range(6):
+            fog_alpha = int(120 * (1 - band / 6))
+            veil = pygame.Surface((WINDOW_SIZE[0], 16), pygame.SRCALPHA)
+            veil.fill(fog_color + (fog_alpha,))
+            self.screen.blit(veil, (0, self._HORIZON - 8 + band * 14))
         # Kart do jogador, grande, embaixo no centro.
         speed_ratio = min(1.3, view["speed"] / MAX_SPEED) if MAX_SPEED else 0.0
-        bounce = math.sin(time.monotonic() * 26.0) * 2.2 * speed_ratio \
-            if abs(view["lateral"]) > 1.0 else \
-            math.sin(time.monotonic() * 18.0) * 1.1 * speed_ratio
+        bounce = 0.0 if self._reduce_motion() else (
+            math.sin(time.monotonic() * 26.0) * 2.2 * speed_ratio
+            if abs(view["lateral"]) > 1.0 else
+            math.sin(time.monotonic() * 18.0) * 1.1 * speed_ratio)
         player_x = WINDOW_SIZE[0] / 2 + view["lateral"] * 155.0
         if abs(view["lateral"]) > 1.0 and view["speed"] > 3.0:
             # Poeira/terra levantada: fora da pista se vê fora da pista.
@@ -4529,8 +5407,9 @@ class Game:
                         spin=view.get("spin", 0.0),
                         shield=view.get("shield", 0.0) > 0,
                         boost=boost, bounce=bounce)
-        self._draw_hud(view)
-        self._draw_race_banners(view)
+        if show_hud:
+            self._draw_hud(view)
+            self._draw_race_banners(view)
 
     def _draw_hud(self, view):
         width = WINDOW_SIZE[0]
@@ -4538,49 +5417,73 @@ class Game:
         lap = min(view["lap"] or 1, total_laps)
         position = view["position"]
         total_karts = 1 + len(view["opponents"])
-        kmh = int(round(view["speed"] * 3.6))
-        bar = pygame.Surface((width, 96), pygame.SRCALPHA)
-        bar.fill((8, 10, 28, 205))
+        reverse = view["speed"] < -0.5
+        kmh = int(round(abs(view["speed"]) * 3.6))
+        scale = float(getattr(self, "ui_scale", 1.0) or 1.0)
+        bar_h = int(96 * scale)
+        bar = pygame.Surface((width, bar_h), pygame.SRCALPHA)
+        bar.fill((0, 0, 0, 255) if self._hc() else (8, 10, 28, 248))
         self.screen.blit(bar, (0, 0))
-        pygame.draw.line(self.screen, (255, 210, 60), (0, 96), (width, 96), 3)
+        pygame.draw.line(self.screen, (255, 210, 60), (0, bar_h),
+                         (width, bar_h), 3)
         # Posição e volta.
-        self._draw_text(f"{position or '-'}º", 6, self.font_title,
-                        (255, 220, 70), x=26)
-        self._draw_text(f"de {total_karts}", 58, self.font_small,
-                        (220, 225, 240), x=118)
-        self._draw_text(f"Volta {lap}/{total_laps}", 16, self.font_medium,
-                        (255, 255, 255), x=196)
+        pos_text = f"{position or '-'}º"
+        self._draw_text(pos_text, 4, self.font_title,
+                        (255, 255, 0) if self._hc() else (255, 220, 70),
+                        x=24)
+        pos_w = self.font_title.size(pos_text)[0]
+        self._draw_text(f"de {total_karts}", bar_h - 42, self.font_small,
+                        (255, 255, 255), x=32 + pos_w)
+        lap_x = max(196, 48 + pos_w + self.font_small.size(
+            f"de {total_karts}")[0])
+        self._draw_text(f"Volta {lap}/{total_laps}", 10, self.font_medium,
+                        (255, 255, 255), x=lap_x)
         last_lap = lap >= total_laps and view["race_state"] == "racing"
         self._draw_text("ÚLTIMA VOLTA!" if last_lap else
-                        str(view["track"].name)[:26],
-                        54, self.font_tiny,
-                        (255, 120, 90) if last_lap else (170, 200, 230), x=196)
+                        self._fit_text(str(view["track"].name),
+                                       self.font_tiny, 230),
+                        bar_h - 40, self.font_tiny,
+                        (255, 150, 110) if last_lap else (205, 218, 240),
+                        x=lap_x)
         # Tempo no centro.
         minutes, seconds = divmod(int(view["time"]), 60)
         tenths = int((view["time"] - int(view["time"])) * 10)
-        self._text_center(f"{minutes}:{seconds:02d}.{tenths}", 18,
-                          self.font_big, (255, 255, 255))
-        self._text_center("TEMPO", 72, self.font_tiny, (170, 200, 230))
-        # Velocidade à direita, com barrinha.
+        self._text_center(f"{minutes}:{seconds:02d}.{tenths}", 12,
+                          self.font_big, (255, 255, 255), shadow=False)
+        self._text_center("TEMPO", bar_h - 38, self.font_tiny,
+                          (205, 218, 240), shadow=False)
+        # Velocidade à direita, com barrinha e selo de ré.
         speed_text = f"{kmh}"
         surface = self.font_title.render(speed_text, True, (255, 255, 255))
-        self.screen.blit(surface, (width - 205 - surface.get_width(), 2))
-        self._draw_text("km/h", 52, self.font_small, (220, 225, 240),
-                        x=width - 190)
-        ratio = max(0.0, min(1.0, view["speed"] / (MAX_SPEED * 1.45)))
+        self.screen.blit(surface, (width - 205 - surface.get_width(), 0))
+        self._draw_text("km/h", bar_h - 48, self.font_small,
+                        (255, 255, 255), x=width - 190)
+        ratio = max(0.0, min(1.0, abs(view["speed"]) / (MAX_SPEED * 1.45)))
         pygame.draw.rect(self.screen, (45, 50, 70),
-                         (width - 330, 76, 300, 12), border_radius=6)
+                         (width - 330, bar_h - 18, 300, 12),
+                         border_radius=6)
         pygame.draw.rect(self.screen,
                          (80, 220, 110) if ratio < 0.75 else (255, 170, 50),
-                         (width - 330, 76, int(300 * ratio), 12),
+                         (width - 330, bar_h - 18, int(300 * ratio), 12),
                          border_radius=6)
+        if reverse:
+            seal_font = self.font_medium
+            seal_w = seal_font.size("RÉ")[0] + 36
+            seal = (width - 330, bar_h + 34, seal_w, 48)
+            pygame.draw.rect(self.screen, (190, 30, 30), seal,
+                             border_radius=14)
+            pygame.draw.rect(self.screen, (255, 255, 255), seal, width=3,
+                             border_radius=14)
+            self._text_center("RÉ", seal[1] + 5, seal_font,
+                              (255, 255, 255), x=seal[0] + seal_w // 2,
+                              shadow=False)
         # Barra de progresso da corrida (minimapa linear) com os karts.
-        bar_x, bar_y, bar_w = 26, 108, width - 52
-        self._panel((bar_x - 8, bar_y - 6, bar_w + 16, 34), alpha=175,
+        bar_x, bar_y, bar_w = 26, bar_h + 14, width - 52
+        self._panel((bar_x - 8, bar_y - 6, bar_w + 16, 34), alpha=248,
                     radius=14, border=None)
         pygame.draw.rect(self.screen, (45, 50, 70), (bar_x, bar_y, bar_w, 14),
                          border_radius=7)
-        for lap_index in range(1, total_laps):  # marcas de volta
+        for lap_index in range(1, total_laps):
             x = bar_x + bar_w * lap_index / total_laps
             pygame.draw.line(self.screen, (200, 205, 220), (x, bar_y - 3),
                              (x, bar_y + 17), 2)
@@ -4599,47 +5502,81 @@ class Game:
         pygame.draw.polygon(self.screen, (255, 220, 70), [
             (px, bar_y - 8), (px - 8, bar_y - 20), (px + 8, bar_y - 20)])
         pygame.draw.circle(self.screen, KART_COLORS[0], (px, bar_y + 7), 10)
-        pygame.draw.circle(self.screen, (255, 255, 255), (px, bar_y + 7), 10, 3)
-        # Classificação ao vivo (esquerda) e item (direita).
+        pygame.draw.circle(self.screen, (255, 255, 255), (px, bar_y + 7),
+                           10, 3)
+        # Classificação ao vivo: posições da fonte única (B3), painel
+        # opaco e escalável com a interface (B4/B6).
         standings = [(position or total_karts, "Você", 0, True)]
         for opponent in view["opponents"]:
             standings.append((opponent.get("position") or 99,
                               opponent["name"], opponent["color_index"],
                               False))
         standings.sort(key=lambda entry: entry[0])
-        panel_h = 34 + 27 * min(len(standings), 8)
-        self._panel((16, 152, 196, panel_h), alpha=175, radius=16, border=None)
-        self._draw_text("CLASSIFICAÇÃO", 160, self.font_tiny,
+        panel_y = bar_y + 34
+        panel_w = int(204 * scale)
+        row_h = self.font_tiny.get_height() + 7
+        panel_h = 42 + row_h * min(len(standings), 8)
+        self._panel((16, panel_y, panel_w, panel_h), alpha=248, radius=16,
+                    border=None)
+        self._draw_text("CLASSIFICAÇÃO", panel_y + 8, self.font_tiny,
                         (255, 220, 120), x=30)
-        y = 186
+        y = panel_y + 42
         for pos, name, color_index, is_player in standings[:8]:
             color = KART_COLORS[color_index % len(KART_COLORS)]
-            pygame.draw.circle(self.screen, color, (36, y + 11), 8)
-            pygame.draw.circle(self.screen, (15, 15, 22), (36, y + 11), 8, 2)
-            self._draw_text(f"{pos}º {name}"[:17], y, self.font_tiny,
-                            (255, 235, 150) if is_player else (235, 238, 248),
-                            x=52)
-            y += 27
-        self._panel((width - 152, 152, 136, 132), alpha=190, radius=18,
+            pygame.draw.circle(self.screen, color, (38, y + 12), 8)
+            pygame.draw.circle(self.screen, (15, 15, 22), (38, y + 12), 8, 2)
+            label = self._fit_text(f"{pos}º {name}", self.font_tiny,
+                                   panel_w - 62)
+            self._draw_text(label, y, self.font_tiny,
+                            (255, 235, 150) if is_player
+                            else (255, 255, 255), x=54)
+            y += row_h
+        # Item: nome e TURBO/ESCUDO dentro do painel, nunca sobre a
+        # grama (B5).
+        item_w = int(148 * scale)
+        item_h = int(132 * scale) + 40
+        item_x = width - 16 - item_w
+        self._panel((item_x, panel_y, item_w, item_h), alpha=248,
+                    radius=18,
                     border=(255, 210, 60) if view.get("item") else None)
-        self._text_center("ITEM", 160, self.font_tiny, (255, 220, 120),
-                          x=width - 84)
-        self._draw_item_icon(view.get("item"), width - 84, 216, 62)
+        item_cx = item_x + item_w // 2
+        self._text_center("ITEM", panel_y + 8, self.font_tiny,
+                          (255, 220, 120), x=item_cx, shadow=False)
+        icon_size = int(62 * scale)
+        self._draw_item_icon(view.get("item"), item_cx,
+                             panel_y + 44 + icon_size // 2, icon_size)
+        item_label_y = panel_y + 50 + icon_size
         if view.get("item"):
-            self._text_center(str(item_name(view["item"])).capitalize(), 248,
-                              self.font_tiny, (255, 255, 255), x=width - 84)
+            self._text_center(
+                self._fit_text(str(item_name(view["item"])).capitalize(),
+                               self.font_tiny, item_w - 16),
+                item_label_y, self.font_tiny, (255, 255, 255),
+                x=item_cx, shadow=False)
         else:
-            self._text_center("sem item", 248, self.font_tiny,
-                              (170, 178, 198), x=width - 84)
+            self._text_center("sem item", item_label_y, self.font_tiny,
+                              (205, 218, 240), x=item_cx, shadow=False)
         if view.get("shield", 0.0) > 0:
-            self._text_center("ESCUDO ATIVO", 292, self.font_tiny,
-                              (140, 235, 255), x=width - 84)
+            self._text_center("ESCUDO ATIVO", item_label_y + 36,
+                              self.font_tiny, (140, 235, 255),
+                              x=item_cx, shadow=False)
         elif view.get("boost", 0.0) > 0:
-            self._text_center("TURBO!", 292, self.font_tiny,
-                              (255, 190, 80), x=width - 84)
+            self._text_center("TURBO!", item_label_y + 36,
+                              self.font_tiny, (255, 205, 90),
+                              x=item_cx, shadow=False)
+
+    def _banner_pill(self, text, y, font, color, bg=(12, 16, 38),
+                     border=(255, 210, 60)):
+        """Banner central sobre painel opaco (nunca texto solto)."""
+        surface = font.render(text, True, color)
+        pill_w = surface.get_width() + 64
+        pill_h = surface.get_height() + 26
+        pill = (512 - pill_w // 2, y, pill_w, pill_h)
+        self._panel(pill, alpha=248, color=bg, radius=20, border=border)
+        self.screen.blit(surface, (512 - surface.get_width() // 2, y + 13))
+        return pill
 
     def _draw_race_banners(self, view):
-        """Contagem regressiva grande, VAI!, curva e fora da pista."""
+        """Contagem, VAI!, última volta, fora da pista, curva e ré."""
         now = time.monotonic()
         width = WINDOW_SIZE[0]
         if view["race_state"] == "countdown":
@@ -4648,23 +5585,51 @@ class Game:
                                             (int, float)):
                 value = int(view["countdown"]) + 1
             if value:
-                fraction = 0.0
-                if isinstance(view.get("countdown"), (int, float)):
-                    fraction = float(view["countdown"]) % 1.0
-                size = int(230 - 70 * fraction)
+                if self._reduce_motion():
+                    size = 190
+                else:
+                    fraction = float(view["countdown"]) % 1.0 \
+                        if isinstance(view.get("countdown"),
+                                      (int, float)) else 0.0
+                    size = int(230 - 70 * fraction)
                 font = self._font(max(120, size))
-                self._text_center(str(int(value)), 205, font, (255, 220, 70))
-                self._text_center("PREPARE-SE!", 455, self.font_big,
-                                  (255, 255, 255))
+                # Número e PREPARE-SE sobre painel escuro (B5).
+                self._panel((512 - 175, 206, 350, 300), alpha=248)
+                self._text_center(str(int(value)), 216, font,
+                                  (255, 220, 70), shadow=False)
+                self._text_center("PREPARE-SE!", 440, self.font_big,
+                                  (255, 255, 255), shadow=False)
             return
         if now < self._go_flash_until:
-            self._text_center("VAI!", 225, self._font(210), (90, 255, 130))
+            self._banner_pill("VAI!", 240, self._font(150), (90, 255, 130))
             return
-        if abs(view["lateral"]) > 1.0 and int(now * 3) % 2 == 0:
-            self._panel((width // 2 - 190, 152, 380, 54), alpha=215,
-                        color=(120, 22, 22), radius=16, border=(255, 120, 90))
-            self._text_center("FORA DA PISTA!", 162, self.font_medium,
-                              (255, 255, 255))
+        # Última volta: banner ao entrar nela (e selo no HUD o tempo todo).
+        lap = view.get("lap") or 1
+        if lap != getattr(self, "_seen_lap", None):
+            if lap >= view["total_laps"] \
+                    and view["race_state"] == "racing" \
+                    and getattr(self, "_seen_lap", None) is not None:
+                self._last_lap_banner_until = now + 3.5
+            self._seen_lap = lap
+        banner_y = 168
+        if now < getattr(self, "_last_lap_banner_until", 0.0):
+            pill = self._banner_pill("ÚLTIMA VOLTA!", banner_y,
+                                     self.font_big, (255, 220, 70),
+                                     bg=(90, 30, 10),
+                                     border=(255, 150, 80))
+            banner_y += pill[3] + 12
+        # Fora da pista: banner contínuo enquanto estiver fora, sem
+        # piscar (piscar some justamente quando precisa ser lido).
+        if abs(view["lateral"]) > 1.0:
+            pill = self._banner_pill("FORA DA PISTA!", banner_y,
+                                     self.font_medium, (255, 255, 255),
+                                     bg=(120, 22, 22),
+                                     border=(255, 120, 90))
+            banner_y += pill[3] + 12
+        if view["speed"] < -0.5:
+            self._banner_pill("RÉ", WINDOW_SIZE[1] - 238, self.font_big,
+                              (255, 255, 255), bg=(150, 25, 25),
+                              border=(255, 255, 255))
         # Placa de curva à frente, do lado para onde a pista vira.
         try:
             curve = float(view["track"].curve_at(view["distance"] + 75.0))
@@ -4673,7 +5638,7 @@ class Game:
         if abs(curve) >= 0.45 and view["race_state"] == "racing":
             direction = 1 if curve > 0 else -1
             cx = width // 2 + direction * 300
-            cy = 205
+            cy = 250
             pygame.draw.polygon(self.screen, (250, 205, 45), [
                 (cx, cy - 52), (cx + 52, cy), (cx, cy + 52), (cx - 52, cy)])
             pygame.draw.polygon(self.screen, (30, 30, 30), [
@@ -4689,15 +5654,17 @@ class Game:
     def _draw_background(self, scroll=None, theme_index=None):
         """Fundo gráfico das telas: céu, colinas, pista decorativa e karts."""
         if scroll is None:
-            scroll = time.monotonic() * 14.0
+            scroll = 0.0 if self._reduce_motion() else time.monotonic() * 14.0
         theme = self._theme(theme_index)
         horizon = 300
+        sway = 0.0 if self._reduce_motion() else \
+            math.sin(time.monotonic() * 0.24)
         self._draw_sky(theme, horizon=horizon,
-                       parallax=math.sin(time.monotonic() * 0.24) * 60,
+                       parallax=sway * 60,
                        scroll=scroll * 0.02)
         # Pista decorativa em perspectiva, com faixas rolando.
         width, height = WINDOW_SIZE
-        bend = math.sin(time.monotonic() * 0.24) * 130
+        bend = sway * 130
         strips = []
         z = -6.0
         while z < 252:
@@ -4748,112 +5715,181 @@ class Game:
             self._draw_kart(center + lateral * half * 0.82, y,
                             172.0 * factor ** 0.78,
                             KART_COLORS[color_index % len(KART_COLORS)])
+        # B4: fundo do menu escurecido — painel e texto mandam na tela.
+        veil = pygame.Surface(WINDOW_SIZE, pygame.SRCALPHA)
+        veil.fill((4, 6, 18, 128 if self._hc() else 82))
+        self.screen.blit(veil, (0, 0))
         self._checkered_banner()
 
-    def _draw_title(self, subtitle=None):
-        self._text_center(GAME_NAME.upper(), 34, self.font_title,
-                          (255, 220, 70))
+    def _header_center_x(self, panel_w):
+        """Centro do cabeçalho sem invadir o badge de acessibilidade."""
+        font = self.font_tiny
+        badge_w = 48 + max(font.size("Acessibilidade")[0],
+                           font.size("DESLIGADA (SEM VOZ!)")[0]) + 30
+        badge_left = WINDOW_SIZE[0] - 14 - badge_w
+        return min(512, badge_left - 14 - panel_w // 2)
+
+    def _draw_title(self, subtitle=None, top=30):
+        """Título sobre painel escuro opaco (B5); devolve o y abaixo."""
+        title_font = self.font_title
+        title_w = title_font.size(GAME_NAME.upper())[0]
+        sub_font = self.font_medium
+        sub_w = sub_font.size(str(subtitle))[0] if subtitle else 0
+        panel_w = min(640, max(title_w, sub_w) + 72)
+        title_h = title_font.get_height()
+        sub_h = sub_font.get_height() + 10 if subtitle else 0
+        center_x = self._header_center_x(panel_w)
+        panel = (center_x - panel_w // 2, top, panel_w,
+                 title_h + sub_h + 26)
+        self._panel(panel, alpha=248)
+        self._text_center(GAME_NAME.upper(), top + 8, title_font,
+                          (255, 255, 0) if self._hc() else (255, 220, 70),
+                          x=center_x, shadow=False)
         if subtitle:
-            surface = self.font_medium.render(str(subtitle), True,
-                                              (255, 255, 255))
-            rect = surface.get_rect(midtop=(WINDOW_SIZE[0] // 2, 118))
-            pill = rect.inflate(44, 16)
-            bg = pygame.Surface(pill.size, pygame.SRCALPHA)
-            pygame.draw.rect(bg, (8, 10, 28, 215), bg.get_rect(),
-                             border_radius=pill.height // 2)
-            pygame.draw.rect(bg, (255, 210, 60, 255), bg.get_rect(),
-                             width=2, border_radius=pill.height // 2)
-            self.screen.blit(bg, pill.topleft)
-            self.screen.blit(surface, rect)
+            self._text_center(
+                self._fit_text(str(subtitle), sub_font, panel_w - 48),
+                top + 14 + title_h, sub_font, (255, 255, 255),
+                x=center_x, shadow=False)
+        return panel[1] + panel[3]
 
     def _draw_hint(self, text, y=None):
-        """Dica de rodapé sempre legível (pílula escura atrás)."""
+        """Dica de rodapé legível: pílula opaca, quebra em linhas.
+
+        Fonte nunca abaixo de 25 (B6): se não cabe numa linha, quebra
+        em duas em vez de encolher.
+        """
+        font = self._font(28, bold=False)
+        lines = self._wrap_lines(str(text), font, 920)[:2]
+        line_h = font.get_linesize()
+        height = line_h * len(lines) + 16
         if y is None:
-            y = WINDOW_SIZE[1] - 66
-        font = self.font_small
-        size = 32
-        while font.size(str(text))[0] > 940 and size > 19:
-            size -= 2
-            font = self._font(size, bold=False)
-        surface = font.render(str(text), True, (255, 255, 255))
-        rect = surface.get_rect(midtop=(WINDOW_SIZE[0] // 2, y))
-        pill = rect.inflate(40, 14)
-        bg = pygame.Surface(pill.size, pygame.SRCALPHA)
-        pygame.draw.rect(bg, (8, 10, 28, 210), bg.get_rect(),
-                         border_radius=pill.height // 2)
-        self.screen.blit(bg, pill.topleft)
-        self.screen.blit(surface, rect)
+            y = WINDOW_SIZE[1] - 34 - height
+        width = max(font.size(line)[0] for line in lines) + 48
+        pill = (512 - width // 2, y, width, height)
+        bg = pygame.Surface((width, height), pygame.SRCALPHA)
+        pygame.draw.rect(bg, (0, 0, 0, 255) if self._hc()
+                         else (8, 10, 28, 248), bg.get_rect(),
+                         border_radius=min(24, height // 2))
+        pygame.draw.rect(bg, (255, 255, 255, 255) if self._hc()
+                         else (255, 210, 60, 255), bg.get_rect(), width=2,
+                         border_radius=min(24, height // 2))
+        self.screen.blit(bg, pill[:2])
+        line_y = y + 8
+        for line in lines:
+            self._text_center(line, line_y, font, (255, 255, 255),
+                              shadow=False)
+            line_y += line_h
+        return y + height
 
     def _draw_accessibility_badge(self):
+        """Badge em duas linhas no canto, sem sobrepor título/logo (B2).
+
+        O texto fica inteiro dentro da pílula (largura calculada a
+        partir do texto + ícone), ancorada no canto superior direito,
+        fora da faixa central do título/logo.
+        """
         enabled = self.accessibility_enabled
-        label = ("Acessibilidade: LIGADA" if enabled is True else
-                 "Acessibilidade: DESLIGADA" if enabled is False else
-                 "Acessibilidade: a definir")
-        color = (90, 255, 150) if enabled is True else (255, 170, 110)
+        state = ("LIGADA" if enabled is True else
+                 "DESLIGADA" if enabled is False else "A DEFINIR")
         if not self._speech_available():
-            label += " (sem voz!)"
-            color = (255, 170, 110)
-        surface = self.font_tiny.render(label, True, color)
-        rect = surface.get_rect(topright=(WINDOW_SIZE[0] - 22, 36))
-        pill = rect.inflate(34, 14)
+            state += " (SEM VOZ!)"
+        color = (90, 255, 150) if enabled is True else (255, 190, 110)
+        font = self.font_tiny
+        line1 = font.render("Acessibilidade", True, (255, 255, 255))
+        line2 = font.render(state, True, color)
+        text_w = max(line1.get_width(), line2.get_width())
+        icon_w = 48
+        pill_w = icon_w + text_w + 30
+        pill_h = line1.get_height() + line2.get_height() + 18
+        pill = pygame.Rect(WINDOW_SIZE[0] - 14 - pill_w, 32,
+                           pill_w, pill_h)
         bg = pygame.Surface(pill.size, pygame.SRCALPHA)
-        pygame.draw.rect(bg, (8, 10, 28, 205), bg.get_rect(),
-                         border_radius=pill.height // 2)
+        pygame.draw.rect(bg, (0, 0, 0, 255) if self._hc()
+                         else (8, 10, 28, 248), bg.get_rect(),
+                         border_radius=16)
         pygame.draw.rect(bg, color + (255,), bg.get_rect(), width=2,
-                         border_radius=pill.height // 2)
+                         border_radius=16)
         self.screen.blit(bg, pill.topleft)
-        # Alto-falante desenhado.
-        sx, sy = pill.x + 10, pill.centery
+        sx, sy = pill.x + 12, pill.centery
         pygame.draw.polygon(self.screen, color, [
-            (sx, sy - 4), (sx + 6, sy - 4), (sx + 13, sy - 10),
-            (sx + 13, sy + 10), (sx + 6, sy + 4), (sx, sy + 4)])
+            (sx, sy - 5), (sx + 7, sy - 5), (sx + 15, sy - 12),
+            (sx + 15, sy + 12), (sx + 7, sy + 5), (sx, sy + 5)])
         if enabled is True:
-            for radius in (7, 12):
-                pygame.draw.arc(self.screen, color,
-                                (sx + 10, sy - radius, radius * 1.4, radius * 2),
-                                math.radians(-55), math.radians(55), 3)
+            for radius in (8, 13):
+                pygame.draw.arc(
+                    self.screen, color,
+                    (sx + 11, sy - radius, radius * 1.4, radius * 2),
+                    math.radians(-55), math.radians(55), 3)
         else:
             pygame.draw.line(self.screen, (255, 90, 90),
-                             (sx + 16, sy - 9), (sx + 28, sy + 9), 4)
+                             (sx + 18, sy - 10), (sx + 30, sy + 10), 4)
             pygame.draw.line(self.screen, (255, 90, 90),
-                             (sx + 28, sy - 9), (sx + 16, sy + 9), 4)
-        self.screen.blit(surface, rect.move(14, 0))
+                             (sx + 30, sy - 10), (sx + 18, sy + 10), 4)
+        text_x = pill.x + icon_w + 8
+        self.screen.blit(line1, (text_x, pill.y + 7))
+        self.screen.blit(line2, (text_x, pill.y + 9 + line1.get_height()))
+        return pill
 
     def _draw_notice(self):
         if self._notice_text and time.monotonic() < self._notice_until:
             lines = self._wrap_lines(self._notice_text, self.font_small, 820)
-            height = 24 + 36 * len(lines)
+            line_h = self.font_small.get_linesize()
+            height = 24 + line_h * len(lines)
             self._panel((72, WINDOW_SIZE[1] - height - 58, 880, height),
-                        alpha=228, color=(110, 26, 26), radius=16,
+                        alpha=248, color=(110, 26, 26), radius=16,
                         border=(255, 130, 100))
-            y = WINDOW_SIZE[1] - height - 44
+            y = WINDOW_SIZE[1] - height - 46
             for line in lines:
-                self._text_center(line, y, self.font_small, (255, 240, 235))
-                y += 36
+                self._text_center(line, y, self.font_small, (255, 255, 255),
+                                  shadow=False)
+                y += line_h
 
     def _draw_menu_items(self, menu, panel_rect, row_height=None):
-        """Itens do menu dentro do painel, com destaque visual do foco."""
+        """Itens do menu dentro do painel, sem nunca estourar (B1).
+
+        Lista longa (Configurações) vira janela rolável: só cabem os
+        itens que o painel comporta, o focado está sempre visível e
+        setas indicam que há mais acima/abaixo. Fonte nunca abaixo de
+        25: rótulo longo é truncado com reticências, não encolhido.
+        """
         items = self._menu_items(menu)
         if not items:
             return
         current = getattr(menu, "current", None)
-        x, y, w, h = panel_rect
+        current_index = next(
+            (i for i, item in enumerate(items) if item is current), 0)
+        x, y, w, h = (int(v) for v in panel_rect)
+        font = self.font_medium
         if row_height is None:
-            row_height = max(40, min(62, (h - 24) // max(1, len(items))))
+            row_height = max(44, font.get_height() + 16)
+        row_height = int(row_height)
+        visible = max(1, (h - 28) // row_height)
+        visible = min(visible, len(items))
+        scroll = int(getattr(self, "_menu_scroll", 0) or 0)
+        if current_index < scroll:
+            scroll = current_index
+        elif current_index >= scroll + visible:
+            scroll = current_index - visible + 1
+        scroll = max(0, min(scroll, len(items) - visible))
+        self._menu_scroll = scroll
         item_y = y + 14
-        for item_index, item in enumerate(items):
+        for item_index in range(scroll, scroll + visible):
+            item = items[item_index]
             self._click_rects.append(
                 ((x + 18, item_y, w - 36, row_height - 8),
                  ("menu_item", item_index)))
-            selected = item is current
+            selected = item_index == current_index
             if selected:
-                pygame.draw.rect(self.screen, (255, 196, 45),
-                                 (x + 18, item_y, w - 36, row_height - 8),
-                                 border_radius=16)
-                pygame.draw.rect(self.screen, (255, 235, 170),
-                                 (x + 18, item_y, w - 36, (row_height - 8) // 2),
-                                 border_radius=16)
-                # Bandeirinha quadriculada no item focado.
+                pygame.draw.rect(
+                    self.screen,
+                    (255, 255, 255) if self._hc() else (255, 196, 45),
+                    (x + 18, item_y, w - 36, row_height - 8),
+                    border_radius=16)
+                if not self._hc():
+                    pygame.draw.rect(
+                        self.screen, (255, 235, 170),
+                        (x + 18, item_y, w - 36, (row_height - 8) // 2),
+                        border_radius=16)
                 for row in range(2):
                     for col in range(2):
                         color = (20, 20, 24) if (row + col) % 2 == 0 else \
@@ -4863,22 +5899,139 @@ class Game:
                             (x + 34 + col * 13,
                              item_y + (row_height - 8) // 2 - 13 + row * 13,
                              13, 13))
-                pygame.draw.polygon(self.screen, (30, 30, 40), [
+                pygame.draw.polygon(self.screen, (0, 0, 0), [
                     (x + 72, item_y + (row_height - 8) // 2 - 11),
                     (x + 72, item_y + (row_height - 8) // 2 + 11),
                     (x + 90, item_y + (row_height - 8) // 2)])
-            font = self.font_medium if row_height >= 52 else self.font_small
-            label = str(getattr(item, "label", ""))
-            size = 36 if row_height >= 52 else 32
-            while font.size(label)[0] > w - 150 and size > 19:
-                size -= 2
-                font = self._font(size)
-            self._draw_text(label, item_y + (row_height - 8) // 2
-                            - font.get_height() // 2 + 2,
-                            font,
-                            (24, 24, 36) if selected else (242, 245, 252),
-                            x=x + 104)
+            label = self._fit_text(str(getattr(item, "label", "")),
+                                   font, w - 150)
+            self._draw_text(
+                label,
+                item_y + (row_height - 8) // 2 - font.get_height() // 2 + 2,
+                font,
+                (0, 0, 0) if selected else (255, 255, 255),
+                x=x + 104)
             item_y += row_height
+        # Indicadores de rolagem (há mais itens fora da janela).
+        if scroll > 0:
+            pygame.draw.polygon(self.screen, (255, 220, 70), [
+                (x + w - 34, y + 12), (x + w - 18, y + 26),
+                (x + w - 50, y + 26)])
+        if scroll + visible < len(items):
+            pygame.draw.polygon(self.screen, (255, 220, 70), [
+                (x + w - 34, y + h - 12), (x + w - 18, y + h - 26),
+                (x + w - 50, y + h - 26)])
+        if len(items) > visible:
+            counter = f"{current_index + 1} de {len(items)}"
+            surface = self.font_tiny.render(counter, True,
+                                            (255, 220, 120))
+            self.screen.blit(
+                surface,
+                (x + w - 58 - surface.get_width(), y + h - 34))
+
+    def _draw_choice_cards(self, menu, header_bottom):
+        """Pista/dificuldade em cartões (B8), com o salvo marcado."""
+        items = self._menu_items(menu)
+        current = getattr(menu, "current", None)
+        count = max(1, len(items))
+        gap = 22
+        card_w = min(304, (1024 - 96 - gap * (count - 1)) // count)
+        total_w = card_w * count + gap * (count - 1)
+        start_x = 512 - total_w // 2
+        card_y = header_bottom + 22
+        card_h = 292
+        saved_track = self._clamp_track(
+            getattr(self.settings, "track_index",
+                    self.selected_track_index))
+        saved_difficulty = getattr(self.settings, "difficulty", None) \
+            or self.selected_difficulty
+        for index, item in enumerate(items):
+            x = start_x + index * (card_w + gap)
+            selected = item is current
+            self._click_rects.append(
+                ((x, card_y, card_w, card_h), ("menu_item", index)))
+            self._panel((x, card_y, card_w, card_h), alpha=248,
+                        border=(255, 255, 255) if self._hc() and selected
+                        else (255, 210, 60) if selected else (90, 105, 150))
+            if selected:
+                pygame.draw.rect(self.screen, (255, 220, 70),
+                                 (x, card_y, card_w, card_h), width=5,
+                                 border_radius=22)
+            value = getattr(item, "value", index)
+            if self.state == ST_TRACK:
+                theme = self._theme(index)
+                # Miniatura do tema: céu, sol, colina e grama da pista.
+                strip = pygame.Rect(x + 14, card_y + 14, card_w - 28, 92)
+                pygame.draw.rect(self.screen, theme["sky_top"], strip,
+                                 border_radius=14)
+                pygame.draw.rect(
+                    self.screen, theme["sky_bottom"],
+                    (strip.x, strip.y + 34, strip.width, 30))
+                pygame.draw.circle(
+                    self.screen, theme["sun"],
+                    (strip.right - 42, strip.y + 30), 17)
+                pygame.draw.polygon(self.screen, theme["hill"], [
+                    (strip.x, strip.bottom), (strip.x + 70, strip.y + 48),
+                    (strip.x + 150, strip.bottom)])
+                pygame.draw.polygon(self.screen, theme["mountain"], [
+                    (strip.x + 110, strip.bottom),
+                    (strip.x + 200, strip.y + 42),
+                    (strip.right, strip.bottom)])
+                pygame.draw.rect(
+                    self.screen, theme["grass"][0],
+                    (strip.x, strip.bottom - 18, strip.width, 18))
+                is_saved = value == saved_track
+            else:
+                # Dificuldade: chevrons de intensidade 1/2/3.
+                level = index + 1
+                for chevron in range(3):
+                    cx = x + card_w // 2 + (chevron - 1) * 64
+                    color = ((255, 220, 70) if chevron < level
+                             else (70, 80, 110))
+                    pygame.draw.polygon(self.screen, color, [
+                        (cx - 22, card_y + 82), (cx, card_y + 34),
+                        (cx + 22, card_y + 82), (cx, card_y + 64)])
+                is_saved = value == saved_difficulty
+            label_font = self.font_medium
+            label_lines = self._wrap_lines(
+                str(getattr(item, "label", "")), label_font,
+                card_w - 36)[:2]
+            text_y = card_y + 118
+            for line in label_lines:
+                self._text_center(line, text_y, label_font,
+                                  (255, 235, 150) if selected
+                                  else (255, 255, 255),
+                                  x=x + card_w // 2, shadow=False)
+                text_y += label_font.get_linesize()
+            desc_font = self.font_tiny
+            description = str(getattr(item, "description", "") or "")
+            for prefix in ("Pista salva. ", "Dificuldade salva. "):
+                description = description.replace(prefix, "")
+            desc_lines = self._wrap_lines(description, desc_font,
+                                          card_w - 40)[:3]
+            for line in desc_lines:
+                self._text_center(line, text_y + 4, desc_font,
+                                  (225, 232, 248), x=x + card_w // 2,
+                                  shadow=False)
+                text_y += desc_font.get_linesize()
+            if is_saved:
+                badge = "SALVA" if self.state == ST_TRACK else "ATUAL"
+                surface = self.font_tiny.render(badge, True, (0, 0, 0))
+                pill = pygame.Rect(
+                    x + card_w // 2 - surface.get_width() // 2 - 14,
+                    card_y + card_h - 42, surface.get_width() + 28, 34)
+                pygame.draw.rect(self.screen, (90, 255, 150), pill,
+                                 border_radius=17)
+                self.screen.blit(
+                    surface,
+                    (pill.centerx - surface.get_width() // 2,
+                     pill.y + 4))
+            if selected:
+                pygame.draw.polygon(self.screen, (255, 220, 70), [
+                    (x + card_w // 2 - 16, card_y - 4),
+                    (x + card_w // 2 + 16, card_y - 4),
+                    (x + card_w // 2, card_y + 14)])
+        return card_y + card_h
 
     def _draw_menu_screen(self):
         # Na escolha de pista, o fundo já é o tema da pista destacada.
@@ -4887,39 +6040,50 @@ class Game:
         self._draw_background(theme_index=theme_index)
         menu = self.menu
         title = getattr(menu, "title", "") if menu else ""
-        if self.state == ST_MAIN and self._draw_logo(
-                (222, 6, 580, 158), subtitle=True):
-            pass  # logo oficial no menu principal (nome também falado)
+        if self.state == ST_MAIN:
+            header_bottom = self._draw_logo_panel(top=30)
+            if header_bottom is None:
+                header_bottom = self._draw_title(
+                    "Corrida de kart para todos")
         else:
-            self._draw_title(title if self.state != ST_MAIN else
-                             "Corrida de kart para todos")
+            header_bottom = self._draw_title(title)
         self._draw_accessibility_badge()
         items = self._menu_items(menu) if menu else []
         current = getattr(menu, "current", None) if menu else None
         description = getattr(current, "description", "") if current else ""
+        if self.state in (ST_TRACK, ST_DIFFICULTY):
+            cards_bottom = self._draw_choice_cards(menu, header_bottom)
+            hint = ("Setas ou mouse escolhem • Enter confirma • "
+                    "Escape volta • F3 repete a fala • F4 cala")
+            self._draw_hint(hint, y=max(cards_bottom + 18,
+                                        WINDOW_SIZE[1] - 110))
+            self._draw_notice()
+            return
         desc_lines = self._wrap_lines(str(description), self.font_tiny,
-                                      650) if description else []
-        desc_h = 20 + 26 * len(desc_lines) if desc_lines else 0
-        panel_h = max(300, min(430, 44 + 60 * len(items)))
-        if desc_h:
-            # Encolhe o painel (linhas mais baixas) para a descrição
-            # caber abaixo dele sem cobrir o último item (Configurações).
-            panel_h = max(24 + 34 * len(items),
-                          min(panel_h, 640 - 12 - desc_h - 168))
-        panel = (212, 168, 600, panel_h)
-        self._panel(panel, alpha=212)
+                                      780)[:3] if description else []
+        desc_h = 18 + self.font_tiny.get_linesize() * len(desc_lines) \
+            if desc_lines else 0
+        panel_y = header_bottom + 14
+        # Rodapé reservado: descrição + dica nunca são cobertas (B1).
+        available = WINDOW_SIZE[1] - 132 - panel_y - (desc_h + 12 if desc_h
+                                                      else 0)
+        row_height = max(44, self.font_medium.get_height() + 16)
+        needed = 28 + row_height * max(1, len(items))
+        panel_h = max(28 + row_height, min(needed, available))
+        panel_w = 760 if self.state == ST_SETTINGS else 660
+        panel = (512 - panel_w // 2, panel_y, panel_w, panel_h)
+        self._panel(panel, alpha=248)
         if menu is not None:
-            self._draw_menu_items(menu, panel)
+            self._draw_menu_items(menu, panel, row_height=row_height)
             if desc_lines:
-                lines = desc_lines
-                desc_y = panel[1] + panel_h + 12
-                self._panel((162, desc_y, 700, desc_h), alpha=205,
+                desc_y = panel_y + panel_h + 10
+                self._panel((512 - 410, desc_y, 820, desc_h), alpha=248,
                             radius=16, border=None)
-                y = desc_y + 10
-                for line in lines:
+                y = desc_y + 9
+                for line in desc_lines:
                     self._text_center(line, y, self.font_tiny,
-                                      (238, 242, 252), shadow=False)
-                    y += 26
+                                      (255, 255, 255), shadow=False)
+                    y += self.font_tiny.get_linesize()
         hint = ("Setas/W-S ou mouse navegam • Enter confirma • Escape "
                 "volta • F3 repete a fala • F4 cala"
                 if self.state != ST_SETTINGS else
@@ -4930,37 +6094,55 @@ class Game:
 
     def _draw_accessibility_screen(self):
         self._draw_background()
-        if not self._draw_logo((262, 4, 500, 154), subtitle=True):
-            self._draw_title("Bem-vindo!")
-        panel = (112, 164, 800, 392)
-        self._panel(panel, alpha=222)
+        header_bottom = self._draw_logo_panel(top=26)
+        if header_bottom is None:
+            header_bottom = self._draw_title("Bem-vindo!", top=26)
+        self._draw_accessibility_badge()
+        panel_y = header_bottom + 12
+        panel_h = WINDOW_SIZE[1] - 92 - panel_y
+        panel = (112, panel_y, 800, panel_h)
+        self._panel(panel, alpha=248)
         question = ("Você quer ativar as opções de acessibilidade, com "
                     "leitor de tela, voz e áudio posicional?")
-        y = 188
+        y = panel_y + 16
         for line in self._wrap_lines(question, self.font_medium, 720):
-            self._text_center(line, y, self.font_medium, (255, 255, 255))
-            y += 44
+            self._text_center(line, y, self.font_medium, (255, 255, 255),
+                              shadow=False)
+            y += self.font_medium.get_linesize()
+        warning = None
+        warn_lines = []
+        warn_font = self._font(25, bold=False)
+        if not self._speech_available():
+            warning = ("Sem voz neste computador: ative o NVDA (Windows) "
+                       "ou o Orca (Linux), ou instale uma voz do sistema, "
+                       "e abra o jogo de novo.")
+            warn_lines = self._wrap_lines(warning, warn_font, 700)
+        warn_h = 16 + len(warn_lines) * warn_font.get_linesize() \
+            if warn_lines else 0
         items = self._menu_items(self.menu)
         current = getattr(self.menu, "current", None)
-        card_y = y + 18
+        card_y = y + 14
+        card_h = panel_y + panel_h - card_y - 16 - (warn_h + 10 if warn_h
+                                                   else 0)
+        card_h = max(118, card_h)
         for index, item in enumerate(items[:2]):
             selected = item is current
             card_x = 162 + index * 372
-            card = (card_x, card_y, 348, 168)
+            card = (card_x, card_y, 348, card_h)
             self._click_rects.append(
                 (card, ("accessibility",
                         getattr(item, "action", "") == "accessibility_on")))
             enabled = getattr(item, "action", "") == "accessibility_on"
             pygame.draw.rect(
                 self.screen,
+                (255, 255, 255) if self._hc() and selected else
                 (255, 196, 45) if selected else (32, 40, 74),
                 card, border_radius=22)
             pygame.draw.rect(
                 self.screen,
                 (255, 255, 255) if selected else (120, 135, 180),
                 card, width=4 if selected else 2, border_radius=22)
-            # Ícone: alto-falante com ondas (sim) ou cortado (não).
-            cx, cy = card_x + 174, card_y + 52
+            cx, cy = card_x + 174, card_y + 44
             icon = (30, 90, 40) if enabled else (150, 160, 185)
             if selected and not enabled:
                 icon = (120, 60, 30)
@@ -4979,98 +6161,118 @@ class Game:
                 pygame.draw.line(self.screen, (225, 60, 60),
                                  (cx + 48, cy - 26), (cx + 16, cy + 26), 9)
             label = "SIM" if enabled else "NÃO"
-            self._text_center(label, card_y + 92, self.font_big,
-                              (24, 24, 36) if selected else (245, 248, 255),
-                              x=cx, shadow=not selected)
+            self._text_center(label, card_y + 78, self.font_big,
+                              (0, 0, 0) if selected else (255, 255, 255),
+                              x=cx, shadow=False)
             detail = "leitor de tela + voz + áudio 3D" if enabled else \
                 "só gráficos e sons do jogo"
-            self._text_center(detail, card_y + 138, self.font_tiny,
-                              (60, 55, 40) if selected else (190, 200, 225),
-                              x=cx, shadow=False)
-        if not self._speech_available():
-            # Sem backend nenhum a primeira tela fica silenciosa: o
-            # aviso precisa estar escrito, bem visível, dentro do painel.
-            warning = ("Atenção: nenhum leitor de tela ou voz foi "
-                       "encontrado neste computador — o jogo está sem "
-                       "fala. Ative o NVDA (Windows) ou o Orca (Linux), "
-                       "ou instale uma voz do sistema, e abra o jogo "
-                       "de novo.")
-            warn_font = self._font(23, bold=False)
-            warn_lines = self._wrap_lines(warning, warn_font, 700)
-            warn_h = 18 + len(warn_lines) * warn_font.get_linesize()
-            warn_y = min(card_y + 180, panel[1] + panel[3] - warn_h - 10)
-            self._panel((142, warn_y, 740, warn_h), alpha=235,
+            self._text_center(
+                self._fit_text(detail, self.font_tiny, 330),
+                card_y + card_h - 36, self.font_tiny,
+                (0, 0, 0) if selected else (205, 218, 240),
+                x=cx, shadow=False)
+        if warn_lines:
+            warn_y = panel_y + panel_h - warn_h - 8
+            self._panel((142, warn_y, 740, warn_h), alpha=248,
                         color=(110, 26, 26), radius=16,
                         border=(255, 130, 100))
-            line_y = warn_y + 9
+            line_y = warn_y + 8
             for line in warn_lines:
                 self._text_center(line, line_y, warn_font,
-                                  (255, 240, 235), shadow=False)
+                                  (255, 255, 255), shadow=False)
                 line_y += warn_font.get_linesize()
         self._draw_hint(
-            "Setas + Enter, clique, ou aperte S para sim e N para não.",
-            y=panel[1] + panel[3] + 14)
-        self._draw_hint(
-            "A escolha fica salva (Configurações/F2). "
-            "F3 repete a fala, F4 cala.",
-            y=panel[1] + panel[3] + 58)
+            "Setas + Enter, clique, ou S para sim e N para não. "
+            "A escolha fica salva (Configurações/F2). F3 repete, F4 cala.",
+            y=panel_y + panel_h + 10)
 
     def _draw_tutorial_screen(self):
         self._draw_background()
         pages = list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES
         page = max(0, min(len(pages) - 1, self.tutorial_page))
-        self._draw_title(f"Tutorial — página {page + 1} de {len(pages)}")
+        header_bottom = self._draw_title(
+            f"Tutorial — página {page + 1} de {len(pages)}")
         self._draw_accessibility_badge()
-        panel = (72, 168, 880, 404)
-        self._panel(panel, alpha=218)
-        # Fonte que cabe: nenhuma página é truncada (a pág. 2 é longa).
+        panel_y = header_bottom + 14
+        panel_h = WINDOW_SIZE[1] - 110 - panel_y
+        panel = (72, panel_y, 880, panel_h)
+        self._panel(panel, alpha=248)
+        # Resumo visual em tópicos (B7): nada de parede de texto. O
+        # texto completo da página continua sendo falado por voz.
         text = self._tutorial_page_text(page)
-        font = self.font_small
-        lines = self._wrap_lines(text, font, 812)
-        for size in (32, 29, 26, 23, 21, 19):
-            font = self._font(size, bold=False)
-            lines = self._wrap_lines(text, font, 812)
-            if len(lines) * font.get_linesize() <= 356:
+        sentences = [part.strip() for part in text.replace("! ", ". ")
+                     .split(". ") if part.strip()]
+        heading = sentences[0] if sentences else "Tutorial"
+        y = panel_y + 20
+        for line in self._wrap_lines(heading, self.font_medium, 800)[:2]:
+            self._text_center(line, y, self.font_medium, (255, 235, 150),
+                              shadow=False)
+            y += self.font_medium.get_linesize()
+        y += 10
+        bullet_font = self._font(28, bold=False)
+        bullets = sentences[1:5]
+        for sentence in bullets:
+            if y + bullet_font.get_linesize() * 2 > panel_y + panel_h - 52:
                 break
-        y = 192
-        for line in lines:
-            self._draw_text(line, y, font, (242, 246, 255), x=106)
-            y += font.get_linesize()
+            pygame.draw.circle(self.screen, (255, 220, 70),
+                               (116, y + 14), 7)
+            lines = self._wrap_lines(sentence.rstrip(".") + ".",
+                                     bullet_font, 760)
+            for line_index, line in enumerate(lines[:2]):
+                if line_index == 1 and len(lines) > 2:
+                    line = self._fit_text(line + "…", bullet_font, 760)
+                self._draw_text(line, y, bullet_font, (255, 255, 255),
+                                x=140)
+                y += bullet_font.get_linesize()
+            y += 12
+        self._text_center(
+            "O texto completo desta página é falado por voz.",
+            panel_y + panel_h - 42, self.font_tiny, (205, 218, 240),
+            shadow=False)
         for index in range(len(pages)):
             cx = WINDOW_SIZE[0] // 2 + (index - (len(pages) - 1) / 2) * 30
-            pygame.draw.circle(self.screen,
-                               (255, 210, 70) if index == page else
-                               (120, 135, 175),
-                               (int(cx), 600), 9 if index == page else 6)
-        self._click_rects.append(((0, 168, 300, 404), ("tutorial", -1)))
-        self._click_rects.append(((724, 168, 300, 404), ("tutorial", 1)))
+            pygame.draw.circle(
+                self.screen,
+                (255, 210, 70) if index == page else (150, 165, 200),
+                (int(cx), panel_y + panel_h + 24),
+                9 if index == page else 6)
+        self._click_rects.append(((0, panel_y, 300, panel_h),
+                                  ("tutorial", -1)))
+        self._click_rects.append(((724, panel_y, 300, panel_h),
+                                  ("tutorial", 1)))
         self._draw_hint("Direita/clique avança • Esquerda volta • Escape sai")
 
     def _draw_lobby_screen(self):
         track_index = self._lobby_track_index
         self._draw_background(theme_index=track_index)
-        self._draw_title("Sala online")
+        header_bottom = self._draw_title("Sala online")
         self._draw_accessibility_badge()
         code = str(getattr(self.net, "room_code", None)
                    or self._lobby_announced_code or "....")
-        panel = (132, 158, 760, 452)
-        self._panel(panel, alpha=218)
-        self._text_center("CÓDIGO DA SALA", 172, self.font_small,
-                          (255, 220, 120))
-        box_w, gap = 80, 16
+        panel_y = header_bottom + 12
+        panel = (132, panel_y, 760, 438)
+        self._panel(panel, alpha=248)
+        y = panel_y + 12
+        self._text_center("CÓDIGO DA SALA", y, self.font_small,
+                          (255, 220, 120), shadow=False)
+        y += self.font_small.get_linesize() + 4
+        box_w, gap, box_h = 76, 16, 76
         start_x = WINDOW_SIZE[0] // 2 - (box_w * 4 + gap * 3) // 2
         for index, char in enumerate(code.upper()[:4].ljust(4, "•")):
             x = start_x + index * (box_w + gap)
             pygame.draw.rect(self.screen, (245, 248, 255),
-                             (x, 204, box_w, 88), border_radius=16)
+                             (x, y, box_w, box_h), border_radius=16)
             pygame.draw.rect(self.screen, (255, 196, 45),
-                             (x, 204, box_w, 88), width=4, border_radius=16)
-            self._text_center(char, 218, self.font_title, (24, 28, 48),
+                             (x, y, box_w, box_h), width=4, border_radius=16)
+            self._text_center(char, y + 8, self.font_title, (24, 28, 48),
                               x=x + box_w // 2, shadow=False)
+        y += box_h + 8
         track_text = self._lobby_track_laps_text().strip()
         if track_text:
-            self._text_center(track_text, 302, self.font_medium,
-                              (255, 235, 170))
+            self._text_center(
+                self._fit_text(track_text, self.font_medium, 700), y,
+                self.font_medium, (255, 235, 170), shadow=False)
+            y += self.font_medium.get_linesize() + 2
         entries = list(self._lobby_state.values())
         names = self._room_players() or self._lobby_players
         ready_count = sum(1 for e in entries
@@ -5079,56 +6281,65 @@ class Game:
             f"Jogadores na sala ({len(names)}/8)"
             + (f" — {ready_count} pronto{'s' if ready_count != 1 else ''}"
                if entries else ""),
-            340, self.font_medium, (255, 255, 255))
+            y, self.font_medium, (255, 255, 255), shadow=False)
+        y += self.font_medium.get_linesize() + 8
         my_id = str(getattr(self.net, "player_id", "")) if self.net else ""
-        # Todos os 8, em duas colunas de 4, com anfitrião/pronto/você.
+        # Cor do jogador é sempre o ciano; os demais pegam as outras
+        # cores em sequência. Colunas alinhadas: kart, nome, estado.
+        other_color = 1
+        entry_colors = []
+        for entry in entries:
+            if entry.get("id") == my_id:
+                entry_colors.append(KART_COLORS[0])
+            else:
+                entry_colors.append(
+                    KART_COLORS[other_color % len(KART_COLORS)])
+                other_color += 1
+        row_h = 44
         for index in range(8):
             column, row = divmod(index, 4)
-            x = 196 + column * 356
-            y = 384 + row * 48
+            x = 168 + column * 368
+            row_y = y + row * row_h
             if index < len(entries):
                 entry = entries[index]
-                color = KART_COLORS[(index + 1) % len(KART_COLORS)]
-                if _art_mod is not None:
-                    self._draw_kart(x + 4, y + 38, 34, color)
-                else:
-                    pygame.draw.circle(self.screen, color, (x, y + 14), 11)
-                    pygame.draw.circle(self.screen, (15, 15, 22),
-                                       (x, y + 14), 11, 2)
+                color = entry_colors[index]
+                self._draw_kart(x + 26, row_y + 42, 54, color,
+                                is_player=entry.get("id") == my_id)
                 marks = []
                 if entry.get("is_host"):
                     marks.append("anfitrião")
-                if entry["id"] == my_id:
+                if entry.get("id") == my_id and \
+                        str(entry.get("display", "")).lower() != "você":
                     marks.append("você")
-                label = entry["display"]
+                label = str(entry.get("display", "Piloto"))
                 if marks:
                     label += f" ({', '.join(marks)})"
-                font = self.font_small
-                size = 32
-                while font.size(label)[0] > 214 and size > 19:
-                    size -= 2
-                    font = self._font(size, bold=False)
-                self._draw_text(label, y, font,
-                                (255, 235, 150) if entry["id"] == my_id
-                                else (242, 246, 255), x=x + 30)
+                font = self._font(28, bold=False)
+                self._draw_text(
+                    self._fit_text(label, font, 196), row_y + 4, font,
+                    (255, 235, 150) if entry.get("id") == my_id
+                    else (255, 255, 255), x=x + 56)
                 ready = entry.get("ready") or entry.get("is_host")
                 badge = "PRONTO" if ready else "aguardando"
-                badge_color = (90, 230, 130) if ready else (170, 178, 198)
+                badge_color = (90, 255, 150) if ready else (205, 218, 240)
                 surface = self.font_tiny.render(badge, True, badge_color)
                 self.screen.blit(
-                    surface,
-                    (min(x + 252, 880 - surface.get_width()), y + 4))
+                    surface, (x + 344 - surface.get_width(), row_y + 6))
             elif index < len(names):
-                self._draw_text(names[index], y, self.font_small,
-                                (242, 246, 255), x=x + 24)
+                font = self._font(28, bold=False)
+                self._draw_text(self._fit_text(names[index], font, 260),
+                                row_y + 4, font, (255, 255, 255),
+                                x=x + 56)
             else:
-                pygame.draw.circle(self.screen, (70, 78, 100),
-                                   (x, y + 14), 11, 2)
-                self._draw_text("vaga livre", y, self.font_small,
-                                (130, 140, 165), x=x + 24)
+                pygame.draw.circle(self.screen, (120, 135, 170),
+                                   (x + 24, row_y + 20), 11, 2)
+                font = self._font(28, bold=False)
+                self._draw_text("vaga livre", row_y + 4, font,
+                                (170, 185, 215), x=x + 56)
         if not self._lobby_confirmed:
             self._text_center("Aguardando o servidor confirmar...",
-                              578, self.font_small, (255, 220, 150))
+                              panel_y + panel[3] - 38, self.font_small,
+                              (255, 220, 150), shadow=False)
         if self._is_host():
             hint = "Enter/clique: começar a corrida • Tab: sala • Escape: sair"
         elif self._my_ready:
@@ -5142,10 +6353,11 @@ class Game:
 
     def _draw_code_screen(self, title, value, hint):
         self._draw_background()
-        self._draw_title(title)
+        header_bottom = self._draw_title(title)
         self._draw_accessibility_badge()
-        panel = (212, 206, 600, 300)
-        self._panel(panel, alpha=218)
+        panel_y = header_bottom + 18
+        panel = (212, panel_y, 600, 280)
+        self._panel(panel, alpha=248)
         if self.state == ST_JOIN_CODE:
             box_w, gap = 92, 18
             start_x = WINDOW_SIZE[0] // 2 - (box_w * 4 + gap * 3) // 2
@@ -5154,24 +6366,28 @@ class Game:
                 filled = index < len(value)
                 pygame.draw.rect(self.screen,
                                  (245, 248, 255) if filled else (34, 42, 76),
-                                 (x, 268, box_w, 104), border_radius=16)
+                                 (x, panel_y + 72, box_w, 104),
+                                 border_radius=16)
                 pygame.draw.rect(self.screen,
                                  (255, 196, 45) if index == len(value) else
                                  (120, 135, 180),
-                                 (x, 268, box_w, 104), width=4,
+                                 (x, panel_y + 72, box_w, 104), width=4,
                                  border_radius=16)
                 if filled:
-                    self._text_center(value[index], 286, self.font_title,
-                                      (24, 28, 48), x=x + box_w // 2,
-                                      shadow=False)
+                    self._text_center(value[index], panel_y + 90,
+                                      self.font_title, (24, 28, 48),
+                                      x=x + box_w // 2, shadow=False)
         else:
             pygame.draw.rect(self.screen, (245, 248, 255),
-                             (262, 292, 500, 76), border_radius=14)
+                             (262, panel_y + 92, 500, 76), border_radius=14)
             pygame.draw.rect(self.screen, (255, 196, 45),
-                             (262, 292, 500, 76), width=4, border_radius=14)
-            cursor = "_" if int(time.monotonic() * 2) % 2 == 0 else " "
-            self._text_center(f"{value}{cursor}"[:34], 308, self.font,
-                              (24, 28, 48), shadow=False)
+                             (262, panel_y + 92, 500, 76), width=4,
+                             border_radius=14)
+            cursor = "_" if self._reduce_motion() or \
+                int(time.monotonic() * 2) % 2 == 0 else " "
+            self._text_center(
+                self._fit_text(f"{value}{cursor}", self.font, 470),
+                panel_y + 108, self.font, (24, 28, 48), shadow=False)
         self._draw_hint(hint)
         self._draw_notice()
 
@@ -5186,90 +6402,125 @@ class Game:
             headline = f"Você terminou em {position}º"
         else:
             headline = "Fim da corrida!"
-        self._draw_title(headline)
-        if position is not None and position <= 3:
+        header_bottom = self._draw_title(headline)
+        self._draw_accessibility_badge()
+        if position is not None and position <= 3 \
+                and not self._reduce_motion():
             now = time.monotonic()
             for index in range(90):
                 rng = random.Random(index * 37 + 11)
                 x = (rng.uniform(0, WINDOW_SIZE[0])
                      + math.sin(now * 2 + index) * 18) % WINDOW_SIZE[0]
-                y = (rng.uniform(0, WINDOW_SIZE[1]) + now * rng.uniform(45, 110)) \
-                    % WINDOW_SIZE[1]
+                y = (rng.uniform(0, WINDOW_SIZE[1])
+                     + now * rng.uniform(45, 110)) % WINDOW_SIZE[1]
                 confetti = KART_COLORS[index % len(KART_COLORS)]
                 pygame.draw.rect(self.screen, confetti, (x, y, 9, 15))
-            # Troféu ao lado do painel, sem cobrir a classificação.
-            cx, cy = 128, 300
-            pygame.draw.polygon(self.screen, (255, 205, 55), [
-                (cx - 44, cy - 50), (cx + 44, cy - 50), (cx + 32, cy + 6),
-                (cx - 32, cy + 6)])
-            for side in (-1, 1):
-                pygame.draw.arc(self.screen, (255, 205, 55),
-                                (cx + side * 44 - 22, cy - 44, 44, 44),
-                                math.radians(-80 if side > 0 else 100),
-                                math.radians(80 if side > 0 else 260), 8)
-            pygame.draw.rect(self.screen, (230, 175, 40),
-                             (cx - 10, cy + 6, 20, 30))
-            pygame.draw.rect(self.screen, (160, 110, 35),
-                             (cx - 38, cy + 36, 76, 16), border_radius=5)
-            self._text_center("1" if position == 1 else str(position),
-                              cy - 44, self.font_big, (140, 95, 15),
-                              x=cx, shadow=False)
-        # Classificação inteira: 8 karts + seu tempo, nada cortado.
-        lines = self._result_lines
-        panel_h = 70 + 32 * max(1, len(lines))
-        panel = (212, 158, 600, panel_h)
-        self._panel(panel, alpha=222)
-        self._checkered_strip((228, 166, 568, 14), rows=2)
-        self._text_center("RESULTADO", 186, self.font_small,
-                          (255, 220, 120))
-        y = 214
-        for line in lines:
-            is_player = "(você)" in line or line.startswith("Você") \
-                or line.startswith("Seu tempo")
-            font = self.font_small
-            size = 32
-            while font.size(line)[0] > 540 and size > 19:
-                size -= 2
-                font = self._font(size, bold=False)
-            self._text_center(line, y, font,
-                              (255, 235, 150) if is_player else
-                              (242, 246, 255))
-            y += 32
+        # Tabela de resultados: posição, piloto e tempo alinhados em
+        # colunas; tempo de quem não terminou vem como estimado.
+        rows = list(getattr(self, "_result_rows", []) or [])
+        if not rows:
+            rows = [(index + 1, line, "", "(você)" in line, False)
+                    for index, line in enumerate(self._result_lines)]
+        panel_y = header_bottom + 12
+        row_h = 36
+        panel_h = 76 + row_h * max(1, len(rows))
+        panel = (142, panel_y, 740, panel_h)
+        self._panel(panel, alpha=248)
+        self._checkered_strip((158, panel_y + 10, 708, 14), rows=2)
+        header_font = self.font_tiny
+        y = panel_y + 32
+        self._draw_text("POS.", y, header_font, (255, 220, 120), x=176)
+        self._draw_text("PILOTO", y, header_font, (255, 220, 120), x=252)
+        self._draw_text("TEMPO", y, header_font, (255, 220, 120), x=596)
+        y += 40
+        font = self._font(28, bold=False)
+        for pos, name, time_label, is_player, estimated in rows:
+            if is_player:
+                pygame.draw.rect(self.screen, (52, 64, 110),
+                                 (158, y - 3, 708, row_h - 2),
+                                 border_radius=10)
+            color = (255, 235, 150) if is_player else (255, 255, 255)
+            self._draw_text(f"{pos}º", y, font, color, x=176)
+            label = str(name) + (" (você)" if is_player else "")
+            self._draw_text(self._fit_text(label, font, 320), y, font,
+                            color, x=252)
+            self._draw_text(
+                self._fit_text(str(time_label), font, 262), y, font,
+                (255, 205, 130) if estimated else color, x=596)
+            y += row_h
         if self.menu is not None:
-            menu_y = 158 + panel_h + 14
             items = self._menu_items(self.menu)
-            row_height = 40 if len(items) > 3 else 44
-            menu_panel = (212, menu_y, 600,
-                          24 + row_height * max(1, len(items)))
-            self._panel(menu_panel, alpha=222)
-            self._draw_menu_items(self.menu, menu_panel,
-                                  row_height=row_height)
-        # Kart do jogador em destaque (turbo na vitória, escudo no
-        # pódio); a posição final já foi falada por voz.
-        self._draw_kart(918, 566, 150, KART_COLORS[0], is_player=True,
-                        boost=(position == 1),
+            menu_y = panel_y + panel_h + 14
+            # Opções em botões lado a lado, sem empurrar a tabela.
+            count = max(1, len(items))
+            gap = 16
+            button_w = min(300, (880 - gap * (count - 1)) // count)
+            total_w = button_w * count + gap * (count - 1)
+            start_x = 512 - total_w // 2
+            current = getattr(self.menu, "current", None)
+            for index, item in enumerate(items):
+                x = start_x + index * (button_w + gap)
+                selected = item is current
+                self._click_rects.append(
+                    ((x, menu_y, button_w, 58), ("menu_item", index)))
+                pygame.draw.rect(
+                    self.screen,
+                    (255, 255, 255) if self._hc() and selected else
+                    (255, 196, 45) if selected else (12, 16, 38),
+                    (x, menu_y, button_w, 58), border_radius=16)
+                pygame.draw.rect(
+                    self.screen,
+                    (255, 255, 255) if selected else (120, 135, 180),
+                    (x, menu_y, button_w, 58), width=3, border_radius=16)
+                label_font = self.font_medium
+                self._text_center(
+                    self._fit_text(str(getattr(item, "label", "")),
+                                   label_font, button_w - 28),
+                    menu_y + 10, label_font,
+                    (0, 0, 0) if selected else (255, 255, 255),
+                    x=x + button_w // 2, shadow=False)
+        # Kart do jogador (ciano) ao lado da tabela.
+        self._draw_kart(942, panel_y + panel_h, 132, KART_COLORS[0],
+                        is_player=True, boost=(position == 1),
                         shield=(position is not None
                                 and 1 < position <= 3))
 
     def _draw_menu_overlay(self):
+        """Pausa sem colisão com o HUD: cena escurecida, sem HUD atrás."""
         overlay = pygame.Surface(WINDOW_SIZE, pygame.SRCALPHA)
-        overlay.fill((5, 8, 24, 178))
+        overlay.fill((3, 5, 16, 226 if self._hc() else 205))
         self.screen.blit(overlay, (0, 0))
-        self._text_center("PAUSA", 92, self.font_title, (255, 220, 70))
-        panel = (262, 196, 500, 300)
-        self._panel(panel, alpha=228)
-        self._checkered_strip((262, 196, 500, 14), rows=2)
+        # Título PAUSA sobre painel próprio, longe da faixa do HUD.
+        title_panel = (512 - 210, 64, 420, self.font_title.get_height() + 28)
+        self._panel(title_panel, alpha=248)
+        self._text_center("PAUSA", 78, self.font_title,
+                          (255, 255, 0) if self._hc() else (255, 220, 70),
+                          shadow=False)
+        panel_y = title_panel[1] + title_panel[3] + 22
+        items = self._menu_items(self.menu) if self.menu else []
+        row_height = max(48, self.font_medium.get_height() + 18)
+        panel_h = 44 + row_height * max(1, len(items))
+        panel = (262, panel_y, 500, panel_h)
+        self._panel(panel, alpha=248)
+        self._checkered_strip((262, panel_y, 500, 14), rows=2)
+        # Itens abaixo da faixa quadriculada, dentro do painel.
+        inner = (262, panel_y + 16, 500, panel_h - 16)
         if self.menu is not None:
-            self._draw_menu_items(self.menu, panel)
+            self._draw_menu_items(self.menu, inner, row_height=row_height)
             current = getattr(self.menu, "current", None)
             if current is not None and getattr(current, "description", ""):
+                # Descrição sobre painel opaco (B5), nunca solta na pista.
                 lines = self._wrap_lines(str(current.description),
-                                         self.font_small, 760)
-                y = 516
+                                         self.font_tiny, 640)[:2]
+                desc_h = 16 + len(lines) * self.font_tiny.get_linesize()
+                desc_y = panel_y + panel_h + 14
+                self._panel((512 - 350, desc_y, 700, desc_h), alpha=248,
+                            radius=16, border=None)
+                y = desc_y + 8
                 for line in lines:
-                    self._text_center(line, y, self.font_small,
-                                      (238, 242, 252))
-                    y += 36
+                    self._text_center(line, y, self.font_tiny,
+                                      (255, 255, 255), shadow=False)
+                    y += self.font_tiny.get_linesize()
         self._draw_hint("Setas/mouse navegam • Enter confirma • Escape continua")
 
     # -- desenho: despacho por tela ----------------------------------------------------
@@ -5280,7 +6531,7 @@ class Game:
         elif self.state in (ST_RACE, ST_ONLINE_RACE):
             self._draw_race()
         elif self.state == ST_PAUSE:
-            self._draw_race()
+            self._draw_race(show_hud=False)
             self._draw_menu_overlay()
         elif self.state in (ST_FINISHED, ST_ONLINE_FINISHED):
             self._draw_result_screen()

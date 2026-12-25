@@ -47,13 +47,19 @@ mesma chave são substituídos pelo mais novo). A fila é limitada, anúncios
 vencidos são descartados sem falar, repetições idênticas pendentes/recentes
 são fundidas numa só e ``interrupt=True`` descarta a fila de prioridade
 menor que a do anúncio novo -- um aviso urgente não fica atrás de uma fila
-de anúncios velhos.
+de anúncios velhos. Para prioridade normal/alta, um ``ttl`` de 1 s ou mais
+tem um piso de validade e não é consumido pela espera estimada das falas
+à frente na fila: um anúncio de item/óleo/escudo com ``ttl=4`` atrás de
+um anúncio longo não expira sem falar (``ttl`` abaixo de 1 s é "só se for
+imediato" e é respeitado à risca).
 
 Ducking: enquanto a voz fala, o motor não pode enterrar o TTS.
 ``SoundBank.duck()``/``unduck()`` baixam motor, motores posicionais e
-efeitos para uma fração do volume; ``Speech.attach_ducking(sound_bank)``
-liga isso automaticamente durante cada fala (a interface também pode
-chamar ``duck()``/``unduck()`` conforme ``Speech.is_speaking``).
+efeitos -- inclusive efeitos que já estavam tocando -- para uma fração do
+volume; ``Speech.attach_ducking(sound_bank)`` liga isso automaticamente
+durante cada fala (a interface também pode chamar ``duck()``/``unduck()``
+conforme ``Speech.is_speaking``). Quando a fila esvazia -- inclusive por
+expiração dos pendentes -- o ducking é sempre desfeito.
 
 Volume/velocidade da voz e leitor de tela: ``Speech(rate=..., volume=...)``,
 ``set_rate`` e ``set_volume`` **não** valem quando a fala sai por um leitor
@@ -530,6 +536,17 @@ def _limit_peak(pcm_bytes, peak=_PEAK_LIMIT):
     return _array_to_pcm(samples)
 
 
+def _scale_pcm(pcm_bytes, gain):
+    """Multiplica todas as amostras por ``gain`` (0.0-1.0, só atenua)."""
+    gain = _clamp(float(gain), 0.0, 1.0)
+    if gain >= 1.0:
+        return pcm_bytes
+    samples = _pcm_to_array(pcm_bytes)
+    for i in range(len(samples)):
+        samples[i] = int(samples[i] * gain)
+    return _array_to_pcm(samples)
+
+
 def _bell(freq, duration, volume=0.5):
     """Nota de sino: fundamental + harmônico agudo, com decaimento longo."""
     return _apply_decay(_mix(
@@ -754,14 +771,27 @@ def _clamp_engine_ratio(speed_ratio):
     return _clamp(ratio, ENGINE_RATIO_MIN, ENGINE_RATIO_MAX)
 
 
+#: Ganho do loop de ré. Os harmônicos senoidais da ré têm RMS alto para
+#: o mesmo pico: sem atenuação, a ré media ~3,5 dB de RMS acima do motor
+#: em velocidade máxima (ratio 1,0) e mascarava a voz. Com 0,56
+#: (~-5 dB) a ré fica ~1,5 dB de RMS abaixo da velocidade máxima --
+#: continua inconfundível pelo timbre agudo, sem gritar por cima do TTS.
+_REVERSE_ENGINE_GAIN = 0.56
+
+
 def _engine_loop_pcm(speed_ratio):
     """Loop do motor, com o teto de pico garantido (``_limit_peak``).
 
     A ré somava harmônicos acima do fundo de escala e clipava; a
     mistura agora reescala (ver :func:`_mix`) e este limite é a rede de
-    segurança final, como nos efeitos.
+    segurança final, como nos efeitos. A ré também é atenuada
+    (``_REVERSE_ENGINE_GAIN``) para o RMS dela não passar o do motor em
+    velocidade máxima.
     """
-    return _limit_peak(_engine_loop_pcm_raw(speed_ratio))
+    pcm = _limit_peak(_engine_loop_pcm_raw(speed_ratio))
+    if _clamp_engine_ratio(speed_ratio) < 0:
+        pcm = _scale_pcm(pcm, _REVERSE_ENGINE_GAIN)
+    return pcm
 
 
 def _engine_loop_pcm_raw(speed_ratio):
@@ -947,6 +977,20 @@ class Speech:
     #: anúncio de corrida que esperou demais já não descreve a corrida.
     _DEFAULT_TTL = {-1: 3.0, 0: 8.0, 1: 20.0, 2: None}
 
+    #: Piso de validade (segundos) para prioridade normal/alta quando o
+    #: ``ttl`` pedido é de 1 s ou mais. O jogo passa ``ttl=4`` (janela de
+    #: frescor do escalonador dele) para item/óleo/escudo; atrás de um
+    #: anúncio longo, cuja espera estimada num backend não-bloqueante
+    #: passa de 4 s, esse anúncio expirava sem nunca falar. O piso --
+    #: somado ao desconto da espera à frente (ver :meth:`speak`) --
+    #: garante que ele sobreviva à fila. ``ttl`` abaixo de 1 s é "só se
+    #: for imediato" e não ganha piso nem desconto: vence na fila mesmo.
+    _MIN_TTL = {0: 10.0, 1: 20.0}
+
+    #: Teto do desconto da espera estimada à frente na validade, para um
+    #: anúncio atrás de uma fila enorme não ficar imortal (e velho).
+    _MAX_QUEUE_AHEAD_DISCOUNT = 30.0
+
     #: Teto de anúncios pendentes; ao estourar, cai o mais antigo de
     #: menor prioridade (e um anúncio novo de prioridade baixa pode ser
     #: recusado se a fila estiver cheia de anúncios mais importantes).
@@ -984,6 +1028,11 @@ class Speech:
         self._wake = threading.Event()
         self._current_priority = None
         self._current_text = ""
+        # Início e duração estimada da fala atual: permitem descontar da
+        # validade de um anúncio novo o tempo que ele vai passar atrás
+        # da fala que já está saindo (ver _queue_ahead_seconds).
+        self._current_started_at = 0.0
+        self._current_estimate = 0.0
         self._last_spoken_text = ""
         self._last_spoken_at = 0.0
         self._duck_bank = None
@@ -1181,6 +1230,14 @@ class Speech:
           só atrapalha). Sem valor, vale o padrão da prioridade (low 3 s,
           normal 8 s, high 20 s, urgent nunca; ``force=True`` nunca
           expira). ``expires=0`` já nasce vencido e não é enfileirado.
+          Para normal/alta com ``ttl`` de 1 s ou mais vale um piso de
+          validade (normal 10 s, alta 20 s) e a espera estimada das
+          falas à frente não consome o ``ttl``: ele conta a partir de
+          quando a fila à frente libera. Sem isso, um item/óleo/escudo
+          com ``ttl=4`` atrás de um anúncio longo (backend
+          não-bloqueante segurando a fila pela duração estimada)
+          expirava sem falar. ``ttl`` abaixo de 1 s é respeitado à
+          risca ("só se for imediato"), sem piso nem desconto.
         - ``key``: anúncios pendentes com a mesma chave são substituídos
           por este (ex.: ``key="posicao"`` -- só a posição mais nova
           importa). Repetições idênticas já pendentes, em fala ou faladas
@@ -1250,6 +1307,22 @@ class Speech:
                 if victim["priority"] > level:
                     return False
                 self._pending.remove(victim)
+            expires_at = None
+            if validity is not None:
+                effective = validity
+                if level >= 0 and validity >= 1.0:
+                    # Piso de validade + ttl contando só depois que a
+                    # fila à frente libera (a espera estimada de quem
+                    # já está falando/pendente à frente não pode comer
+                    # a validade de item/óleo/escudo). Vale o maior dos
+                    # dois prazos, nunca a soma dos dois.
+                    ahead = 0.0 if interrupt else \
+                        self._queue_ahead_seconds(level, now)
+                    effective = max(
+                        self._MIN_TTL.get(level, validity),
+                        validity + ahead,
+                    )
+                expires_at = now + effective
             self._seq += 1
             self._pending.append({
                 "text": text,
@@ -1258,8 +1331,7 @@ class Speech:
                 "priority": level,
                 "key": key,
                 "seq": self._seq,
-                "expires_at": None if validity is None
-                else now + validity,
+                "expires_at": expires_at,
             })
             self._pending.sort(
                 key=lambda item: (-item["priority"], item["seq"])
@@ -1399,6 +1471,43 @@ class Speech:
                 ]
             self._pending_cond.notify_all()
 
+    def _queue_ahead_seconds(self, level, now):
+        """Espera estimada (s) até um anúncio de nível ``level`` falar.
+
+        Soma o que resta da fala atual (duração estimada menos o já
+        decorrido) com a duração estimada dos pendentes que falam antes
+        dele (prioridade maior, ou igual e mais antigos). Chamado com
+        ``_pending_cond`` travado, de dentro de :meth:`speak`, para a
+        validade do anúncio novo não ser consumida por essa espera.
+        Limitado a ``_MAX_QUEUE_AHEAD_DISCOUNT``.
+        """
+        ahead = 0.0
+        if self._current_text:
+            remaining = self._current_started_at \
+                + self._current_estimate - now
+            ahead += max(0.0, remaining)
+        for item in self._pending:
+            if item["priority"] >= level:
+                ahead += self._estimated_speech_seconds(item["text"])
+        return min(ahead, self._MAX_QUEUE_AHEAD_DISCOUNT)
+
+    def _has_valid_pending(self, now=None):
+        """``True`` se há pendente que ainda vai falar (não vencido).
+
+        Pendente vencido ou comum com a acessibilidade desligada não
+        conta: ele vai ser descartado em :meth:`_next_item` sem falar,
+        então não pode segurar o ducking ligado.
+        """
+        if now is None:
+            now = time.monotonic()
+        with self._pending_cond:
+            return any(
+                (item["expires_at"] is None
+                 or item["expires_at"] > now)
+                and (self._enabled or item["force"])
+                for item in self._pending
+            )
+
     def _next_item(self):
         """Próximo anúncio válido da fila (bloqueia); ``None`` no shutdown.
 
@@ -1408,6 +1517,11 @@ class Speech:
         um pedido de parar o Prism ainda não executado vira um item
         interno ``{"_stop_prism": True}``: é a thread de voz, dona do
         backend, quem chama ``stop()`` nele.
+
+        Ao ficar sem nada válido para falar, desfaz o ducking antes de
+        esperar: sem isso, uma fila que esvazia só por expiração (o
+        ``finally`` do worker viu pendentes e não desduckou) deixava o
+        motor preso a 30% do volume para sempre.
         """
         with self._pending_cond:
             while True:
@@ -1426,6 +1540,9 @@ class Speech:
                     return self._pending.pop(0)
                 if self._prism_stop_seq != self._prism_stop_done_seq:
                     return {"_stop_prism": True}
+                # Nada falando nem pendente válido: voz calada, volume
+                # cheio. Idempotente; o próximo anúncio re-ducka.
+                self._set_ducking(False)
                 self._pending_cond.wait()
 
     def _set_ducking(self, ducked):
@@ -1496,11 +1613,18 @@ class Speech:
         quando terminaram de falar; sem esta espera, nossa fila
         despejaria tudo de uma vez na fila do leitor
         (prioridade/expiração perderiam o sentido) e o ducking
-        acabaria antes da voz. Estimativa pela velocidade configurada
-        (~5 caracteres por palavra); interrupt/stop acordam a espera.
+        acabaria antes da voz. Estimativa pela velocidade configurada:
+        palavra média do português tem ~5 caracteres mais o espaço,
+        ou seja ~6 caracteres por palavra -- a conta antiga (5 com
+        espaço) segurava a fila ~20% além da fala real a 180 ppm e
+        ajudava anúncio normal a expirar atrás da espera. Mesmo assim
+        ela é só uma estimativa (o leitor do jogador pode falar mais
+        rápido ou mais devagar); quem protege a validade de quem está
+        atrás é o piso/desconto de :meth:`speak`, não esta conta.
+        Interrupt/stop acordam a espera.
         """
-        chars_per_second = max(5.0, self._rate * 5.0 / 60.0)
-        return _clamp(len(text) / chars_per_second, 0.3, 15.0)
+        chars_per_second = max(6.0, self._rate * 6.0 / 60.0)
+        return _clamp(len(text) / chars_per_second, 0.3, 12.0)
 
     def _worker(self):
         while True:
@@ -1520,6 +1644,8 @@ class Speech:
             text = item["text"]
             self._current_priority = item["priority"]
             self._current_text = text
+            self._current_started_at = time.monotonic()
+            self._current_estimate = self._estimated_speech_seconds(text)
             self._speaking = True
             self._wake.clear()
             self._set_ducking(True)
@@ -1544,7 +1670,15 @@ class Speech:
                 self._speaking = False
                 self._current_priority = None
                 self._current_text = ""
-                if self.pending_count == 0:
+                self._current_estimate = 0.0
+                # Só mantém o ducking se ainda houver pendente que vai
+                # falar de verdade. Pendente vencido (ou comum com a
+                # acessibilidade desligada) será descartado sem falar:
+                # contar ele aqui prendia o motor duckado para sempre,
+                # porque _next_item descartava e ia esperar sem
+                # desduckar (ele também desducka ao esvaziar, por
+                # segurança -- os dois caminhos são idempotentes).
+                if not self._has_valid_pending():
                     self._set_ducking(False)
 
     def _say(self, text, interrupt=False):
@@ -2054,11 +2188,19 @@ class SoundBank:
     é gerado no primeiro uso com mixer disponível (headless, construir o
     banco custa ~zero, não ~1 s de síntese para nada).
 
-    Ducking: :meth:`duck` baixa motor, motores posicionais e efeitos para
-    uma fração do volume enquanto a voz fala, para o motor não enterrar o
-    TTS; :meth:`unduck` restaura. ``Speech.attach_ducking(banco)`` faz
-    isso automaticamente, ou a interface pode chamar conforme
+    Ducking: :meth:`duck` baixa motor, motores posicionais e efeitos --
+    inclusive um efeito que já estava tocando quando a voz começou --
+    para uma fração do volume enquanto a voz fala, para o motor não
+    enterrar o TTS; :meth:`unduck` restaura. ``Speech.attach_ducking``
+    faz isso automaticamente, ou a interface pode chamar conforme
     ``Speech.is_speaking`` -- ambos idempotentes.
+
+    Canais do mixer: 0 é o motor do jogador e 1-4 são os motores
+    posicionais; esses 5 são reservados com ``pygame.mixer.set_reserved``
+    (a API real do pygame -- ``reserve_channels`` não existe) e os
+    efeitos comuns só usam canais a partir do 5, alocados
+    explicitamente por :meth:`play`. Efeito sem canal livre não toca e
+    :meth:`play` retorna ``False``, nunca ``True`` sem canal.
 
     Áudio posicional: :meth:`play_positional` toca um efeito já com o
     pan/volume de :func:`positional_gain` (item perto, oponente passando),
@@ -2073,6 +2215,10 @@ class SoundBank:
         last_positional: ``(nome, pan, volume)`` do último
             :meth:`play_positional` (útil para testes headless).
         ducked: ``True`` enquanto o ducking está ativo.
+        reserved_channels: quantos canais iniciais do mixer foram
+            reservados de verdade via ``set_reserved`` (5 com mixer:
+            motor + posicionais; 0 headless ou se a reserva falhou --
+            mesmo assim :meth:`play` nunca usa os canais 0-4).
     """
 
     #: Fração do volume durante o ducking (voz falando por cima).
@@ -2101,6 +2247,12 @@ class SoundBank:
         self._engine_last_update = 0.0
         # key -> {channel, channel_index, ratio, pan, gain, last_update}
         self._positional_engines = {}
+        # Efeitos comuns tocando: índice do canal -> volume pedido em
+        # play() (antes de mestre/ducking). É o que permite ao ducking
+        # alcançar um efeito que já estava tocando, e ao set_volume
+        # valer também para ele. Entrada sai quando o canal libera.
+        self._effect_channels = {}
+        self.reserved_channels = 0
         self.last_positional = None
         self.available = self._init_mixer()
         if self.available:
@@ -2142,14 +2294,26 @@ class SoundBank:
             try:
                 if pygame.mixer.get_num_channels() < 16:
                     pygame.mixer.set_num_channels(16)
-                # Canal 0 = motor do jogador; 1-4 = motores posicionais
-                # de oponentes. Reservados para os efeitos comuns (play)
-                # nunca roubarem esses canais.
-                pygame.mixer.reserve_channels(
-                    1 + self.MAX_POSITIONAL_ENGINES
-                )
             except Exception:
                 pass
+            # Canal 0 = motor do jogador; 1-4 = motores posicionais de
+            # oponentes. Reservados para a alocação automática do mixer
+            # (Sound.play) nunca roubar esses canais. A API do pygame é
+            # set_reserved(count) -- reserve_channels não existe, e a
+            # chamada antiga levantava AttributeError engolida pelo
+            # except, deixando os canais sem reserva nenhuma. Guardamos
+            # o retorno para a reserva ser verificável de verdade.
+            # (play() ainda aloca explicitamente a partir do canal 5:
+            # find_channel() do pygame ignora a reserva, então não
+            # dependemos só dela.)
+            try:
+                self.reserved_channels = int(
+                    pygame.mixer.set_reserved(
+                        1 + self.MAX_POSITIONAL_ENGINES
+                    )
+                )
+            except Exception:
+                self.reserved_channels = 0
             self._pygame = pygame
             return True
         except Exception:
@@ -2164,8 +2328,16 @@ class SoundBank:
         ``pan`` -1.0 (esquerda) a +1.0 (direita) -- é assim que o som
         ``"curve"`` indica o lado da curva. Nome desconhecido ou ausência
         de áudio: no-op (e sem sintetizar nada). O efeito é gerado
-        preguiçosamente no primeiro uso. Retorna ``True`` se o som foi
-        disparado.
+        preguiçosamente no primeiro uso.
+
+        O canal é alocado explicitamente do pool de efeitos (a partir
+        do canal 5; 0 é o motor e 1-4 os posicionais, reservados via
+        ``set_reserved``): nem ``Sound.play()`` nem ``find_channel()``
+        decidem por nós -- o segundo ignora a reserva no pygame. Sem
+        canal livre no pool, retorna ``False`` sem tocar nada; retorna
+        ``True`` só quando um canal de verdade foi alocado e o som
+        disparado nele. O canal fica registrado para o ducking (e o
+        volume mestre) alcançar o efeito mesmo já tocando.
         """
         if not self.available or name not in SOUND_DESCRIPTIONS:
             return False
@@ -2174,17 +2346,47 @@ class SoundBank:
             return False
         try:
             pan = _clamp(float(pan), -1.0, 1.0)
-            level = (self._volume * self._duck_factor
-                     * _clamp(float(volume), 0.0, 1.0))
+            effect_volume = _clamp(float(volume), 0.0, 1.0)
+            level = self._volume * self._duck_factor * effect_volume
             sound = self._get_sound(name, pcm, pan)
             if sound is None:
                 return False
-            channel = sound.play()
-            if channel is not None:
+            first_effect_channel = 1 + self.MAX_POSITIONAL_ENGINES
+            num_channels = self._pygame.mixer.get_num_channels()
+            for index in range(first_effect_channel, num_channels):
+                channel = self._pygame.mixer.Channel(index)
+                if channel.get_busy():
+                    continue
+                # Volume antes do play: sem um primeiro buffer no
+                # volume que o canal tinha do efeito anterior.
                 channel.set_volume(level)
-            return True
+                channel.play(sound)
+                self._effect_channels[index] = effect_volume
+                return True
+            return False  # pool cheio: sem canal, sem som, sem fingir
         except Exception:
             return False
+
+    def _apply_effect_volumes(self):
+        """Reaplica mestre x ducking nos efeitos que já estão tocando.
+
+        Canal que já liberou sai do registro (e não tem o volume
+        mexido: ele pode ter sido reusado por fora do banco).
+        """
+        if not self.available:
+            self._effect_channels.clear()
+            return
+        for index, effect_volume in list(self._effect_channels.items()):
+            try:
+                channel = self._pygame.mixer.Channel(index)
+                if not channel.get_busy():
+                    del self._effect_channels[index]
+                    continue
+                channel.set_volume(
+                    self._volume * self._duck_factor * effect_volume
+                )
+            except Exception:
+                self._effect_channels.pop(index, None)
 
     def play_positional(self, name, rel_distance, rel_lateral, volume=1.0):
         """Toca ``name`` posicionado em relação ao jogador (áudio 3D).
@@ -2220,9 +2422,11 @@ class SoundBank:
         """Baixa motor/efeitos para ``factor`` do volume (padrão 0,3).
 
         Para chamar enquanto a voz fala -- ou deixar
-        ``Speech.attach_ducking(self)`` chamar sozinho. Idempotente:
-        chamar de novo só atualiza o fator. Retorna o fator aplicado.
-        Funciona também headless (só o estado lógico), sem exceção.
+        ``Speech.attach_ducking(self)`` chamar sozinho. Alcança o
+        motor, os posicionais e os efeitos que já estão tocando.
+        Idempotente: chamar de novo só atualiza o fator. Retorna o
+        fator aplicado. Funciona também headless (só o estado
+        lógico), sem exceção.
         """
         try:
             self._duck_factor = _clamp(
@@ -2235,6 +2439,8 @@ class SoundBank:
         self._apply_engine_volume()
         for entry in self._positional_engines.values():
             self._apply_positional_volume(entry)
+        # Efeito que já estava tocando também baixa (não só os próximos).
+        self._apply_effect_volumes()
         return self._duck_factor
 
     def unduck(self):
@@ -2244,6 +2450,7 @@ class SoundBank:
         self._apply_engine_volume()
         for entry in self._positional_engines.values():
             self._apply_positional_volume(entry)
+        self._apply_effect_volumes()
         return self._duck_factor
 
     def _apply_engine_volume(self):
@@ -2268,6 +2475,7 @@ class SoundBank:
         self._apply_engine_volume()
         for entry in self._positional_engines.values():
             self._apply_positional_volume(entry)
+        self._apply_effect_volumes()
 
     def start_engine(self):
         """Liga o som contínuo do motor (marcha lenta até o 1º update)."""
@@ -2474,6 +2682,7 @@ class SoundBank:
         """Para todos os efeitos, o motor e os motores posicionais."""
         self.stop_engine()
         self.stop_positional_engines()
+        self._effect_channels.clear()
         if self.available:
             try:
                 self._pygame.mixer.stop()

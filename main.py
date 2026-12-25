@@ -52,8 +52,11 @@ def main(argv=None):
                     "acessibilidade (leitor de tela, voz e áudio "
                     "posicional). Setas/WASD dirigem, Espaço usa item, "
                     "Tab fala a posição, I fala o item, F3 repete a "
-                    "última fala, F4 cala a fala, F2 liga/desliga a "
-                    "acessibilidade, P pausa, Escape volta.")
+                    "última fala (mesmo com a acessibilidade desligada), "
+                    "F4 cala a fala, F2 liga/desliga a acessibilidade, "
+                    "P pausa, Escape volta. Nas Configurações há opções "
+                    "de baixa visão: escala da interface/HUD, fonte "
+                    "grande, alto contraste e reduzir movimento.")
     parser.add_argument(
         "--smoke", action="store_true",
         help="roda poucos frames (teste rápido, sem jogar) e sai")
