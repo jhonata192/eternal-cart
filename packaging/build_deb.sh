@@ -44,9 +44,14 @@
 #   ./arquivo.deb` resolve e instala os dois; `dpkg -i` sozinho lista
 #   o que falta, como com qualquer dependencia. Se o prismatoid
 #   (Prism) estiver no Python de build, ele tambem vai embutido no
-#   bundle (leitor do jogador -> speech-dispatcher); sem ele, a voz
-#   sai pelo spd-say -w com fallback espeak-ng, ambos garantidos
-#   pelos Depends.
+#   bundle, mas no Linux ele e ULTIMO recurso de voz: o output()
+#   dele reporta sucesso mesmo falando em silencio (backend mudo) e
+#   bloqueava spd-say/espeak -- foi a segunda ocorrencia do jogo
+#   mudo no Ubuntu/Orca, ja com spd-say -w + Depends no pacote. A
+#   voz principal no Linux e spd-say -w (verificavel) com fallback
+#   espeak-ng direto, ambos garantidos pelos Depends; o Prism so
+#   fala se os dois faltarem. Diagnostico: eternal-cart
+#   --diagnostico-voz e ~/.kart_acessivel/voz.log.
 # - SERVIDOR continua como antes, de proposito: ele usa so a
 #   biblioteca padrao, entao o .deb dele segue Architecture: all com
 #   Depends: python3 (>= 3.10) - roda em qualquer arquitetura/VPS e
@@ -470,7 +475,45 @@ cat > "$CLIENT_STAGE/usr/bin/eternal-cart" <<'EOF'
 # Eternal Cart (jogo) - comando instalado pelo pacote .deb.
 # O jogo e autossuficiente: Python, pygame e SDL vao embutidos em
 # /usr/lib/eternal-cart, sem depender do python3 da distribuicao.
-# Aceita os mesmos argumentos do main.py: --help, --smoke, --fullscreen.
+# Aceita os mesmos argumentos do main.py: --help, --smoke,
+# --fullscreen, --diagnostico-voz, --voz espeak|spd|prism.
+#
+# Ambiente de sessao: lancamento por menu grafico pode vir com PATH
+# minimo e sem XDG_RUNTIME_DIR/DBUS_SESSION_BUS_ADDRESS. Sem isso o
+# spd-say nao acha o speech-dispatcher do Orca (e pode autoiniciar um
+# servidor proprio mudo) e o espeak-ng instalado "some" do PATH --
+# o jogador cego ouve so o titulo da janela. Repara so o que falta;
+# o audio.py faz o mesmo reparo por dentro, isto e a primeira linha.
+case ":$PATH:" in
+    *:/usr/bin:*) ;;
+    *) PATH="${PATH:+$PATH:}/usr/local/bin:/usr/bin:/bin" ;;
+esac
+export PATH
+if [ -z "$XDG_RUNTIME_DIR" ] || [ ! -d "$XDG_RUNTIME_DIR" ]; then
+    if [ -d "/run/user/$(id -u)" ]; then
+        XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        export XDG_RUNTIME_DIR
+    fi
+fi
+if [ -z "$DBUS_SESSION_BUS_ADDRESS" ] && [ -n "$XDG_RUNTIME_DIR" ] \
+        && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    export DBUS_SESSION_BUS_ADDRESS
+fi
+# Voz e Depends do pacote, mas `dpkg -i` sozinho nao instala
+# dependencias: se speech-dispatcher/espeak-ng faltarem, avisa em
+# texto (terminal/leitor) com o comando de conserto, em vez de o
+# jogo abrir mudo sem explicacao. Nao bloqueia a abertura.
+if ! command -v spd-say >/dev/null 2>&1 \
+        && ! command -v espeak-ng >/dev/null 2>&1 \
+        && ! command -v espeak >/dev/null 2>&1; then
+    echo "Eternal Cart: faltam os pacotes de voz (speech-dispatcher" >&2
+    echo "e espeak-ng); o jogo pode abrir sem falar. Instale com:" >&2
+    echo "  sudo apt install speech-dispatcher espeak-ng" >&2
+    echo "ou reinstale resolvendo as dependencias:" >&2
+    echo "  sudo apt install ./eternal-cart_*.deb" >&2
+    echo "Diagnostico falado: eternal-cart --diagnostico-voz" >&2
+fi
 exec /usr/lib/eternal-cart/eternal-cart "$@"
 EOF
 chmod 755 "$CLIENT_STAGE/usr/bin/eternal-cart"
@@ -530,7 +573,10 @@ write_control "$CLIENT_STAGE" "eternal-cart" "$ARCH" \
  que sao a voz do jogo e por isso sao dependencias, nao
  recomendacoes: sem elas o jogo abriria sem falar nada).
  Instala o comando eternal-cart. A configuracao do jogador fica em
- ~/.kart_acessivel/config.json e nao e apagada ao desinstalar."
+ ~/.kart_acessivel/config.json e nao e apagada ao desinstalar. Se a
+ voz nao sair, rode eternal-cart --diagnostico-voz (testa spd-say,
+ espeak-ng e o leitor falando uma frase numerada por caminho) e veja
+ ~/.kart_acessivel/voz.log."
 
 build_package "$CLIENT_STAGE" "eternal-cart" "$ARCH"
 
