@@ -111,11 +111,13 @@ class FirstScreenStatesV11Test(unittest.TestCase):
         from kart_acessivel import game as game_module
         game = game_module.Game(smoke=True)
         try:
-            game.speech.available = True
+            # Força no seam que a tela consulta (no CI, mexer em
+            # speech.available não bastou: a nota não trocou).
+            game._speech_available = lambda: True
             game._show_accessibility_question()
             game._draw()
             with_voice = game.screen.copy()
-            game.speech.available = False
+            game._speech_available = lambda: False
             game._draw()
             diff = sum(
                 1 for y in range(220, 360) for x in range(30, 480)
