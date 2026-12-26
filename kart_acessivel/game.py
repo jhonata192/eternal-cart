@@ -5971,7 +5971,7 @@ class Game:
         # Semantica da barra (v15): rotulo VELOCIDADE + marcas
         # 0 / TURBO, zona de turbo dourada a direita.
         label_font = self._font(25)
-        self._draw_text("VELOCIDADE", 4, label_font, (255, 220, 120),
+        self._draw_text("VELOCIDADE · zona turbo", 4, label_font, (255, 220, 120),
                         x=width - 330)
         bar_rect = (width - 330, bar_h - 18, 300, 12)
         pygame.draw.rect(self.screen, (45, 50, 70), bar_rect,
@@ -5985,7 +5985,7 @@ class Game:
                          (80, 220, 110) if ratio < 0.75 else (255, 170, 50),
                          (width - 330, bar_h - 18, int(300 * ratio), 12),
                          border_radius=6)
-        for tick_ratio, tick_label in ((0.0, "0"), (1 / 1.45, "turbo")):
+        for tick_ratio, tick_label in ((0.0, "0"), (1 / 1.45, "")):
             tick_x = bar_rect[0] + int(300 * tick_ratio)
             pygame.draw.line(self.screen, (255, 255, 255),
                              (tick_x, bar_rect[1] - 4),

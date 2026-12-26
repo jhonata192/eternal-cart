@@ -701,29 +701,29 @@ def _number_plate(b, number, outline, lod):
     placa branca um pouco maior, numero legivel a distancia.
     """
     if number is None:  # jogador: estrela
-        b.box((0, 0.74, -1.315), (0.42, 0.36, 0.04), _GOLD, "contorno")
-        b.box((0, 0.74, -1.345), (0.36, 0.30, 0.04), (10, 16, 42),
+        b.box((0, 0.78, -1.40), (0.42, 0.36, 0.04), _GOLD, "contorno")
+        b.box((0, 0.78, -1.43), (0.36, 0.30, 0.04), (10, 16, 42),
               "placa-estrela")
         points = []
         for step in range(10):
             radius = 0.115 if step % 2 == 0 else 0.052
             angle = math.pi / 2 + step * math.pi / 5
             points.append((radius * math.cos(angle),
-                           0.74 + radius * math.sin(angle), -1.372))
+                           0.78 + radius * math.sin(angle), -1.46))
         # Uma face so (n-gon plano): estrela legivel sem estourar
         # o orcamento de faces do LOD longe.
         b.prism(points, [(tuple(reversed(range(10))), _GOLD,
                           "placa-estrela")])
         return
-    b.box((0, 0.74, -1.315), (0.44, 0.37, 0.04), outline, "contorno")
-    b.box((0, 0.74, -1.345), (0.38, 0.31, 0.04), _WHITE, "placa-numero")
+    b.box((0, 0.78, -1.40), (0.44, 0.37, 0.04), outline, "contorno")
+    b.box((0, 0.78, -1.43), (0.38, 0.31, 0.04), _WHITE, "placa-numero")
     text = str(number)
     if len(text) == 1:
-        _digit_quads(b, text, 0.0, 0.74, -1.372, 0.17, 0.23, (16, 18, 28))
+        _digit_quads(b, text, 0.0, 0.78, -1.46, 0.17, 0.23, (16, 18, 28))
     else:
-        _digit_quads(b, text[0], -0.09, 0.74, -1.372, 0.13, 0.21,
+        _digit_quads(b, text[0], -0.09, 0.78, -1.46, 0.13, 0.21,
                      (16, 18, 28))
-        _digit_quads(b, text[1], 0.09, 0.74, -1.372, 0.13, 0.21,
+        _digit_quads(b, text[1], 0.09, 0.78, -1.46, 0.13, 0.21,
                      (16, 18, 28))
 
 
