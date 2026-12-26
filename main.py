@@ -14,8 +14,9 @@ Uso:
     python main.py --help     mostra esta ajuda
     python main.py --smoke    roda poucos frames e sai (teste rápido)
     python main.py --diagnostico-voz  testa cada caminho de voz falando
-        uma frase numerada por backend (spd-say/Orca, espeak-ng direto,
-        Prism/leitor), sem abrir o jogo; log em ~/.kart_acessivel/voz.log
+        uma frase numerada por backend, na ordem do jogo (Prism/leitor,
+        spd-say/Orca, espeak-ng direto, pyttsx3), sem abrir o jogo;
+        log em ~/.kart_acessivel/voz.log
     python main.py --voz espeak  força um backend de voz para a frente
         (espeak, spd ou prism); útil se um caminho estiver mudo
     python main.py --fullscreen  abre em tela cheia (F11 alterna no jogo)
@@ -86,9 +87,10 @@ def main(argv=None):
     parser.add_argument(
         "--diagnostico-voz", action="store_true",
         help="testa cada caminho de voz falando uma frase numerada "
-             "por backend (teste 1: spd-say, a voz do Orca; teste 2: "
-             "espeak-ng direto; teste 3: Prism/leitor), sem abrir o "
-             "jogo nem precisar de pygame. O resultado também fica em "
+             "por backend, na ordem do jogo (teste 1: Prism/leitor; "
+             "teste 2: spd-say, a voz do Orca; teste 3: espeak-ng "
+             "direto; teste 4: pyttsx3), sem abrir o jogo nem "
+             "precisar de pygame. O resultado também fica em "
              "~/.kart_acessivel/voz.log")
     parser.add_argument(
         "--voz", metavar="BACKEND",

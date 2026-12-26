@@ -36,15 +36,21 @@ sintetizador de voz instalado, nada aqui lança exceção nem trava o jogo --
 
 Voz e leitores de tela: os backends são **exclusivos** -- cada anúncio sai
 por um único backend, o primeiro que funcionar, nunca por dois ao mesmo
-tempo. No **Windows**, o pacote opcional ``prismatoid`` (módulo
-``prism``) é tentado primeiro (leitor do jogador -> motor de fala do
-sistema), depois ``accessible_output2`` (NVDA, senão SAPI). No
-**Linux**, a ordem é a dos backends **verificáveis** primeiro --
-``spd-say -w`` (speech-dispatcher, o serviço que o Orca usa) e
-``espeak-ng`` direto -- porque o Prism embutido no .deb já reportou
-sucesso falando em silêncio e bloqueou todos os fallbacks (jogo mudo
-no Ubuntu/Orca, 24/12/2026); Prism e ``accessible_output2``, cuja
-fala não dá para confirmar, são último recurso no Linux. Toda
+tempo. Nos dois sistemas, o pacote opcional ``prismatoid`` (módulo
+``prism``) é tentado **primeiro** (leitor do jogador -> motor de fala
+do sistema: NVDA/JAWS ou SAPI no Windows, Orca ou Speech Dispatcher
+no Linux). Os fallbacks (``spd-say -w``/``espeak-ng``/``pyttsx3`` no
+Linux; ``accessible_output2``/``pyttsx3``/``espeak-ng``/SAPI no
+Windows) só assumem quando o Prism está indisponível (não instalado,
+``create_best()`` sem backend, backend mudo ou
+``is_supported_at_runtime`` falso), falha ao falar (exceção/``False``)
+ou o silêncio é **detectado**: motor de fala do sistema via Prism que
+suporta ``speaking`` (``supports_is_speaking``), retorna instantâneo
+para um texto longo e nunca entra em fala na janela de observação, ou
+está com volume zero apesar do volume do jogo. Leitor de tela via
+Prism não tem ``speaking`` na maioria dos backends, então ali não há
+como confirmar som sem falar por cima do leitor -- vale o sucesso
+reportado, registrado no log. Toda
 tentativa de voz é registrada em ``~/.kart_acessivel/voz.log`` e
 ``eternal-cart --diagnostico-voz`` testa cada caminho separadamente.
 Detalhes completos na docstring de :class:`Speech`. A acessibilidade pode ser desligada com
@@ -1745,22 +1751,21 @@ def _engine_key_for(ratio, load_bucket=0):
 # Voz (TTS): log de diagnóstico e ambiente de sessão
 # ---------------------------------------------------------------------------
 #
-# Por que isto existe (bug de 24/12/2026, segunda ocorrência): o jogador
-# cego instalou a release nova no Ubuntu/Orca e continuou ouvindo só o
-# título da janela. A correção anterior (spd-say -w + fallback espeak-ng
-# + Depends de voz) nunca era alcançada, porque o bundle .deb embute o
-# Prism (prismatoid, instalado no CI) e ele vinha PRIMEIRO no Linux:
-# ``output()`` do Prism retorna sem erro mesmo quando o backend que ele
-# escolheu (Orca antigo ou um speech-dispatcher próprio/autoiniciado
-# com módulo de saída mudo) não produz som nenhum. Backend que "fala"
-# em silêncio e reporta sucesso bloqueia qualquer fallback. A regra
-# nova no Linux é: só backend VERIFICÁVEL (comando que bloqueia até
-# falar/descartar e cujo tempo de execução denuncia descarte:
-# spd-say -w, espeak-ng direto) pode vir antes dos demais; Prism e
-# accessible_output2, cuja fala não dá para confirmar, são último
-# recurso no Linux (continuam primeiro no Windows, onde o NVDA via
-# Prism é o caminho principal). Tudo que a voz tenta fica registrado
-# em ~/.kart_acessivel/voz.log para o próximo diagnóstico não ser
+# Histórico (bug de 24/12/2026, segunda ocorrência): o jogador cego
+# instalou a release nova no Ubuntu/Orca e continuou ouvindo só o
+# título da janela. Na época o Prism vinha primeiro no Linux sem
+# nenhuma detecção de silêncio: ``output()`` retorna sem erro mesmo
+# quando o backend escolhido não produz som, bloqueando os fallbacks.
+# A correção temporária rebaixou o Prism a último recurso no Linux.
+# Decisão atual (26/12/2026, pedido do Jonathan): Prism primeiro no
+# Windows E no Linux -- é o caminho do leitor do jogador (NVDA/JAWS/
+# Orca) -- e fallback só quando ele está indisponível, falha ou o
+# silêncio é detectado (ver _say_prism/_prism_silent_detected:
+# backend mudo, is_supported_at_runtime falso, volume zero do motor,
+# ou motor com supports_is_speaking que nunca entra em fala). Os
+# fallbacks verificáveis (spd-say -w, espeak-ng direto) continuam
+# logo atrás, na mesma fala, e tudo fica registrado em
+# ~/.kart_acessivel/voz.log para o próximo diagnóstico não ser
 # adivinhação.
 
 _VOICE_LOG_LOCK = threading.Lock()
@@ -1904,9 +1909,8 @@ class Speech:
     backend falhar ao falar, ele é descartado e o próximo assume,
     inclusive para o mesmo texto. A ordem é leitor do jogador -> motor
     de fala do sistema -> TTS de reserva, para nunca preemptar o leitor
-    -- com uma exceção aprendida no Linux (24/12/2026, jogo mudo no
-    Ubuntu/Orca mesmo após spd-say -w + espeak-ng + Depends): backend
-    cuja fala não é verificável não pode bloquear os verificáveis.
+    -- e o fallback só assume quando o caminho anterior está
+    indisponível, falha ou tem o silêncio detectado (ver item 0).
 
     0. **Prism** (``"prism"``), se o pacote opcional ``prismatoid``
        estiver instalado (o módulo importado chama-se ``prism``; ele é
@@ -1923,24 +1927,34 @@ class Speech:
        fala. Falha só de criação não descarta o Prism para a sessão:
        ele é tentado de novo no próximo anúncio, para um leitor aberto
        depois do jogo ser aproveitado. ``ETERNAL_CART_DISABLE_PRISM=1``
-       desliga o protótipo (útil para comparar com/sem Prism no mesmo
-       computador). **No Linux o Prism é último recurso**, atrás de
-       ``spd-say -w`` e ``espeak-ng``: o ``output()`` dele retorna sem
-       erro mesmo quando o backend escolhido (Orca antigo ou um
-       speech-dispatcher próprio com saída muda) não produz som, e
-       esse "sucesso silencioso" bloqueava todos os fallbacks no .deb
-       (que embute o prismatoid). Sem spd-say e sem espeak-ng ele
-       volta a ser tentado. ``ETERNAL_CART_PRISM_FIRST=1`` restaura o
-       Prism primeiro no Linux e
-       ``ETERNAL_CART_VOICE_BACKEND=espeak|spd|prism`` força um
-       backend para a frente. No Windows o Prism continua primeiro.
-    - **Windows** (sem Prism): 1. ``accessible_output2``
+       desliga o Prism (útil para comparar com/sem Prism no mesmo
+       computador). **Prism primeiro no Windows e no Linux**
+       (26/12/2026). Como o ``output()`` pode retornar sem erro sem
+       produzir som (foi o jogo mudo de 24/12/2026 no Ubuntu/Orca),
+       o silêncio detectável derruba o Prism na mesma fala: backend
+       mudo (nem leitor nem motor, sem suporte a fala, nome
+       clipboard/no-speech), ``is_supported_at_runtime`` falso,
+       exceção/``False`` ao falar, volume zero do motor do sistema
+       com volume do jogo acima de zero, ou motor do sistema com
+       ``supports_is_speaking`` que retorna instantâneo para texto
+       longo e nunca entra em fala na janela de observação
+       (``speaking`` nunca vira ``True``). Detectado o silêncio, o
+       Prism é descartado na sessão e o próximo backend fala o
+       mesmo texto. Leitor de tela via Prism em geral não suporta
+       ``speaking``: ali o sucesso reportado é aceito (falar por
+       cima do leitor para "confirmar" dobraria a voz) e fica no
+       log. ``ETERNAL_CART_PRISM_FIRST`` é aceita e ignorada (já é
+       o padrão); ``ETERNAL_CART_VOICE_BACKEND=espeak|spd|prism``
+       força um backend para a frente (diagnóstico/escape).
+    - **Windows** (Prism indisponível/falhou/silêncio detectado):
+      1. ``accessible_output2``
       (``"accessible_output2"``) -- fala pelo **NVDA** quando ele está
       rodando, com a voz, velocidade e volume que o jogador configurou
       no leitor, e cai para a SAPI quando o NVDA está fechado; 2.
       ``pyttsx3``; 3. ``espeak-ng``/``espeak``; 4. SAPI via PowerShell
       (``"sapi"``); 5. silêncio (``"none"``).
-    - **Linux** (sem Prism): 1. **speech-dispatcher**
+    - **Linux** (Prism indisponível/falhou/silêncio detectado):
+      1. **speech-dispatcher**
       (``"speech-dispatcher"``): o comando ``spd-say -w`` se ele
       existir, senão o módulo ``speechd``. É o serviço de voz que o
       **Orca** usa, então a fala sai pelo sintetizador que o jogador já
@@ -1956,11 +1970,12 @@ class Speech:
       instantâneo ou timeout) cai para o próximo backend **na mesma
       fala**, em geral o ``espeak-ng``. 2. ``espeak-ng``/``espeak``
       direto (sem servidor no meio; voz garantida se o pacote estiver
-      instalado -- é ``Depends`` do .deb). 3. ``pyttsx3``. 4. Prism e
-      ``accessible_output2`` (não verificáveis; último recurso). 5.
-      silêncio. Toda tentativa vai para ``~/.kart_acessivel/voz.log``;
+      instalado -- é ``Depends`` do .deb). 3. ``pyttsx3``. 4.
+      ``accessible_output2`` (reserva). 5. silêncio. Toda tentativa
+      vai para ``~/.kart_acessivel/voz.log``;
       ``eternal-cart --diagnostico-voz`` testa cada caminho falando
-      uma frase numerada por backend.
+      uma frase numerada por backend, na ordem Prism, spd-say,
+      espeak-ng, pyttsx3.
     - **macOS** (sem Prism): ``accessible_output2``, ``pyttsx3``,
       ``espeak``, ``say``, silêncio.
 
@@ -2122,9 +2137,10 @@ class Speech:
         self._last_say_blocking = True
         # Backends cuja fala já foi CONFIRMADA nesta sessão (comando
         # bloqueante que terminou em tempo plausível). Backend não
-        # confirmado tem coleira mais curta (timeout) e, no Linux,
-        # backend não verificável (Prism/accessible_output2) nem entra
-        # na frente dos verificáveis. Ver comentário no topo da seção.
+        # confirmado tem coleira mais curta (timeout). O Prism vem
+        # primeiro mesmo sem confirmação possível no leitor; no motor
+        # do sistema, a primeira fala passa pela detecção de silêncio
+        # (ver _prism_silent_detected) e, confirmada, não repete.
         self._verified_backends = set()
         self._last_voice_error = ""
         # Interrupções seguidas de um spd-say ainda não confirmado:
@@ -2151,6 +2167,14 @@ class Speech:
         # backend utilizável, nada falado): nesse caso ele não é
         # descartado e é tentado de novo no próximo anúncio.
         self._prism_creation_failed = False
+        # Silêncio do Prism já descartado nesta sessão: True quando o
+        # motor do sistema via Prism entrou em fala (speaking=True)
+        # ou bloqueou pelo tempo plausível da fala. A detecção só
+        # roda até confirmar uma vez; depois o Prism fala direto.
+        self._prism_verified = False
+        # features.supports_is_speaking do backend escolhido (None =
+        # ainda não sabemos / backend sem features).
+        self._prism_supports_is_speaking = None
         # Pedidos de parar a fala do Prism (interrupt/stop). Quem executa
         # o stop() é a thread de voz (dona do backend), nunca a thread
         # do jogo chamando o backend ao mesmo tempo que ela fala.
@@ -2195,40 +2219,31 @@ class Speech:
         if self._say_command_name:
             candidates["say"] = True
         # Ordem dos backends (exclusivos: o primeiro que falar, fala
-        # sozinho). No Windows o Prism continua primeiro (NVDA/JAWS ->
-        # SAPI, caminho principal e testado pelo jogador). No Linux a
-        # ordem inverteu na correção de 24/12/2026 (segunda ocorrência
-        # do jogo mudo): o Prism embutido no .deb escolhia um backend
-        # que reportava sucesso sem produzir som (Orca antigo ou
-        # speech-dispatcher próprio com saída muda) e bloqueava todos
-        # os fallbacks -- spd-say -w/espeak-ng nunca eram tentados.
-        # Como a fala do Prism/accessible_output2 não é verificável
-        # (output() retorna None falando ou não), no Linux eles são
-        # ÚLTIMO recurso: primeiro os verificáveis -- spd-say -w (a
-        # mesma voz/sintetizador que o Orca usa, com descarte
-        # detectável pelo tempo) e espeak-ng direto (sem servidor no
-        # meio). Sem spd-say e sem espeak-ng (ex.: dpkg -i sem
-        # resolver os Depends), o Prism volta a ser tentado: melhor
-        # uma chance de voz que silêncio garantido.
-        # ETERNAL_CART_PRISM_FIRST=1 restaura o Prism primeiro no
-        # Linux; ETERNAL_CART_VOICE_BACKEND=espeak|spd|prism|...
+        # sozinho). Prism PRIMEIRO no Windows e no Linux
+        # (26/12/2026): é o caminho do leitor do jogador
+        # (NVDA/JAWS/Orca) e, sem leitor, do motor do sistema
+        # (SAPI/Speech Dispatcher). Fallback só assume quando o
+        # Prism está indisponível, falha ao falar ou o silêncio é
+        # detectado (ver _say_prism). Atrás dele, no Linux, os
+        # verificáveis spd-say -w (a voz do Orca, com descarte
+        # detectável pelo tempo) e espeak-ng direto, depois
+        # pyttsx3 e accessible_output2; no Windows,
+        # accessible_output2 (NVDA/SAPI), pyttsx3, espeak e SAPI.
+        # ETERNAL_CART_PRISM_FIRST é aceita e ignorada (já é o
+        # padrão); ETERNAL_CART_VOICE_BACKEND=espeak|spd|prism|...
         # força um backend para a frente (diagnóstico/escape).
         if on_linux:
-            order = []
+            order = ["prism"]
             if self._spd_say:
                 # Só o comando spd-say -w é verificável; o módulo
                 # speechd só enfileira (sucesso mesmo descartando),
                 # então speech-dispatcher sem spd-say entra depois
-                # dos verificáveis, junto dos não verificáveis.
+                # de espeak/pyttsx3, junto das reservas.
                 order.append("speech-dispatcher")
             order += ["espeak", "pyttsx3"]
             if not self._spd_say:
                 order.append("speech-dispatcher")
-            order += ["prism", "accessible_output2", "sapi", "say"]
-            if os.environ.get("ETERNAL_CART_PRISM_FIRST", "").strip(
-            ).lower() in ("1", "true", "sim", "yes"):
-                order.remove("prism")
-                order.insert(0, "prism")
+            order += ["accessible_output2", "sapi", "say"]
         else:
             order = ["prism", "accessible_output2", "speech-dispatcher",
                      "pyttsx3", "espeak", "sapi", "say"]
@@ -2911,18 +2926,21 @@ class Speech:
         if sys.platform.startswith("linux") and not self._spd_say:
             self._spd_say = _find_command("spd-say")
             if self._spd_say and "speech-dispatcher" not in self._backends:
-                # Verificável: entra na frente (antes do Prism, que no
-                # Linux é último recurso por não ser verificável).
-                self._backends.insert(0, "speech-dispatcher")
+                # Reserva verificável: entra logo atrás do Prism
+                # (primeiro), nunca na frente dele.
+                at = 1 if self._backends[:1] == ["prism"] else 0
+                self._backends.insert(at, "speech-dispatcher")
                 _voice_log("spd-say apareceu: %s" % self._spd_say)
         if not self._espeak_command:
             self._espeak_command = _find_command("espeak-ng") or \
                 _find_command("espeak")
             if self._espeak_command and "espeak" not in self._backends:
-                # Antes dos não verificáveis (prism/accessible_output2).
+                # Reserva: atrás de Prism/spd-say, antes de
+                # pyttsx3/accessible_output2 (ordem normal).
                 at = len(self._backends)
                 for pos, name in enumerate(self._backends):
-                    if name in ("prism", "accessible_output2"):
+                    if name in ("pyttsx3", "accessible_output2",
+                                "sapi", "say"):
                         at = pos
                         break
                 self._backends.insert(at, "espeak")
@@ -3034,6 +3052,8 @@ class Speech:
             self._prism_context = None
             self.prism_backend_name = ""
             self.prism_is_screen_reader = None
+            self._prism_verified = False
+            self._prism_supports_is_speaking = None
         elif backend == "accessible_output2":
             with self._lock:
                 self._ao2_output = None
@@ -3048,6 +3068,13 @@ class Speech:
         elif backend == "pyttsx3":
             with self._lock:
                 self._engine = None
+
+    # Janela (s) para o motor do sistema via Prism entrar em fala
+    # (speaking=True) depois de output()/speak() retornar. Só é paga
+    # até a primeira confirmação, e só quando o retorno foi rápido
+    # demais para a fala ter acontecido; speaking=True encerra a
+    # espera na hora.
+    _PRISM_SILENCE_WINDOW = 0.75
 
     def _say_prism(self, text, interrupt=False):
         """Fala pelo Prism (leitor do jogador, senão motor do sistema).
@@ -3064,11 +3091,16 @@ class Speech:
         sem repetir por outra via do próprio Prism.
 
         Falha de criação (``create_best()`` levanta, ex.: ``ValueError``
-        sem nenhum backend utilizável, ou o backend escolhido é mudo --
-        nem leitor nem motor, como clipboard/no-speech) marca
+        sem nenhum backend utilizável, backend mudo -- nem leitor nem
+        motor, como clipboard/no-speech -- ou
+        ``is_supported_at_runtime`` falso) marca
         ``_prism_creation_failed``: nada foi falado, o Prism fica para o
-        próximo anúncio e a reserva fala este texto. Falha falando
-        descarta o Prism para a sessão (ver :meth:`_say`).
+        próximo anúncio (um leitor aberto depois passa a ser usado) e
+        a reserva fala este texto. Falha falando -- exceção, ``False``
+        ou silêncio detectado (ver :meth:`_prism_silent_detected`) --
+        descarta o Prism para a sessão (ver :meth:`_say`) e a reserva
+        fala o mesmo texto: fallback só nesses casos, nunca por cima
+        de um Prism que reportou sucesso sem sinal de silêncio.
         """
         self._prism_creation_failed = False
         backend = self._prism_backend
@@ -3078,6 +3110,15 @@ class Speech:
                 self._prism_creation_failed = True
                 return False
         self._apply_prism_settings(backend)
+        if self._prism_engine_volume_zero(backend):
+            self._last_voice_error = (
+                "prism silencioso detectado: volume do motor em zero "
+                "com volume do jogo %.2f (backend=%r)"
+                % (self._volume, self.prism_backend_name))
+            _voice_log(self._last_voice_error)
+            return False
+        stop_seq = getattr(self, "_prism_stop_seq", 0)
+        started = time.monotonic()
         try:
             output = getattr(backend, "output", None)
             if callable(output):
@@ -3092,16 +3133,110 @@ class Speech:
             else:
                 result = self._prism_speak(backend, text, interrupt)
             # A API real retorna None e levanta em caso de falha;
-            # False explícito também é tratado como falha. ATENÇÃO:
-            # retornar sem erro NÃO confirma que houve som (backend
-            # mudo do Prism faz exatamente isso) -- por isso no Linux
-            # o Prism é último recurso, atrás dos verificáveis.
+            # False explícito também é falha. Retornar sem erro, por
+            # si só, não confirma som -- por isso a detecção de
+            # silêncio abaixo, quando o backend permite detectar.
             if result is False:
                 self._last_voice_error = "prism retornou False"
-            return result is not False
+                return False
+            elapsed = time.monotonic() - started
+            if self._prism_silent_detected(backend, text, elapsed,
+                                            stop_seq):
+                self._last_voice_error = (
+                    "prism silencioso detectado: motor %r retornou em "
+                    "%.2fs e nunca entrou em fala (speaking) para "
+                    "texto de %d caracteres; fallback assume"
+                    % (self.prism_backend_name, elapsed, len(text)))
+                _voice_log(self._last_voice_error)
+                return False
+            return True
         except Exception as exc:
             self._last_voice_error = "prism: %r" % (exc,)
             return False
+
+    def _prism_engine_volume_zero(self, backend):
+        """``True`` se o motor do sistema via Prism está mudo no volume.
+
+        Só para motor de fala (leitor manda no próprio volume e em
+        geral nem expõe a propriedade), só quando o volume do jogo
+        está acima de zero -- volume zero pedido pelo jogador é
+        silêncio intencional, não falha -- e só com leitura que
+        funciona: propriedade ausente/quebrada não condena o Prism.
+        ``_apply_prism_settings`` já tentou aplicar o volume do jogo
+        antes desta leitura.
+        """
+        if self.prism_is_screen_reader or self._volume <= 0:
+            return False
+        try:
+            volume = backend.volume
+        except Exception:
+            return False
+        try:
+            return float(volume) <= 0.0
+        except (TypeError, ValueError):
+            return False
+
+    def _prism_silent_detected(self, backend, text, elapsed, stop_seq=0):
+        """``True`` só com silêncio detectado do motor via Prism.
+
+        Detectável é estreito de propósito, para nunca falar por cima
+        do leitor nem dobrar a voz: só motor de fala do sistema
+        (``prism_is_screen_reader is False``), só com
+        ``supports_is_speaking``, só até a primeira confirmação da
+        sessão, só para texto cuja fala estimada passa de 1 s e só
+        quando ``output()``/``speak()`` retornou rápido demais para
+        ter falado. Aí observamos ``speaking`` por até
+        ``_PRISM_SILENCE_WINDOW``: virar ``True`` confirma a fala
+        (e marca o Prism verificado); nunca virar é o silêncio
+        detectado. ``speaking`` que levanta (não implementado na
+        prática) ou um pedido de parar no meio da observação
+        encerram a detecção sem condenar o Prism. Retorno que
+        bloqueou por tempo plausível também confirma: o motor
+        falou (ou esperou na fila dele) antes de retornar.
+        """
+        if getattr(self, "_prism_verified", False):
+            return False
+        if self.prism_is_screen_reader is not False:
+            return False
+        if self._volume <= 0:
+            return False
+        supports = getattr(self, "_prism_supports_is_speaking", None)
+        if supports is None:
+            try:
+                supports = getattr(backend.features,
+                                   "supports_is_speaking", None)
+            except Exception:
+                supports = None
+            self._prism_supports_is_speaking = supports
+        if supports is not True:
+            return False
+        chars_per_second = max(6.0, self._rate * 6.0 / 60.0)
+        estimate = len(text) / chars_per_second
+        if estimate < 1.0:
+            return False
+        if elapsed >= max(0.4, estimate * 0.35):
+            self._prism_verified = True
+            _voice_log(
+                "prism confirmado: motor %r bloqueou %.2fs em fala "
+                "de ~%.1fs" % (self.prism_backend_name, elapsed,
+                               estimate))
+            return False
+        deadline = time.monotonic() + self._PRISM_SILENCE_WINDOW
+        while True:
+            if getattr(self, "_prism_stop_seq", 0) != stop_seq:
+                return False  # interrompido: não é silêncio, é corte
+            try:
+                if backend.speaking:
+                    self._prism_verified = True
+                    _voice_log(
+                        "prism confirmado: motor %r entrou em fala "
+                        "(speaking=True)" % (self.prism_backend_name,))
+                    return False
+            except Exception:
+                return False  # speaking indisponível na prática
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(0.02)
 
     @staticmethod
     def _prism_speak(backend, text, interrupt):
@@ -3116,10 +3251,13 @@ class Speech:
         Roda na thread de voz. Qualquer exceção (sem backend, leitor
         fechado, biblioteca nativa quebrada) vira ``None`` -- nunca
         crash. Backend mudo (features sem ``is_screen_reader`` nem
-        ``is_speech_engine``, como clipboard/no-speech, ou sem suporte
-        a fala) é rejeitado: aceitar seria "falar" em silêncio e nunca
-        cair para a reserva. Sem ``features`` (versão antiga/fake
-        simples), aceitamos e deixamos o ``speak`` decidir.
+        ``is_speech_engine``, como clipboard/no-speech, nome
+        clipboard/no-speech, sem suporte a fala, ou
+        ``is_supported_at_runtime`` falso: o leitor/motor não está
+        disponível agora) é rejeitado como indisponível: aceitar
+        seria "falar" em silêncio e nunca cair para a reserva. Sem
+        ``features`` (versão antiga/fake simples), aceitamos e
+        deixamos o ``speak`` decidir.
         """
         try:
             if self._prism_context is None:
@@ -3127,29 +3265,51 @@ class Speech:
             backend = self._prism_context.create_best()
             if backend is None:
                 return None
+            name = getattr(backend, "name", "")
+            name = str(name) if name else ""
             features = getattr(backend, "features", None)
             is_reader = getattr(features, "is_screen_reader", None)
             is_engine = getattr(features, "is_speech_engine", None)
             if is_reader is not None or is_engine is not None:
                 if not is_reader and not is_engine:
                     self._last_voice_error = (
-                        "prism escolheu backend mudo (nome=%r)"
-                        % (getattr(backend, "name", ""),))
+                        "prism indisponivel: backend mudo (nome=%r)"
+                        % (name,))
                     _voice_log(self._last_voice_error)
                     return None  # mudo: clipboard/no-speech
                 self.prism_is_screen_reader = bool(is_reader)
+            if name.strip().lower() in ("clipboard", "no speech",
+                                        "no-speech", "nospeech"):
+                self.prism_is_screen_reader = None
+                self._last_voice_error = (
+                    "prism indisponivel: backend mudo (nome=%r)"
+                    % (name,))
+                _voice_log(self._last_voice_error)
+                return None
+            if getattr(features, "is_supported_at_runtime",
+                       None) is False:
+                self.prism_is_screen_reader = None
+                self._last_voice_error = (
+                    "prism indisponivel: backend %r sem suporte em "
+                    "tempo de execucao (leitor/motor ausente)"
+                    % (name,))
+                _voice_log(self._last_voice_error)
+                return None
             if getattr(features, "supports_speak", None) is False and \
                     getattr(features, "supports_output", None) is False:
                 self.prism_is_screen_reader = None
                 self._last_voice_error = "prism sem suporte a fala"
                 return None
-            name = getattr(backend, "name", "")
-            self.prism_backend_name = str(name) if name else ""
+            self._prism_supports_is_speaking = getattr(
+                features, "supports_is_speaking", None)
+            self.prism_backend_name = name
             self._prism_backend = backend
             _voice_log(
                 "prism backend escolhido: nome=%r leitor=%s motor=%s "
-                "(fala do prism nao e verificavel)"
-                % (self.prism_backend_name, is_reader, is_engine))
+                "supports_is_speaking=%s runtime=%s"
+                % (self.prism_backend_name, is_reader, is_engine,
+                   self._prism_supports_is_speaking,
+                   getattr(features, "is_supported_at_runtime", None)))
             self._pick_prism_portuguese_voice(backend)
             return backend
         except Exception as exc:
@@ -3161,6 +3321,7 @@ class Speech:
             self._prism_backend = None
             self.prism_backend_name = ""
             self.prism_is_screen_reader = None
+            self._prism_supports_is_speaking = None
             return None
 
     def _pick_prism_portuguese_voice(self, backend):
@@ -3676,14 +3837,20 @@ def diagnosticar_voz(falar=True):
 
     Pensado para o jogador cego (ou quem ajuda ele) rodar no terminal:
     ``eternal-cart --diagnostico-voz``. Cada backend fala uma frase
-    numerada própria, então dá para saber pelo ouvido qual caminho
-    funciona: teste 1 = spd-say -w (speech-dispatcher, a voz do
-    Orca), teste 2 = espeak-ng direto, teste 3 = Prism (leitor).
-    ``ok`` é ``True`` se algum backend VERIFICÁVEL (spd-say em tempo
-    plausível ou espeak-ng com código 0) funcionou -- o Prism sozinho
-    não conta, porque ele reporta sucesso mesmo falando em silêncio.
-    Tudo também vai para ``~/.kart_acessivel/voz.log``. Não precisa
-    de pygame nem abre janela.
+    numerada própria, na mesma ordem do jogo, então dá para saber pelo
+    ouvido qual caminho funciona: teste 1 = Prism (leitor do jogador
+    ou motor do sistema), teste 2 = spd-say -w (speech-dispatcher, a
+    voz do Orca, no Linux), teste 3 = espeak-ng direto, teste 4 =
+    pyttsx3 (quando instalado). Entre um teste e outro esperamos a
+    fala terminar (``speaking`` do Prism quando ele suporta; senão o
+    tempo estimado da frase) para os testes não falarem juntos.
+    ``ok`` é ``True`` se algum caminho funcionou: Prism aceito sem
+    silêncio detectado (no leitor, sem confirmação de som possível;
+    no motor, com a detecção de silêncio do jogo) ou fallback
+    verificável (spd-say em tempo plausível, espeak-ng/pyttsx3 sem
+    erro). Tudo também vai para ``~/.kart_acessivel/voz.log``. Não
+    precisa de pygame nem abre janela, e não lê nem grava a escolha
+    de acessibilidade salva.
     """
     lines = []
 
@@ -3696,6 +3863,7 @@ def diagnosticar_voz(falar=True):
         "linux") else None
     espeak = _find_command("espeak-ng") or _find_command("espeak")
     prism_module = Speech._import_prism()
+    pyttsx3_module = Speech._import_pyttsx3()
     report("Eternal Cart - diagnostico de voz")
     report("plataforma=%s congelado=%s" % (
         sys.platform, bool(getattr(sys, "frozen", False))))
@@ -3705,14 +3873,18 @@ def diagnosticar_voz(falar=True):
         "sim" if os.environ.get("DBUS_SESSION_BUS_ADDRESS") else "nao"))
     if repairs:
         report("ambiente reparado: %s" % "; ".join(repairs))
-    report("spd-say=%s espeak=%s prism=%s" % (
+    report("ordem do jogo: prism primeiro; fallback spd-say/espeak/"
+           "pyttsx3 so se o prism estiver indisponivel, falhar ou o "
+           "silencio for detectado")
+    report("prism=%s spd-say=%s espeak=%s pyttsx3=%s" % (
+        "sim" if prism_module is not None else "nao",
         spd_say or "NAO ENCONTRADO", espeak or "NAO ENCONTRADO",
-        "sim" if prism_module is not None else "nao"))
+        "sim" if pyttsx3_module is not None else "nao"))
     log_path = voice_log_path()
     report("log da voz: %s" % (log_path or "desligado"))
     if sys.platform.startswith("linux") and not spd_say and not espeak:
-        report("FALTAM os pacotes de voz. Instale com: sudo apt "
-               "install speech-dispatcher espeak-ng")
+        report("FALTAM os pacotes de voz de reserva. Instale com: "
+               "sudo apt install speech-dispatcher espeak-ng")
         report("Ou reinstale o jogo resolvendo as dependencias: "
                "sudo apt install ./eternal-cart_*.deb")
     speech = Speech.__new__(Speech)
@@ -3726,18 +3898,65 @@ def diagnosticar_voz(falar=True):
     speech._last_voice_error = ""
     speech._command = spd_say or espeak
     speech._backends = []
-    verified_ok = False
+    speech._prism_module = prism_module
+    speech._prism_context = None
+    speech._prism_backend = None
+    speech.prism_backend_name = ""
+    speech.prism_is_screen_reader = None
+    speech._prism_creation_failed = False
+    speech._prism_verified = False
+    speech._prism_supports_is_speaking = None
+    speech._prism_stop_seq = 0
+    speech._prism_stop_done_seq = 0
+    speech._pyttsx3 = pyttsx3_module
+    speech._pyttsx3_failed = False
+    speech._engine = None
+    any_ok = False
+    # Teste 1: Prism, o caminho principal nos dois sistemas.
+    if prism_module is None:
+        report("teste 1 (prism/leitor): NAO INSTALADO "
+               "(pip install prismatoid); o jogo usa o fallback")
+    elif not falar:
+        report("teste 1 (prism/leitor): nao executado (falar=False)")
+    else:
+        report("teste 1 (prism/leitor): falando agora...")
+        phrase = ("Teste um do Eternal Cart: Prism, pelo leitor de "
+                  "tela ou pelo motor de fala do sistema. Se voce "
+                  "ouviu esta frase, este caminho funciona.")
+        started = time.monotonic()
+        ok = speech._say_prism(phrase, interrupt=True)
+        elapsed = time.monotonic() - started
+        report("prism: backend=%r leitor=%s supports_is_speaking=%s "
+               "confirmado=%s" % (
+                   speech.prism_backend_name,
+                   speech.prism_is_screen_reader,
+                   speech._prism_supports_is_speaking,
+                   speech._prism_verified))
+        if ok:
+            report("teste 1 (prism/leitor): OK em %.1fs%s" % (
+                elapsed,
+                " (fala confirmada pelo motor)"
+                if speech._prism_verified else
+                " (enviado ao leitor/motor, sem confirmacao de som "
+                "possivel; silencio nao detectado)"))
+            any_ok = True
+            _wait_prism_utterance(speech, phrase)
+        else:
+            report("teste 1 (prism/leitor): FALHOU em %.1fs %s "
+                   "(o jogo cairia para o fallback nesta fala)"
+                   % (elapsed, speech._last_voice_error or ""))
+    # Testes 2 e 3: fallbacks verificáveis, na ordem do jogo.
     tests = []
     if spd_say:
         tests.append((
-            "teste 1 (spd-say, a voz do Orca)", spd_say,
-            "Teste um do Eternal Cart: speech dispatcher, a voz que "
-            "o Orca usa. Se voce ouviu esta frase, este caminho "
+            "teste 2 (spd-say, a voz do Orca)", spd_say,
+            "Teste dois do Eternal Cart: speech dispatcher, a voz "
+            "que o Orca usa. Se voce ouviu esta frase, este caminho "
             "funciona."))
     if espeak:
         tests.append((
-            "teste 2 (espeak-ng direto)", espeak,
-            "Teste dois do Eternal Cart: espeak direto, sem "
+            "teste 3 (espeak-ng direto)", espeak,
+            "Teste tres do Eternal Cart: espeak direto, sem "
             "servidor no meio. Se voce ouviu esta frase, este "
             "caminho funciona."))
     for label, command, phrase in tests:
@@ -3751,40 +3970,50 @@ def diagnosticar_voz(falar=True):
         report("%s: %s em %.1fs %s" % (
             label, "OK" if ok else "FALHOU", elapsed,
             speech._last_voice_error or ""))
-        verified_ok = verified_ok or ok
-    if prism_module is not None:
-        try:
-            context = prism_module.Context()
-            backend = context.create_best()
-            features = getattr(backend, "features", None)
-            report("prism: backend=%r leitor=%s motor=%s (sucesso do "
-                   "prism nao confirma som)" % (
-                       getattr(backend, "name", ""),
-                       getattr(features, "is_screen_reader", None),
-                       getattr(features, "is_speech_engine", None)))
-            if falar and backend is not None:
-                report("teste 3 (prism/leitor): falando agora...")
-                phrase = ("Teste tres do Eternal Cart: Prism, pelo "
-                          "leitor de tela. Se voce ouviu esta frase, "
-                          "este caminho funciona.")
-                output = getattr(backend, "output", None)
-                try:
-                    if callable(output):
-                        output(phrase, interrupt=True)
-                    else:
-                        backend.speak(phrase, interrupt=True)
-                except TypeError:
-                    (output or backend.speak)(phrase)
-                time.sleep(6.0)
-                report("teste 3 (prism/leitor): enviado, sem "
-                       "confirmacao possivel")
-        except Exception as exc:
-            report("prism: FALHOU ao criar backend: %r" % (exc,))
+        any_ok = any_ok or ok
+    # Teste 4: pyttsx3, quando instalado.
+    if pyttsx3_module is not None:
+        if not falar:
+            report("teste 4 (pyttsx3): nao executado (falar=False)")
+        else:
+            report("teste 4 (pyttsx3): falando agora...")
+            phrase = ("Teste quatro do Eternal Cart: pyttsx3. Se "
+                      "voce ouviu esta frase, este caminho funciona.")
+            started = time.monotonic()
+            ok = speech._say_pyttsx3(phrase)
+            elapsed = time.monotonic() - started
+            report("teste 4 (pyttsx3): %s em %.1fs"
+                   % ("OK" if ok else "FALHOU", elapsed))
+            any_ok = any_ok or ok
     report("resultado: %s" % (
-        "voz verificavel OK (o jogo deve falar)" if verified_ok else
-        "NENHUM caminho verificavel funcionou; veja as linhas acima "
-        "e o log"))
-    return lines, verified_ok
+        "voz OK (o jogo deve falar; o caminho principal e o teste 1, "
+        "prism)" if any_ok else
+        "NENHUM caminho de voz funcionou; veja as linhas acima e o log"))
+    return lines, any_ok
+
+
+def _wait_prism_utterance(speech, phrase):
+    """Espera a frase do Prism terminar antes do próximo teste.
+
+    Com ``speaking`` suportado, espera ele voltar a ``False`` (teto:
+    estimativa da frase + 3 s). Sem suporte (leitor de tela), espera
+    a duração estimada da frase, para o teste seguinte não falar por
+    cima do leitor. Nunca lança.
+    """
+    estimate = len(phrase) / max(6.0, speech._rate * 6.0 / 60.0)
+    backend = speech._prism_backend
+    if backend is not None and \
+            speech._prism_supports_is_speaking is True:
+        deadline = time.monotonic() + estimate + 3.0
+        while time.monotonic() < deadline:
+            try:
+                if not backend.speaking:
+                    return
+            except Exception:
+                break
+            time.sleep(0.05)
+        return
+    time.sleep(min(8.0, estimate))
 
 
 # ---------------------------------------------------------------------------

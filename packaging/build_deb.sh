@@ -44,14 +44,16 @@
 #   ./arquivo.deb` resolve e instala os dois; `dpkg -i` sozinho lista
 #   o que falta, como com qualquer dependencia. Se o prismatoid
 #   (Prism) estiver no Python de build, ele tambem vai embutido no
-#   bundle, mas no Linux ele e ULTIMO recurso de voz: o output()
-#   dele reporta sucesso mesmo falando em silencio (backend mudo) e
-#   bloqueava spd-say/espeak -- foi a segunda ocorrencia do jogo
-#   mudo no Ubuntu/Orca, ja com spd-say -w + Depends no pacote. A
-#   voz principal no Linux e spd-say -w (verificavel) com fallback
-#   espeak-ng direto, ambos garantidos pelos Depends; o Prism so
-#   fala se os dois faltarem. Diagnostico: eternal-cart
-#   --diagnostico-voz e ~/.kart_acessivel/voz.log.
+#   bundle e e a voz PRINCIPAL tambem no Linux (26/12/2026): Orca
+#   ou, sem Orca, Speech Dispatcher. O fallback spd-say -w /
+#   espeak-ng direto (ambos garantidos pelos Depends) so assume se
+#   o Prism estiver indisponivel, falhar ou o silencio for
+#   detectado (backend mudo, is_supported_at_runtime falso, volume
+#   zero do motor, motor com supports_is_speaking que nunca entra
+#   em fala) -- foi o silencio sem deteccao que causou a segunda
+#   ocorrencia do jogo mudo no Ubuntu/Orca (24/12/2026).
+#   Diagnostico: eternal-cart --diagnostico-voz (teste 1 Prism,
+#   2 spd-say, 3 espeak-ng, 4 pyttsx3) e ~/.kart_acessivel/voz.log.
 # - SERVIDOR continua como antes, de proposito: ele usa so a
 #   biblioteca padrao, entao o .deb dele segue Architecture: all com
 #   Depends: python3 (>= 3.10) - roda em qualquer arquitetura/VPS e
@@ -180,7 +182,7 @@ build_bundle() {
         echo "Prism (prismatoid) encontrado: embutindo no bundle."
     else
         echo "Aviso: prismatoid nao esta no Python de build; o bundle" >&2
-        echo "sai sem Prism e a voz usa spd-say/espeak-ng (Depends)." >&2
+        echo "sai sem Prism e a voz usa o fallback spd-say/espeak-ng (Depends)." >&2
         echo "Para embutir: $PYTHON -m pip install prismatoid" >&2
     fi
     args+=("$ROOT_DIR/main.py")
@@ -327,7 +329,7 @@ compute_client_depends() {
 
 CLIENT_DEPENDS="$(compute_client_depends "$BUNDLE_DIR")"
 # Voz do jogo como Depends (ver cabecalho): speech-dispatcher fornece
-# o spd-say (servico que o Orca usa) e espeak-ng e o fallback direto
+# o spd-say (servico que o Orca usa) e espeak-ng sao o fallback direto
 # quando o speech-dispatcher falha/descarta a fala. Sem os dois
 # garantidos na instalacao, o jogador cego abre o jogo em silencio.
 for voice_pkg in speech-dispatcher espeak-ng; do
@@ -574,8 +576,8 @@ write_control "$CLIENT_STAGE" "eternal-cart" "$ARCH" \
  recomendacoes: sem elas o jogo abriria sem falar nada).
  Instala o comando eternal-cart. A configuracao do jogador fica em
  ~/.kart_acessivel/config.json e nao e apagada ao desinstalar. Se a
- voz nao sair, rode eternal-cart --diagnostico-voz (testa spd-say,
- espeak-ng e o leitor falando uma frase numerada por caminho) e veja
+ voz nao sair, rode eternal-cart --diagnostico-voz (testa Prism,
+ spd-say e espeak-ng falando uma frase numerada por caminho) e veja
  ~/.kart_acessivel/voz.log."
 
 build_package "$CLIENT_STAGE" "eternal-cart" "$ARCH"

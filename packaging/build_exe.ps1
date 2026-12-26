@@ -31,10 +31,14 @@
 #   unico .exe pequeno e o formato mais pratico para copiar para
 #   outro computador e rodar com argumentos. A saida no console e
 #   justamente o que o operador precisa ouvir/ler.
-# - Voz opcional (accessible-output2, pyttsx3): tenta instalar e
-#   embutir com --collect-all (inclui as DLLs do NVDA/SAPI). Se a
-#   instalacao falhar, o build continua sem elas e o jogo usa os
-#   fallbacks ja previstos no codigo.
+# - Voz: Prism primeiro (prismatoid, modulo prism: NVDA/JAWS ou
+#   SAPI), com accessible-output2/pyttsx3 de reserva. Tenta instalar
+#   e embutir com --collect-all (inclui as DLLs do NVDA/SAPI e a
+#   extensao nativa do Prism em prism/_native). Se a instalacao de
+#   algum opcional falhar, o build continua sem ele e o jogo usa os
+#   fallbacks ja previstos no codigo -- mas o prismatoid e tentado
+#   em etapa propria, para uma falha dos outros nao derrubar o
+#   caminho principal de voz do pacote.
 
 [CmdletBinding()]
 param(
@@ -87,18 +91,27 @@ if (-not $SkipDependencyInstall) {
     Invoke-Checked "Instalando PyInstaller e Pillow (ferramentas de build)" $Python @(
         "-m", "pip", "install", "pyinstaller>=6,<7", "pillow")
 
-    # Voz opcional: nao pode quebrar o build.
+    # Voz principal: Prism (prismatoid). Etapa propria: nao pode
+    # quebrar o build, mas tambem nao pode cair junto com os outros
+    # opcionais -- sem ele o pacote perde NVDA/JAWS via Prism.
     Write-Host ""
-    Write-Host "=== Tentando instalar a voz opcional (accessible-output2, pyttsx3) ==="
+    Write-Host "=== Tentando instalar o Prism (prismatoid, voz principal) ==="
+    & $Python -m pip install "prismatoid"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "prismatoid nao instalado; o jogo sera empacotado sem Prism e usara accessible-output2/pyttsx3/SAPI."
+    }
+    # Voz opcional de reserva: nao pode quebrar o build.
+    Write-Host ""
+    Write-Host "=== Tentando instalar a voz de reserva (accessible-output2, pyttsx3) ==="
     & $Python -m pip install "accessible-output2>=0.17" "pyttsx3"
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Voz opcional nao instalada; o jogo sera empacotado sem ela e usara os fallbacks do codigo."
+        Write-Warning "Voz de reserva nao instalada; o jogo sera empacotado sem ela e usara os fallbacks do codigo."
     }
 }
 
 # Quais pacotes opcionais estao realmente importaveis agora?
 $CollectArgs = @()
-foreach ($optional in @("accessible_output2", "pyttsx3")) {
+foreach ($optional in @("prism", "cffi", "accessible_output2", "pyttsx3")) {
     & $Python -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('$optional') else 1)"
     if ($LASTEXITCODE -eq 0) {
         Write-Host "Pacote opcional incluido no build: $optional"
@@ -106,6 +119,22 @@ foreach ($optional in @("accessible_output2", "pyttsx3")) {
     } else {
         Write-Warning "Pacote opcional ausente, build segue sem ele: $optional"
     }
+}
+
+# Extensao nativa do Prism: o --collect-all prism sozinho pode nao
+# alcancar prism/_native/_prism_cffi*.pyd nem prism.dll (mesmo
+# problema ja visto no .deb Linux); adiciona explicitamente quando
+# o prismatoid esta no Python de build.
+$PrismNativeArgs = @()
+$prismNativeDir = & $Python -c "import os, prism; print(os.path.join(os.path.dirname(prism.__file__), '_native'))" 2>$null
+if ($LASTEXITCODE -eq 0 -and $prismNativeDir -and (Test-Path $prismNativeDir)) {
+    foreach ($native in Get-ChildItem $prismNativeDir -File |
+             Where-Object { $_.Name -like "_prism_cffi*.pyd" -or $_.Name -eq "prism.dll" }) {
+        Write-Host "Binario nativo do Prism incluido: $($native.Name)"
+        $PrismNativeArgs += @("--add-binary", "$($native.FullName);prism/_native")
+    }
+} else {
+    Write-Warning "Prism nao encontrado no Python de build; pacote sai sem ele (fallback accessible-output2/pyttsx3/SAPI)."
 }
 
 # ---------------------------------------------------------------- icone
@@ -149,6 +178,7 @@ if (Test-Path "assets") {
 }
 $ClientArgs += $IconArgs
 $ClientArgs += $CollectArgs
+$ClientArgs += $PrismNativeArgs
 $ClientArgs += @(Join-Path $RootDir "main.py")
 Invoke-Checked "Compilando o jogo com PyInstaller (one-folder, sem console)" $Python $ClientArgs
 
@@ -172,7 +202,7 @@ for candidate in [os.path.join(sys.base_prefix, 'LICENSE.txt'),
         shutil.copy(candidate, os.path.join(dest, 'Python-LICENSE.txt'))
         copied.append('Python')
         break
-for package in ['pygame', 'accessible_output2', 'pyttsx3', 'comtypes']:
+for package in ['pygame', 'prismatoid', 'cffi', 'accessible_output2', 'pyttsx3', 'comtypes']:
     patterns = [
         os.path.join(site, package, 'LICENSE*'),
         os.path.join(site, package, 'COPYING*'),

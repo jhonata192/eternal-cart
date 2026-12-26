@@ -167,8 +167,9 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
-      # O script instala pygame, PyInstaller, Pillow e tenta a voz
-      # opcional (accessible-output2, pyttsx3) sem quebrar o build.
+      # O script instala pygame, PyInstaller, Pillow e tenta a voz:
+      # Prism (prismatoid, principal) e a reserva
+      # (accessible-output2, pyttsx3), sem quebrar o build.
       # O Inno Setup ja vem nos runners windows-latest; se nao vier,
       # o script tenta o Chocolatey.
       - name: Compilar jogo e servidor e gerar zip + instalador

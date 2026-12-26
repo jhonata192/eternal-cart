@@ -1,25 +1,26 @@
-"""Regressão da 2ª ocorrência do jogo mudo no Ubuntu/Orca (24/12/2026).
+"""Prism primeiro no Linux, sem voltar o jogo mudo (24-26/12/2026).
 
-Mesmo com spd-say -w, fallback espeak-ng e Depends de voz no .deb, o
-jogador cego instalou a release nova e ouviu só o título da janela.
-Causa: o bundle embute o Prism (prismatoid instalado no CI) e ele
-vinha primeiro no Linux; ``output()`` retorna sem erro mesmo quando o
-backend escolhido não produz som (Orca antigo ou speech-dispatcher
-próprio com saída muda), bloqueando todos os fallbacks.
+Histórico: na 2ª ocorrência do jogo mudo no Ubuntu/Orca, o Prism
+embutido no .deb vinha primeiro sem detecção de silêncio e
+``output()`` retornava sucesso sem produzir som, bloqueando os
+fallbacks. A correção temporária rebaixou o Prism no Linux. Regra
+atual (26/12/2026): Prism primeiro no Windows e no Linux, e o
+fallback só assume com Prism indisponível, falha ou silêncio
+detectado. Coberto aqui, tudo headless com fakes:
 
-Regra nova coberta aqui, tudo headless com fakes:
-
-- Prism silencioso NÃO bloqueia: no Linux, spd-say -w (verificável)
-  e espeak-ng direto vêm antes; o Prism nem é acionado se eles falam;
+- ordem no Linux: prism, spd-say -w, espeak-ng (depois pyttsx3);
+- Prism (motor) silencioso detectado -- supports_is_speaking, nunca
+  entra em fala -- NÃO bloqueia: spd-say fala a mesma frase e o
+  espeak nem é acionado;
 - spd-say descartando (sai 0 instantâneo) cai para espeak-ng na mesma
-  fala, mesmo com Prism silencioso presente;
+  fala, depois do Prism silencioso detectado;
 - spd-say travado estoura o timeout curto de backend não confirmado
   e cai para espeak-ng na mesma fala (sem repetir o spd travado);
-- sem spd-say e sem espeak-ng (dpkg -i sem deps), o Prism volta a ser
-  tentado como último recurso;
+- sem spd-say e sem espeak-ng, o Prism é tentado (e o silêncio
+  detectado sem fallback não trava nem finge sucesso);
 - log de diagnóstico em arquivo registra ordem, tentativas e erros;
 - ambiente de sessão (HOME/XDG_RUNTIME_DIR/DBUS) é reparado;
-- --diagnostico-voz testa spd/espeak separadamente e reporta;
+- --diagnostico-voz testa prism/spd/espeak separadamente, na ordem;
 - o stop do Prism do interrupt que enfileirou um anúncio não corta
   esse anúncio depois.
 """
@@ -46,15 +47,22 @@ LONG_TEXT = (
 
 
 class FakePrismBackend:
-    """Backend do Prism que 'fala' em silêncio e reporta sucesso."""
+    """Motor do Prism que 'fala' em silêncio e reporta sucesso.
+
+    supports_is_speaking=True e speaking sempre False: é o silêncio
+    detectável que tem de derrubar o Prism para o fallback.
+    """
 
     name = "Speech Dispatcher"
+    speaking = False
 
     class features:
         is_screen_reader = False
         is_speech_engine = True
         supports_speak = True
         supports_output = True
+        supports_is_speaking = True
+        is_supported_at_runtime = True
 
     def __init__(self, record):
         self.record = record
@@ -147,16 +155,22 @@ class VerifiedVoiceLinuxTest(unittest.TestCase):
             {"spd-say": 'echo "spd-say $@" >> @LOG@; sleep 2; exit 0',
              "espeak-ng": 'echo "espeak-ng $@" >> @LOG@; exit 0'},
             prism_record=record)
-        self.assertEqual(speech._backends[0], "speech-dispatcher")
-        self.assertLess(speech._backends.index("espeak"),
-                        speech._backends.index("prism"))
+        # Prism primeiro; fallback atrás, na ordem spd-say, espeak.
+        self.assertEqual(speech._backends,
+                         ["prism", "speech-dispatcher", "espeak"])
         self.speak_forced(speech)
         self.assertTrue(self.wait_for(
             lambda: "speech-dispatcher" in speech._verified_backends))
         self.assertIn("spd-say -w", self.read(log))
         self.assertNotIn("espeak-ng", self.read(log))
-        self.assertEqual(record, [])  # Prism nem foi acionado
-        self.assertIn("backends=speech-dispatcher,espeak,prism",
+        # Prism foi tentado primeiro, o silêncio foi detectado e o
+        # spd-say falou a mesma frase (exclusivo, sem dobrar).
+        self.assertEqual([kind for kind, _ in record],
+                         ["prism-output"])
+        self.assertEqual(speech.backend_name, "speech-dispatcher")
+        self.assertIn("backends=prism,speech-dispatcher,espeak",
+                      self.read(voice_log))
+        self.assertIn("prism silencioso detectado",
                       self.read(voice_log))
 
     def test_spd_discard_and_silent_prism_fall_to_espeak(self):
@@ -168,7 +182,8 @@ class VerifiedVoiceLinuxTest(unittest.TestCase):
         self.speak_forced(speech)
         self.assertTrue(self.wait_for(
             lambda: "espeak-ng" in self.read(log)))
-        self.assertEqual(record, [])
+        self.assertEqual([kind for kind, _ in record],
+                         ["prism-output"])
         self.assertEqual(speech.backend_name, "espeak")
         self.assertIn("descartou", self.read(voice_log))
 
@@ -189,9 +204,11 @@ class VerifiedVoiceLinuxTest(unittest.TestCase):
                 lambda: "espeak-ng" in self.read(log)))
         # O spd travado não é repetido sem voz pt antes do fallback.
         self.assertEqual(self.read(log).count("spd-say"), 1)
+        self.assertEqual([kind for kind, _ in record],
+                         ["prism-output"])
         self.assertIn("timeout", self.read(voice_log))
 
-    def test_prism_is_last_resort_without_spd_and_espeak(self):
+    def test_prism_tried_without_spd_and_espeak(self):
         record = []
         speech, log, voice_log = self.make_speech(
             {}, prism_record=record)
@@ -199,6 +216,10 @@ class VerifiedVoiceLinuxTest(unittest.TestCase):
         self.speak_forced(speech)
         self.assertTrue(self.wait_for(lambda: bool(record)))
         self.assertEqual(record[0][0], "prism-output")
+        # Silêncio detectado e nenhum fallback: não finge sucesso.
+        self.assertTrue(self.wait_for(
+            lambda: speech.backend_name == "none"))
+        self.assertFalse(speech.available)
 
     def test_no_voice_packages_logs_install_hint(self):
         speech, log, voice_log = self.make_speech({})
@@ -270,10 +291,11 @@ class VerifiedVoiceLinuxTest(unittest.TestCase):
             lines, ok = diagnosticar_voz()
         text = "\n".join(lines)
         self.assertTrue(ok)  # espeak verificável funcionou
-        self.assertIn("teste 1", text)
+        self.assertIn("teste 1 (prism/leitor): NAO INSTALADO", text)
+        self.assertIn("teste 2 (spd-say", text)
         self.assertIn("FALHOU", text)  # spd descartou instantâneo
-        self.assertIn("teste 2", text)
-        self.assertIn("voz verificavel OK", text)
+        self.assertIn("teste 3 (espeak-ng direto): OK", text)
+        self.assertIn("resultado: voz OK", text)
 
 
 if __name__ == "__main__":

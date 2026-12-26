@@ -58,10 +58,12 @@ do jogador. O jogo usa PyInstaller *one-folder*: o executável fica
 junto de uma pasta `_internal` com o Python, o pygame, as DLLs de
 áudio/fala e as licenças das bibliotecas (pasta `licenses`). A pasta
 `assets` (imagens) vai junto. Quando a instalação das bibliotecas
-opcionais de voz (`accessible-output2`, para falar pelo NVDA, e
-`pyttsx3`, voz de reserva) funciona no runner, elas são embutidas com
-todas as DLLs; se essa etapa falhar, o build continua sem elas e o
-jogo usa os fallbacks já previstos no código (SAPI etc.).
+de voz funciona no runner, elas são embutidas com todas as DLLs: o
+Prism (`prismatoid`, voz principal: NVDA/JAWS ou SAPI) e as reservas
+`accessible-output2` (NVDA) e `pyttsx3`. Se alguma etapa falhar, o
+build continua sem aquela biblioteca e o jogo usa os fallbacks já
+previstos no código (SAPI etc.) -- o fallback só assume com o Prism
+indisponível, falha ou silêncio detectado.
 
 ### 1. Jogo portátil (`.zip`)
 
@@ -134,7 +136,8 @@ pela internet, permita. O formato das mensagens está no
 O `eternal-cart.exe` (portátil e instalado) é compilado com
 `--windowed`, **sem janela de console**: quem joga com NVDA não fica
 com um console disputando o foco do leitor de tela, e a fala sai pelo
-próprio jogo (NVDA via `accessible-output2`, ou voz de reserva). Erro
+próprio jogo (Prism primeiro: NVDA/JAWS ou SAPI; depois
+`accessible-output2`/`pyttsx3` de reserva). Erro
 inesperado não some em silêncio: o PyInstaller mostra a caixa de
 diálogo padrão do Windows com a mensagem, que o NVDA lê. Em
 compensação, `--help` e `--smoke` não imprimem texto nessa build —
