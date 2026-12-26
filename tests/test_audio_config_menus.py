@@ -1693,24 +1693,42 @@ class StudioRejudgment75Test(unittest.TestCase):
     def test_b2_warmup_grid_positional_and_pinned(self):
         bank, _channels = self.fake_bank()
         bank._warm_sound_cache()
-        # Grade do jogador + baldes posicionais prováveis aquecidos
-        # e fixados (antes toda chave posicional era miss).
+        # Grade do jogador + baldes posicionais aquecidos;
+        # fixados: âncoras do jogador, baldes PERTO inteiros,
+        # âncoras LONGE a cada 0,30 e ré longe. Fixar os 6
+        # baldes prendia 158/160 do LRU (juiz 93); fixar só o
+        # perto evaporava a grade longe na varredura de carga
+        # do jogador, sem âncora para derivar (juiz 94).
         from kart_acessivel.audio import ENGINE_REAL_FILE
-        for bucket in (25, 45, 65):
+        for bucket in bank._POSITIONAL_ENGINE_BUCKETS:
             for factor in bank._POSITIONAL_ENGINE_FACTORS:
                 key = (ENGINE_REAL_FILE, factor, bucket, 0)
                 self.assertIn(key, bank._engine_pcm_cache)
-                self.assertIn(key, bank._pinned_engine_keys)
+                if bank._positional_key_pinned(key):
+                    self.assertIn(key, bank._pinned_engine_keys)
+                else:
+                    self.assertNotIn(key, bank._pinned_engine_keys)
+        self.assertLess(len(bank._pinned_engine_keys),
+                        SoundBank._ENGINE_CACHE_MAX // 2)
         player = {k for k in bank._engine_pcm_cache
                   if len(k) == 4 and k[2] == 0 and k[3] == 0}
         self.assertGreaterEqual(len(player), 26)
-        # Miss posicional não despeja a grade do jogador do LRU.
-        for i in range(200):
-            bank._lru_put(bank._engine_pcm_cache,
-                          (ENGINE_REAL_FILE, 2.0 + i, 65, 0), b"x",
+        near = {k for k in bank._pinned_engine_keys
+                if len(k) == 4 and abs(k[2]) == 12}
+        # Enxurrada de misses não despeja jogador nem perto,
+        # e os passos finos recentes ficam retidos.
+        fine = []
+        for i in range(60):
+            key = (ENGINE_REAL_FILE, round(1.01 + 0.01 * i, 2),
+                   0, i % 3 - 1)
+            fine.append(key)
+            bank._lru_put(bank._engine_pcm_cache, key, b"x",
                           SoundBank._ENGINE_CACHE_MAX,
                           pinned=bank._pinned_engine_keys)
         self.assertTrue(player.issubset(bank._engine_pcm_cache))
+        self.assertTrue(near.issubset(bank._engine_pcm_cache))
+        retained = [k for k in fine if k in bank._engine_pcm_cache]
+        self.assertGreaterEqual(len(retained), 55)
 
     def test_positional_obsolete_generation_discarded(self):
         import threading
@@ -1862,10 +1880,13 @@ class StudioRejudgment75Test(unittest.TestCase):
         from kart_acessivel.audio import MUSIC_GAIN
         # Hierarquia medida em LUFS no canal (juiz 7,8/6,8):
         # corrida media -21,8 LUFS com ganho 0,55, acima do motor
-        # (~-28). Ganho novo derruba ~6,2 dB para ~-28 LUFS,
-        # abaixo do motor normalizado (~-20,5 dB RMS no canal).
+        # (~-28). Juiz 93: a 0,23 o oponente atrás a 35-60 m
+        # ficava sob a cama; ganho 0,21 mede -29,3 LUFS reais
+        # no canal (a fórmula abaixo, ancorada no trecho mais
+        # alto, é pessimista em ~0,9 dB) -- cama audível, ~12 LU
+        # abaixo do motor, sem enterrar o atrás longe.
         race_lufs = -21.8 + 20 * math.log10(MUSIC_GAIN["race"] / 0.55)
-        self.assertGreater(race_lufs, -29.5)
+        self.assertGreater(race_lufs, -30.5)
         self.assertLess(race_lufs, -26.5)
 
 
@@ -2044,11 +2065,12 @@ class StudioRejudgment80Test(unittest.TestCase):
         bank._warm_sound_cache()
         from kart_acessivel.audio import (
             ENGINE_REAL_FILE, ENGINE_REVERSE_FILE)
-        for bucket in (25, 45, 65):
+        for bucket in bank._POSITIONAL_ENGINE_BUCKETS:
             for factor in (1.05, 1.20, 3.15, 3.45):
                 key = (ENGINE_REAL_FILE, factor, bucket, 0)
                 self.assertIn(key, bank._engine_pcm_cache)
-                self.assertIn(key, bank._pinned_engine_keys)
+                if abs(bucket) == 12:
+                    self.assertIn(key, bank._pinned_engine_keys)
             for factor in bank._POSITIONAL_REVERSE_FACTORS:
                 key = (ENGINE_REVERSE_FILE, factor, bucket, 0)
                 self.assertIn(key, bank._engine_pcm_cache)
