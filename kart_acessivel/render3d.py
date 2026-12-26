@@ -3029,6 +3029,21 @@ class Renderer3D:
         self._color_cache.clear()
         self._buffer_cache.clear()
 
+    def _on_pygame_quit(self):
+        """Limpa os caches no ``pygame.quit()`` e arma o próximo registro.
+
+        Os callbacks de ``pygame.register_quit`` são consumidos pelo
+        primeiro ``quit()``: sem resetar ``_quit_registered`` aqui, a
+        sessão seguinte repopula os caches sem hook nenhum, o segundo
+        ``quit()`` não limpa nada e a terceira sessão reutiliza
+        ``Font``/``Surface`` de uma sessão encerrada — segfault
+        confirmado (CI do design v26, nos 4 jobs, ao entrar na corrida
+        do smoke depois dos testes de design). Mesmo padrão do
+        ``art._invalidate_font_cache``.
+        """
+        self.clear_caches()
+        self._quit_registered = False
+
     # -- caches -------------------------------------------------------------
     def _mesh(self, key, builder):
         mesh = self._mesh_cache.get(key)
@@ -3059,6 +3074,10 @@ class Renderer3D:
             lambda: build_scenery_mesh(kind, detail, direction))
 
     def _font(self, pygame, size):
+        if not pygame.font.get_init() and self._font_cache:
+            # Fontes/etiquetas de uma sessão encerrada por fora
+            # (``pygame.font.quit()``): reutilizar daria segfault.
+            self._font_cache.clear()
         font = self._font_cache.get(size)
         if font is None:
             try:
@@ -4570,7 +4589,7 @@ class Renderer3D:
                     "polygons": 0, "fallback": True}
         if not self._quit_registered:
             try:
-                pygame.register_quit(self.clear_caches)
+                pygame.register_quit(self._on_pygame_quit)
                 self._quit_registered = True
             except Exception:
                 pass

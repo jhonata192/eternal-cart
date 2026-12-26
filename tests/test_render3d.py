@@ -861,5 +861,44 @@ class TestPolishRegressionsHeadless(unittest.TestCase):
         self.assertGreater(gold, 5)
 
 
+@unittest.skipIf(pygame is None, "pygame não instalado")
+class TestQuitReinitCycles(unittest.TestCase):
+    """Regressão CI design v26: segfault ao reabrir o pygame.
+
+    Os callbacks de ``pygame.register_quit`` são consumidos pelo
+    primeiro ``quit()``. O renderizador registrava ``clear_caches``
+    sem resetar ``_quit_registered``: a segunda sessão repopulava os
+    caches sem hook, o segundo ``quit()`` não limpava nada e a
+    terceira sessão reutilizava ``Font``/``Surface`` encerrados —
+    segfault nos 4 jobs do CI ao entrar na corrida do smoke depois
+    dos testes de design. Três ciclos init/render/quit têm de limpar
+    os caches em todo ``quit()`` e desenhar em toda sessão.
+    """
+
+    def test_three_quit_reinit_cycles_clear_caches(self):
+        renderer = render3d.Renderer3D()
+        track = get_tracks()[0]
+        try:
+            for cycle in (1, 2, 3):
+                pygame.init()
+                pygame.font.init()
+                surface = pygame.Surface((640, 450))
+                stats = renderer.render(
+                    surface,
+                    _view(track, 0, opponents=[_opponent()]),
+                    quality="medium")
+                self.assertTrue(stats["drawn"], cycle)
+                self.assertTrue(renderer._font_cache, cycle)
+                pygame.quit()
+                self.assertEqual(renderer._font_cache, {}, cycle)
+                self.assertEqual(renderer._sky_cache, {}, cycle)
+                self.assertEqual(renderer._buffer_cache, {}, cycle)
+                self.assertFalse(renderer._quit_registered, cycle)
+        finally:
+            # Restaura a sessão para os testes seguintes do processo.
+            pygame.init()
+            pygame.font.init()
+
+
 if __name__ == "__main__":
     unittest.main()
