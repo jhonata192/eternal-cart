@@ -696,6 +696,41 @@ turbo, tecla de uso ou onde pegar item). Prints de avaliação em
   `tests/test_design_v15.py`.
 
 
+## 11d. Design v16 (correção da reprovação 6,3/10)
+
+- Velocímetro sem colisão: rótulo VELOCIDADE e legenda
+  "zona turbo" (com amostra dourada) na coluna esquerda,
+  número + km/h na direita, barra na base — retângulos
+  disjuntos por construção (`_speed_cluster_layout`, testado
+  até com 4 dígitos). Na v15 o número cobria o rótulo.
+- HUD enxuto, sem redundância: progresso virou faixa fina de
+  marcadores (sem rótulo nem percentual), classificação sem
+  título e item vazio sem painel (o painel só aparece com
+  item/escudo/turbo). Plaquinha do oponente só com o nome:
+  ordinal só na classificação, número do kart só na placa
+  traseira (único por piloto, segmentos finos com respiro
+  para 5/6 não lerem 8).
+- Capacete da corrida igual ao do menu: claro com faixa
+  central larga na cor do piloto descendo as costas e pelo
+  topo, em todos os LODs.
+- Identidade de pista presente na corrida: farol listrado
+  com feixe no horizonte do Circuito do Farol (além do farol
+  3D a cada ~360 m), bancos de neblina e lua maior na Serra
+  da Neblina (névoa começa mais perto, teto de visibilidade
+  preservado). Cartões do menu com mini-cena de cada pista
+  (refletores/árvores, lua/neblina/pinheiros, farol/mar),
+  um foco só na tela (pista salva é selo dourado, sem borda
+  de foco) e nome/selo sempre ajustados à largura do cartão.
+- Contagem compacta no topo-centro (semáforo + número +
+  PREPARE-SE lado a lado, 104 px), sem cobrir grade e pista;
+  placa de curva fincada com poste, base e sombra no
+  acostamento, fora dos painéis do HUD.
+- Prints em `prints-v16/` (21 arquivos: primeira tela, menu
+  e corrida em 1024x720, 800x600, 1280x900 e 50%, qualidade
+  high/SSAA, semente fixa), gerados do jogo real por
+  `tools/gerar_prints_v16.py`. Testes em
+  `tests/test_design_v16.py`.
+
 ## 12. Originalidade
 
 A identidade do Eternal Cart é original deste projeto: nome, símbolo,

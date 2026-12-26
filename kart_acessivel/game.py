@@ -6283,9 +6283,9 @@ class Game:
             # Na v15 era um losango de 104px flutuando no ar, por
             # cima do painel de item/classificacao.
             direction = 1 if curve > 0 else -1
-            cx = width // 2 + direction * 292
-            cy = 302
-            ground_y = cy + 158
+            cx = width // 2 + direction * 312
+            cy = 292
+            ground_y = cy + 108
             pygame.draw.ellipse(self.screen, (6, 8, 18),
                                 (cx - 30, ground_y - 7, 60, 14))
             pygame.draw.rect(self.screen, (52, 58, 72),
@@ -6295,7 +6295,7 @@ class Game:
             pygame.draw.rect(self.screen, (40, 44, 58),
                              (cx - 16, ground_y - 10, 32, 10),
                              border_radius=3)
-            radius = 40
+            radius = 36
             pygame.draw.polygon(self.screen, (250, 205, 45), [
                 (cx, cy - radius), (cx + radius, cy),
                 (cx, cy + radius), (cx - radius, cy)])

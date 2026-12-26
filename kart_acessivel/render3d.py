@@ -678,15 +678,19 @@ def _quad_side(b, side, x, cy, cz, height, length, color, material):
 
 def _digit_quads(b, digit, cx, cy, z, width, height, color):
     """Um dígito de sete segmentos em quads planos (1 face/segmento)."""
-    t = width * 0.21
+    # v16: segmento fino e com respiro entre pecas — com o
+    # segmento grosso da v15, 5 e 6 liam como 8 no print
+    # (numeros "duplicados" do juiz).
+    t = width * 0.17
+    gap = width * 0.045
     layout = {
-        "a": (0, height / 2 - t / 2, width, t),
-        "g": (0, 0, width, t),
-        "d": (0, -height / 2 + t / 2, width, t),
-        "f": (-width / 2 + t / 2, height / 4, t, height / 2),
-        "b": (width / 2 - t / 2, height / 4, t, height / 2),
-        "e": (-width / 2 + t / 2, -height / 4, t, height / 2),
-        "c": (width / 2 - t / 2, -height / 4, t, height / 2),
+        "a": (0, height / 2 - t / 2, width - gap, t),
+        "g": (0, 0, width - gap, t),
+        "d": (0, -height / 2 + t / 2, width - gap, t),
+        "f": (-width / 2 + t / 2, height / 4, t, height / 2 - gap),
+        "b": (width / 2 - t / 2, height / 4, t, height / 2 - gap),
+        "e": (-width / 2 + t / 2, -height / 4, t, height / 2 - gap),
+        "c": (width / 2 - t / 2, -height / 4, t, height / 2 - gap),
     }
     for segment in _SEGMENTS_7[str(digit)]:
         dx, dy, sw, sh = layout[segment]
@@ -719,7 +723,7 @@ def _number_plate(b, number, outline, lod):
     b.box((0, 0.78, -1.43), (0.38, 0.31, 0.04), _WHITE, "placa-numero")
     text = str(number)
     if len(text) == 1:
-        _digit_quads(b, text, 0.0, 0.78, -1.46, 0.17, 0.23, (16, 18, 28))
+        _digit_quads(b, text, 0.0, 0.78, -1.46, 0.20, 0.26, (16, 18, 28))
     else:
         _digit_quads(b, text[0], -0.09, 0.78, -1.46, 0.13, 0.21,
                      (16, 18, 28))
@@ -2631,11 +2635,11 @@ class Renderer3D:
         if mood == "farol":
             # Farol listrado sobre rocha, a esquerda sobre o mar,
             # com feixe varrendo — presente em qualquer trecho.
-            lx = width * 0.17 - parallax * 0.18
-            lx = max(width * 0.08, min(width * 0.30, lx))
+            lx = width * 0.30 - parallax * 0.18
+            lx = max(width * 0.24, min(width * 0.38, lx))
             base_y = horizon + height * 0.045
-            tower_h = height * 0.235
-            tower_w = max(26.0, width * 0.034)
+            tower_h = height * 0.185
+            tower_w = max(22.0, width * 0.027)
             pygame.draw.ellipse(
                 surface, (24, 30, 44),
                 (lx - tower_w * 1.5, base_y - height * 0.018,
@@ -2663,10 +2667,10 @@ class Renderer3D:
             sweep = 0.0 if reduce_motion else math.sin(now * 0.45)
             beam = pygame.Surface((width, height), pygame.SRCALPHA)
             tip_y = lamp_y - height * 0.03 + sweep * height * 0.05
-            pygame.draw.polygon(beam, (255, 236, 170, 52), [
+            pygame.draw.polygon(beam, (255, 236, 170, 34), [
                 (lx, lamp_y - height * 0.04),
-                (lx + width * 0.42, tip_y - height * 0.055),
-                (lx + width * 0.42, tip_y + height * 0.075)])
+                (lx + width * 0.34, tip_y - height * 0.032),
+                (lx + width * 0.34, tip_y + height * 0.044)])
             surface.blit(beam, (0, 0))
             glow_r = int(height * 0.055)
             surface.blit(self._sun_glow(pygame, glow_r, (255, 230, 150)),
@@ -2674,11 +2678,11 @@ class Renderer3D:
         elif mood == "serra":
             # Bancos de neblina atravessando o horizonte, em
             # camadas translucidas com deriva lenta.
-            fog_rgb = tuple(light["fog_color"])
+            fog_rgb = _blend(tuple(light["fog_color"]), (205, 198, 235), 0.55)
             drift_x = 0.0 if reduce_motion else now * 6.0
             for layer, (dy, alpha, thick) in enumerate((
-                    (-0.030, 96, 0.050), (0.012, 122, 0.062),
-                    (0.058, 88, 0.075))):
+                    (-0.030, 128, 0.055), (0.012, 152, 0.068),
+                    (0.058, 112, 0.082))):
                 bank = pygame.Surface((width, height), pygame.SRCALPHA)
                 cy = horizon + height * dy
                 offset = (drift_x * (layer + 1) * 0.6
@@ -2960,7 +2964,7 @@ class Renderer3D:
             # quase nunca estava no quadro e a pista nao tinha
             # identidade. Prioridade no teto de cenario abaixo.
             if sea and world % 360.0 < spacing:
-                placements.append((rel, "lighthouse", -24.0, 0.4, 1.9, 1))
+                placements.append((rel, "lighthouse", -28.0, 0.4, 1.45, 1))
 
         placements.sort(key=lambda item: (item[1] != "lighthouse",
                                           abs(item[0])))
