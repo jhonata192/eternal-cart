@@ -154,7 +154,7 @@ QUALITY_LEVELS = {
                "render_scale": 0.42, "scenery_detail": 18.0,
                "box_detail": 35.0},
     "low": {"draw_distance": 145.0, "step": 5.8, "scenery_spacing": 56.0,
-            "kart_detail": 14.0, "max_scenery": 8, "label_distance": 50.0,
+            "kart_detail": 14.0, "max_scenery": 8, "label_distance": 55.0,
             "label_max": 3, "render_scale": 0.55, "scenery_detail": 26.0,
             "box_detail": 50.0},
     "medium": {"draw_distance": 205.0, "step": 4.2,
@@ -1766,6 +1766,7 @@ def _kart_entry(raw, index, is_player=False):
         "item": _get(raw, "item"),
         "finished": bool(_get(raw, "finished", False)),
         "is_player": is_player,
+        "position": _get(raw, "position"),
     }
 
 
@@ -1820,6 +1821,13 @@ def _normalize_view(view, race, track, track_index, player_id):
     if player is None:
         player = _kart_entry({}, 0, is_player=True)
         fallback = True
+    # Posicao para a plaquinha (v14): da fonte, ou rank por
+    # distancia quando a fonte nao traz.
+    ranked = sorted([player] + opponents,
+                    key=lambda k: -k["distance"])
+    for rank, kart in enumerate(ranked, 1):
+        if not kart.get("position"):
+            kart["position"] = rank
     for pool in raw_pools or []:
         pools.append({"distance": _finite(_get(pool, "distance", 0.0)),
                       "lateral": _clamp(
@@ -1879,9 +1887,13 @@ def _theme_light(theme):
             "night": False}
 
 
+# v14: capacete/lanterna/faixa do pneu emissivos — a identidade
+# do oponente (e o capacete branco do jogador) nao vira cinza
+# de sombra a distancia.
 _EMISSIVE_MATERIALS = frozenset(
     ("placa-numero", "numero", "placa", "seta", "filete",
-     "quadriculado", "quadriculado-claro"))
+     "quadriculado", "quadriculado-claro", "capacete", "lanterna",
+     "pneu-faixa", "capacete-padrao"))
 
 
 class _FaceBatch:
@@ -3053,11 +3065,15 @@ class Renderer3D:
                 x, y, depth = projected
                 if not (-80 < x < width + 80 and -40 < y < height):
                     continue
-                font_size = int(_clamp(camera.focal * 0.4 / depth, 12, 21))
+                # v14: plaquinha legivel a distancia de decisao
+                font_size = int(_clamp(camera.focal * 0.62 / depth, 17, 26))
                 font = self._font(pygame, font_size)
                 if font is None:
                     continue
-                label_key = (kart["name"][:18], font_size)
+                pos = kart.get("position")
+                text_label = (f"{pos}º {kart['name']}" if pos
+                              else kart["name"])[:20]
+                label_key = (text_label, font_size)
                 label = self._font_cache.get(label_key)
                 if label is None:
                     if len(self._font_cache) > 64:
@@ -3065,7 +3081,7 @@ class Renderer3D:
                     label = font.render(label_key[0], True,
                                         (255, 255, 255))
                     self._font_cache[label_key] = label
-                pad_x, pad_y = 7, 3
+                pad_x, pad_y = 9, 4
                 rect = pygame.Rect(
                     x - label.get_width() / 2 - pad_x,
                     y - label.get_height() - pad_y * 2 - 3,
@@ -3083,9 +3099,11 @@ class Renderer3D:
                        for other in placed_rects):
                     continue
                 panel = pygame.Surface(rect.size, pygame.SRCALPHA)
-                panel.fill((10, 14, 36, 205))
+                panel.fill((10, 14, 36, 225))
                 surface.blit(panel, rect.topleft)
-                pygame.draw.rect(surface, _GOLD, rect, width=1,
+                colors = _kart_colors()
+                border = colors[kart["color_index"] % len(colors)]
+                pygame.draw.rect(surface, border, rect, width=2,
                                  border_radius=6)
                 surface.blit(label, (rect.x + pad_x, rect.y + pad_y))
                 placed_rects.append(rect)
