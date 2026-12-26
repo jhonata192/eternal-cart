@@ -54,8 +54,11 @@ não gera essa mensagem.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
+import secrets
 import socket
 import threading
 import time
@@ -103,12 +106,13 @@ _RECONNECT_MARGIN_SECONDS = 15.0
 # servidor quebrado nunca vira retentativa infinita nem segura o
 # jogador em "reconectando" por minutos (janela padrão: 60 s).
 _MAX_RECONNECT_BUDGET_SECONDS = 120.0
-# Orçamento TOTAL do close() (leave + join da receptora +
-# abandon_resume, tudo dentro do mesmo prazo contado do início):
-# fechar o jogo nunca pode travar segundos num servidor morto (no
-# Windows, connect p/ porta fechada espera o timeout inteiro em
-# vez de recusar na hora). Antes o prazo só começava depois do
-# leave, e o total chegava a ~2,6 s.
+# Orçamento TOTAL e DURO do close() (leave confirmado + shutdown +
+# join da receptora + abandon_resume, tudo dentro do mesmo prazo
+# contado do início): fechar o jogo nunca trava além dele, nem com
+# DNS/shutdown/connect patológicos -- essas etapas rodam em threads
+# daemon e o close() volta no prazo (o abandono continua em
+# segundo plano, best-effort). O abandon conecta no IP do par já
+# conhecido (getpeername), sem DNS novo no fechamento.
 _CLOSE_BUDGET_SECONDS = 1.2
 # Ping de medição de latência durante a corrida (estados chegam a
 # 20 Hz, então o ping de ociosidade nunca dispararia sozinho).
@@ -225,6 +229,21 @@ class NetClient:
         # retentativa de resume e no abandon_resume do close(), para
         # o servidor reconhecer a retentativa idempotente.
         self._resume_episode_id: str | None = None
+        # Segredo-mestre do episódio (nunca vai ao servidor): dele
+        # derivam as revelações de uso único da prova que protege
+        # o token anterior (ver _resume_proof_fields).
+        self._resume_episode_secret: str | None = None
+        # IP do servidor já conectado: abandon_resume do close()
+        # conecta nele direto, sem resolver DNS no fechamento.
+        self._peer_ip: str | None = None
+        # Confirmação {"type":"left"} do leave/abandon.
+        self._left_confirmed = threading.Event()
+        self._awaiting_left = False
+        # resume_in_progress: espera/prazo informados pelo servidor.
+        self._resume_retry_after: float | None = None
+        self._resume_deadline_in: float | None = None
+        # Abandono pendente de um leave() sem confirmação.
+        self._pending_abandon: tuple | None = None
 
         self._socket: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -271,6 +290,18 @@ class NetClient:
         if not 1 <= port <= 65535:
             raise NetError("A porta do servidor está fora do intervalo "
                            "válido (1 a 65535).")
+        # Timeout de conexão limitado: valor gigante estourava
+        # OverflowError no settimeout em vez de erro falável.
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError, OverflowError):
+            raise NetError(
+                "O tempo de espera da conexão deve ser um número."
+            ) from None
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise NetError(
+                "O tempo de espera da conexão deve ser positivo.")
+        timeout = min(timeout, 30.0)
         self._host, self._port = host, port
         if self.connected or self._socket is not None:
             self.close()
@@ -286,6 +317,9 @@ class NetClient:
         self._grace_known = False
         self._reconnect_window = None
         self._resume_episode_id = None
+        self._resume_episode_secret = None
+        self._pending_abandon = None
+        self._left_confirmed.clear()
         self.server_version = None
         self.resume_token = None
         self.latency_ms = None
@@ -323,6 +357,10 @@ class NetClient:
         # envio travado vira erro em vez de congelar o jogo.
         sock.settimeout(_SOCKET_TIMEOUT)
         _enable_keepalive(sock)
+        try:
+            self._peer_ip = sock.getpeername()[0]
+        except OSError:
+            self._peer_ip = None
 
         self._socket = sock
         self.connected = True
@@ -346,119 +384,199 @@ class NetClient:
             self.close()
             raise
 
+    # -- prova de episódio (token anterior) --------------------------
+
+    @staticmethod
+    def _proof_reveal(secret: str, index: int) -> str:
+        return hmac.new(secret.encode("utf-8"),
+                        f"resume-secret-{index}".encode("utf-8"),
+                        hashlib.sha256).hexdigest()
+
+    def _resume_proof_fields(self, reveal_index: int | None = None) -> dict:
+        """Campos da prova de episódio p/ resume/abandon.
+
+        O servidor guarda só ``sha256(secret_0)`` (compromisso) ao
+        rodar o token. A retentativa com o token anterior recebe
+        ``resume_challenge`` com o índice esperado e revela
+        ``secret_i`` (uso único) + o compromisso do próximo:
+        capturar token anterior + resume_id, ou uma revelação já
+        consumida, não permite takeover nem abandono da vaga.
+        """
+        secret = self._resume_episode_secret
+        if not secret:
+            return {}
+        if reveal_index is None:
+            reveal0 = self._proof_reveal(secret, 0)
+            return {"resume_proof_commit": hashlib.sha256(
+                reveal0.encode("utf-8")).hexdigest()}
+        reveal = self._proof_reveal(secret, reveal_index)
+        nxt = self._proof_reveal(secret, reveal_index + 1)
+        return {"resume_proof_reveal": reveal,
+                "resume_proof_commit": hashlib.sha256(
+                    nxt.encode("utf-8")).hexdigest()}
+
+    @staticmethod
+    def _spawn(fn) -> threading.Thread:
+        thread = threading.Thread(target=fn, daemon=True)
+        thread.start()
+        return thread
+
     def close(self) -> None:
         """Fecha a conexão de propósito. Pode ser chamado várias vezes.
 
-        Não enfileira mensagem de ``disconnected``: quem chamou já sabe
-        que fechou.
+        Não enfileira mensagem de ``disconnected``: quem chamou já
+        sabe que fechou. Prazo total DURO de
+        ``_CLOSE_BUDGET_SECONDS``: o ``leave`` só é assumido com a
+        confirmação ``left`` do servidor (sem ela, parte para o
+        ``abandon_resume`` autenticado), e etapas que podem travar
+        além do prazo (shutdown, DNS/connect do abandono, join da
+        receptora) rodam em threads daemon -- o close() volta no
+        prazo mesmo no caso patológico, com o abandono seguindo
+        best-effort em segundo plano.
         """
-        # Prazo total contado do início: leave, join e abandono
-        # dividem o mesmo orçamento (ver _CLOSE_BUDGET_SECONDS).
         close_deadline = time.monotonic() + _CLOSE_BUDGET_SECONDS
         # Marca o fechamento ANTES do "leave": se esse envio falhar
-        # (socket já morto), a thread receptora não pode tratar a
-        # saída proposital como queda nem tentar reconectar. A
-        # geração nova + evento acordam/invalidam qualquer reconexão
-        # em andamento: close() durante o backoff não ressuscita.
+        # (socket já morto), a receptora não trata a saída
+        # proposital como queda nem tenta reconectar. Geração nova
+        # + evento invalidam qualquer reconexão em andamento.
         self._closing = True
-        self._generation += 1
         self._close_event.set()
-        may_abandon = bool(self._host and self.room_code
-                           and self.player_id and self.resume_token)
-        # Saída proposital avisa o servidor ("leave") para liberar a
-        # vaga na hora; só queda sem aviso entra no período de graça
-        # de reconexão. Sem isso, fechar o jogo seguraria a sala.
-        # O envio do leave tem fatia própria do orçamento (lock +
-        # sendall), reservando o resto p/ join/abandono se ele
-        # falhar: um leave travado não pode comer o prazo todo.
-        leave_sent = False
+        # A geração só avança depois da confirmação do leave: ela
+        # invalida a receptora, que é quem processa o "left".
+        abandon = self._pending_abandon
+        if abandon is None and self._host and self.room_code \
+                and self.player_id and self.resume_token:
+            # IP do par já conhecido: sem DNS no fechamento.
+            abandon = (self._peer_ip or self._host, self._port,
+                       self.room_code, self.player_id,
+                       self.resume_token, self._resume_episode_id,
+                       self._resume_episode_secret)
+        # Saída proposital com CONFIRMAÇÃO: leave_sent só vale com
+        # o "left" do servidor dentro da fatia; envio que "saiu"
+        # do socket não prova que a vaga foi liberada.
+        leave_confirmed = False
         if (self.connected and self.room_code and not self.reconnecting
                 and not self._send_lock.locked()):
-            reserve = 0.8 if may_abandon else 0.35
-            leave_deadline = close_deadline - reserve
+            reserve = 0.55 if abandon is not None else 0.2
+            leave_deadline = min(close_deadline - reserve,
+                                 time.monotonic() + 0.45)
             if leave_deadline - time.monotonic() > 0.05:
+                self._left_confirmed.clear()
+                # A receptora continua viva durante a espera: sem
+                # isto ela podia sair pelo _closing antes de ler
+                # o "left" (corrida intermitente de ~0,45 s).
+                self._awaiting_left = True
                 try:
-                    self._send({"type": "leave"},
-                               _deadline=leave_deadline)
-                    leave_sent = True
-                except NetError:
-                    pass
-        # Sem leave (reconectando, envio travado, já caído com a vaga
-        # em graça): a vaga continua segurada no servidor pelo resto
-        # da graça — inclusive se o resume já foi processado e o
-        # token rodou. O abandono autenticado por token+resume_id,
-        # numa conexão nova e depois de a receptora parar, libera a
-        # vaga na hora e impede um resume em voo de ressuscitá-la.
-        abandon = None
-        if (not leave_sent and self._host and self.room_code
-                and self.player_id and self.resume_token):
-            abandon = (self._host, self._port, self.room_code,
-                       self.player_id, self.resume_token,
-                       self._resume_episode_id)
+                    self._spawn(lambda: self._send_leave_quietly(
+                        leave_deadline))
+                    leave_confirmed = self._left_confirmed.wait(
+                        max(0.0, leave_deadline - time.monotonic()))
+                finally:
+                    self._awaiting_left = False
+        self._generation += 1
         self.connected = False
         self.reconnecting = False
         sock, self._socket = self._socket, None
         if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            try:
-                sock.close()
-            except OSError:
-                pass
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            # Join curto dentro do orçamento, reservando o resto p/
-            # o abandono: um resume em voo que pouse depois do
-            # abandono é barrado pelo tombstone do servidor.
-            reserve = 0.55 if abandon is not None else 0.0
-            join_slice = close_deadline - reserve - time.monotonic()
-            if join_slice > 0:
-                thread.join(timeout=min(join_slice, 0.5))
-        self._thread = None
-        if abandon is not None:
+            # Shutdown pode travar no caso patológico: thread
+            # daemon, sem segurar o prazo do close().
+            self._spawn(lambda: self._shutdown_quietly(sock))
+        abandon_thread = None
+        if not leave_confirmed and abandon is not None:
             remaining = close_deadline - time.monotonic()
             if remaining > 0.05:
-                self._send_abandon(*abandon, timeout=remaining)
+                host, port, code, player_id, token, episode, secret = \
+                    abandon
+                abandon_thread = self._spawn(
+                    lambda: self._send_abandon(
+                        host, port, code, player_id, token, episode,
+                        timeout=remaining, secret=secret))
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            # Join só até o prazo (a receptora pode não acordar se
+            # o shutdown travou; ela é daemon e a geração a invalida).
+            join_until = close_deadline
+            if abandon_thread is not None:
+                join_until = min(join_until,
+                                 time.monotonic() + 0.25)
+            thread.join(timeout=max(
+                0.0, join_until - time.monotonic()))
+        if abandon_thread is not None:
+            abandon_thread.join(timeout=max(
+                0.0, close_deadline - time.monotonic()))
         # Sessão encerrada de propósito: token/episódio não servem
         # mais (um close() repetido não abandona vaga alheia).
         self.resume_token = None
         self._resume_episode_id = None
+        self._resume_episode_secret = None
+        self._pending_abandon = None
         with self._condition:
             self._condition.notify_all()
+
+    def _send_leave_quietly(self, deadline: float) -> None:
+        try:
+            self._send({"type": "leave"}, _deadline=deadline)
+        except NetError:
+            pass
+
+    @staticmethod
+    def _shutdown_quietly(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
 
     @staticmethod
     def _send_abandon(host: str, port: int, code: str, player_id,
                       token: str, resume_id: str | None,
-                      timeout: float = 1.0) -> None:
-        """``abandon_resume`` best-effort com prazo curto (close())."""
+                      timeout: float = 1.0,
+                      secret: str | None = None) -> bool:
+        """``abandon_resume`` com prazo; True só com ``left`` confirmado.
+
+        Responde ao ``resume_challenge`` revelando a prova do
+        episódio na mesma conexão. Erro/timeout devolvem False
+        (nada é assumido como liberado sem confirmação).
+        """
         if timeout <= 0:
-            return
+            return False
         deadline = time.monotonic() + timeout
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             sock.settimeout(max(0.01, deadline - time.monotonic()))
             sock.connect((host, port))
-            message = {"type": "abandon_resume", "code": code,
-                       "player_id": player_id, "resume_token": token,
-                       "version": PROTOCOL_VERSION}
-            if resume_id:
-                message["resume_id"] = resume_id
-            # Novo prazo p/ o sendall: o timeout do connect não pode
-            # virar uma segunda fatia inteira depois dele.
-            sock.settimeout(max(0.01, deadline - time.monotonic()))
-            sock.sendall((json.dumps(message, ensure_ascii=False)
-                          + "\n").encode("utf-8"))
-            # Espera a confirmação para a vaga já estar liberada
-            # quando o close() voltar (servidor antigo responde
-            # error de tipo desconhecido: também encerra a espera).
+
+            def send_abandon(reveal_index=None):
+                message = {"type": "abandon_resume", "code": code,
+                           "player_id": player_id,
+                           "resume_token": token,
+                           "version": PROTOCOL_VERSION}
+                if resume_id:
+                    message["resume_id"] = resume_id
+                if secret:
+                    if reveal_index is None:
+                        reveal0 = NetClient._proof_reveal(secret, 0)
+                        message["resume_proof_commit"] = \
+                            hashlib.sha256(
+                                reveal0.encode("utf-8")).hexdigest()
+                    else:
+                        message["resume_proof_reveal"] = \
+                            NetClient._proof_reveal(secret, reveal_index)
+                sock.settimeout(max(0.01, deadline - time.monotonic()))
+                sock.sendall((json.dumps(message, ensure_ascii=False)
+                              + "\n").encode("utf-8"))
+
+            send_abandon()
             buffer = b""
             while time.monotonic() < deadline:
                 sock.settimeout(max(0.01, deadline - time.monotonic()))
                 chunk = sock.recv(65536)
                 if not chunk:
-                    break
+                    return False
                 buffer += chunk
                 while b"\n" in buffer:
                     line, buffer = buffer.split(b"\n", 1)
@@ -466,11 +584,23 @@ class NetClient:
                         reply = json.loads(line.decode("utf-8"))
                     except (UnicodeDecodeError, ValueError):
                         continue
-                    if isinstance(reply, dict) and reply.get(
-                            "type") in ("left", "error"):
-                        return
+                    if not isinstance(reply, dict):
+                        continue
+                    if reply.get("type") == "left":
+                        return True
+                    if reply.get("type") == "error":
+                        if reply.get("code") == "resume_challenge" \
+                                and secret:
+                            index = reply.get("proof_index")
+                            if isinstance(index, int) \
+                                    and not isinstance(index, bool) \
+                                    and 0 <= index <= 10000:
+                                send_abandon(index)
+                                continue
+                        return False
+            return False
         except OSError:
-            pass  # servidor fora: a vaga expira pela graça, como antes
+            return False  # servidor fora: a vaga expira pela graça
         finally:
             try:
                 sock.close()
@@ -587,16 +717,32 @@ class NetClient:
     def leave(self) -> None:
         """Sai da sala atual, mantendo a conexão aberta para outra sala.
 
-        Para encerrar de vez, use :meth:`close`. Se já estiver
-        desconectado, não faz nada.
+        Espera a confirmação ``left`` do servidor (com uma
+        retentativa); sem confirmação, guarda o abandono pendente
+        para o :meth:`close` liberar a vaga de forma autenticada,
+        em vez de presumir que o ``leave`` pousou. Para encerrar
+        de vez, use :meth:`close`. Se já estiver desconectado,
+        não faz nada.
         """
-        if self.connected:
-            try:
-                self._send({"type": "leave"})
-            except NetError:
-                pass  # a queda será avisada pela thread receptora
+        if self.connected and self.room_code:
+            for _attempt in range(2):
+                self._left_confirmed.clear()
+                try:
+                    self._send({"type": "leave"})
+                except NetError:
+                    break
+                if self._left_confirmed.wait(0.4):
+                    break
+            else:
+                if self._host and self.player_id and self.resume_token:
+                    self._pending_abandon = (
+                        self._peer_ip or self._host, self._port,
+                        self.room_code, self.player_id,
+                        self.resume_token, self._resume_episode_id,
+                        self._resume_episode_secret)
         self.resume_token = None
         self._resume_episode_id = None
+        self._resume_episode_secret = None
         self._reset_room_state()
 
     # ------------------------------------------------------------------
@@ -771,12 +917,15 @@ class NetClient:
         while True:
             try:
                 while True:
-                    if self._closing or generation != self._generation:
+                    if (self._closing and not self._awaiting_left) \
+                            or generation != self._generation:
                         return
                     try:
                         chunk = sock.recv(65536)
                     except socket.timeout:
-                        if self._closing or generation != self._generation:
+                        if (self._closing
+                                and not self._awaiting_left) \
+                                or generation != self._generation:
                             return
                         now = time.monotonic()
                         silence = now - self._last_received_at
@@ -848,15 +997,25 @@ class NetClient:
         # token já tiver rodado (sem isto, resume_expired definitivo
         # com a vaga ainda guardada).
         self._resume_episode_id = uuid.uuid4().hex
+        self._resume_episode_secret = secrets.token_urlsafe(32)
+        episode_started = time.monotonic()
+        # Teto DURO do episódio (rodada 5): nenhuma tentativa --
+        # connect, espera do resumed, challenge -- passa dele. A
+        # tentativa final no fim do orçamento somava ~15 s além
+        # dos 120 s (connect 3 + espera 3 + challenges 3x3).
+        episode_cap = episode_started + _MAX_RECONNECT_BUDGET_SECONDS
         # Orçamento segue a janela do servidor (detecção + graça),
         # não só a graça: ela começa quando o servidor percebe a
         # queda, depois de nós. Recusa explícita encerra antes.
-        deadline = time.monotonic() + self._reconnect_budget()
+        deadline = min(time.monotonic() + self._reconnect_budget(),
+                       episode_cap)
         delay = 0.5
         final_attempt_done = False
         try:
             while (not self._closing
                    and generation == self._generation):
+                if time.monotonic() >= episode_cap:
+                    break  # teto duro do episódio
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     if final_attempt_done:
@@ -869,38 +1028,79 @@ class NetClient:
                     # Espera interrompível e limitada ao prazo:
                     # close() acorda na hora e a geração nova impede
                     # ressuscitar a sessão fechada.
-                    if self._close_event.wait(min(delay, remaining)):
+                    if self._close_event.wait(min(
+                            delay, remaining,
+                            max(0.0, episode_cap
+                                - time.monotonic()))):
                         return None
                     if self._closing or generation != self._generation:
                         return None
                 delay = min(delay * 2, 5.0)
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(3.0)
+                # Connect/espera também dentro do teto do episódio.
+                sock.settimeout(max(0.01, min(
+                    3.0, episode_cap - time.monotonic())))
                 try:
                     sock.connect((self._host, self._port))
                     if self._closing or generation != self._generation:
                         sock.close()
                         return None
-                    sock.settimeout(_SOCKET_TIMEOUT)
+                    sock.settimeout(max(0.01, min(
+                        _SOCKET_TIMEOUT,
+                        episode_cap - time.monotonic())))
                     _enable_keepalive(sock)
                     self._socket = sock
                     self.connected = True
                     self._resume_result = None
                     self._send({"type": "hello",
                                 "version": PROTOCOL_VERSION})
-                    self._send({"type": "resume", "code": self.room_code,
-                                "player_id": self.player_id,
-                                "resume_token": self.resume_token,
-                                "resume_id": self._resume_episode_id,
-                                "version": PROTOCOL_VERSION})
+                    def send_resume(reveal_index=None):
+                        try:
+                            sock.settimeout(max(0.01, min(
+                                _SOCKET_TIMEOUT,
+                                episode_cap - time.monotonic())))
+                        except OSError:
+                            pass
+                        message = {"type": "resume",
+                                   "code": self.room_code,
+                                   "player_id": self.player_id,
+                                   "resume_token": self.resume_token,
+                                   "resume_id": self._resume_episode_id,
+                                   "version": PROTOCOL_VERSION}
+                        message.update(
+                            self._resume_proof_fields(reveal_index))
+                        self._send(message)
+
+                    send_resume()
                     buffer = b""
-                    wait_until = (time.monotonic()
-                                  + _RESUME_WAIT_SECONDS)
-                    while (self._resume_result is None
-                           and time.monotonic() < wait_until
+                    challenges = 0
+                    wait_until = min(
+                        time.monotonic() + _RESUME_WAIT_SECONDS,
+                        episode_cap)
+                    while (time.monotonic() < wait_until
                            and not self._closing
                            and generation == self._generation):
+                        if isinstance(self._resume_result, tuple):
+                            # resume_challenge: revela a prova do
+                            # índice esperado na mesma conexão e
+                            # espera o resumed de novo.
+                            _tag, proof_index = self._resume_result
+                            self._resume_result = None
+                            challenges += 1
+                            if challenges > 3:
+                                break  # servidor em loop de challenge
+                            send_resume(proof_index)
+                            wait_until = min(
+                                time.monotonic()
+                                + _RESUME_WAIT_SECONDS,
+                                episode_cap)
+                            continue
+                        if self._resume_result is not None:
+                            break
                         try:
+                            sock.settimeout(max(0.01, min(
+                                _SOCKET_TIMEOUT,
+                                wait_until - time.monotonic())))
                             chunk = sock.recv(65536)
                         except socket.timeout:
                             continue  # até wait_until, não 1 timeout só
@@ -916,6 +1116,10 @@ class NetClient:
                             sock.close()
                             return None
                         now = time.monotonic()
+                        try:
+                            self._peer_ip = sock.getpeername()[0]
+                        except OSError:
+                            pass
                         self._last_ping_at = now
                         self._last_received_at = now
                         self._last_probe_at = 0.0
@@ -955,6 +1159,15 @@ class NetClient:
                         return None
                 except (OSError, NetError):
                     pass
+                if self._resume_result == "retry":
+                    # resume_in_progress/rate_limited com prazo do
+                    # servidor: honra o retry_after e estende o
+                    # orçamento até o prazo informado (teto
+                    # absoluto), em vez de desistir no orçamento
+                    # original com a vaga ainda retomável.
+                    deadline, delay = self._extend_reconnect_deadline(
+                        deadline, episode_started, delay)
+                    self._resume_result = None
                 self.connected = False
                 try:
                     sock.close()
@@ -966,6 +1179,29 @@ class NetClient:
         finally:
             if generation == self._generation:
                 self.reconnecting = False
+
+    def _extend_reconnect_deadline(self, deadline: float,
+                                   episode_started: float,
+                                   delay: float) -> tuple[float, float]:
+        """Estende o orçamento pelo retry_after/prazo do servidor."""
+        now = time.monotonic()
+        cap = episode_started + _MAX_RECONNECT_BUDGET_SECONDS
+        retry_after = self._resume_retry_after
+        if retry_after is not None:
+            # Dorme no máximo 35 s por vez (reconfere), mas o
+            # orçamento estende pelo retry_after INTEIRO: com
+            # espera maior que 35 s (rate_limited de janela
+            # longa) ele acabava antes de poder retentar.
+            delay = max(0.5, min(retry_after, 35.0))
+            deadline = max(deadline,
+                           min(now + retry_after
+                               + _RESUME_WAIT_SECONDS + 3.0, cap))
+        if self._resume_deadline_in is not None:
+            deadline = max(deadline,
+                           min(now + self._resume_deadline_in, cap))
+        self._resume_retry_after = None
+        self._resume_deadline_in = None
+        return deadline, delay
 
     def _enqueue(self, message: dict) -> None:
         """Enfileira com teto: descarta os ``state`` mais antigos."""
@@ -1019,7 +1255,9 @@ class NetClient:
                     pass
         self._update_state(message)
         if (message.get("type") == "error"
-                and message.get("code") == "resume_in_progress"
+                and message.get("code") in ("resume_in_progress",
+                                            "resume_challenge",
+                                            "rate_limited")
                 and self.reconnecting):
             return  # sinal interno de retentativa, não erro p/ o jogo
         self._enqueue(message)
@@ -1126,7 +1364,9 @@ class NetClient:
     def _update_state(self, message: dict) -> None:
         """Atualiza os atributos públicos a partir de uma mensagem."""
         kind = message.get("type")
-        if kind == "hello_ack":
+        if kind == "left":
+            self._left_confirmed.set()
+        elif kind == "hello_ack":
             version = message.get("version")
             if isinstance(version, int) and not isinstance(version, bool):
                 self.server_version = version
@@ -1221,12 +1461,29 @@ class NetClient:
                 # para servidor antigo. rate_limited NÃO encerra a
                 # retomada: continua tentando dentro da graça.
                 code = message.get("code")
-                if code == "resume_in_progress":
-                    # Duplicado do episódio: sessão viva no
-                    # servidor ou tentativa anterior ainda não
-                    # detectada como caída. Retenta com o mesmo
-                    # token/episódio, sem desistir da retomada.
+                if code == "resume_challenge":
+                    index = message.get("proof_index")
+                    if isinstance(index, int) \
+                            and not isinstance(index, bool) \
+                            and 0 <= index <= 10000:
+                        self._resume_result = ("challenge", index)
+                elif code in ("resume_in_progress", "rate_limited"):
+                    # Duplicado do episódio (sessão viva ou tentativa
+                    # anterior half-open) / espera anti-força-bruta:
+                    # retenta com o mesmo token/episódio honrando o
+                    # retry_after e o prazo informados, estendendo
+                    # o orçamento (ver _extend_reconnect_deadline).
                     self._resume_result = "retry"
+                    for field, attr in (
+                            ("retry_after", "_resume_retry_after"),
+                            ("resume_deadline_in",
+                             "_resume_deadline_in")):
+                        value = message.get(field)
+                        if isinstance(value, (int, float)) \
+                                and not isinstance(value, bool) \
+                                and math.isfinite(float(value)) \
+                                and float(value) >= 0:
+                            setattr(self, attr, float(value))
                 elif code in ("resume_expired",
                               "version_mismatch") or (
                         code is None and "retomar" in self.last_error):

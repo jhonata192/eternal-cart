@@ -33,9 +33,13 @@ Cliente -> servidor:
                                              volta ao neutro)
     {"type":"leave"}
     {"type":"resume","code":...,"player_id":...,"resume_token":...,
-     "resume_id":<nonce do episódio>,"version":1}  (retomada idempotente)
+     "resume_id":<nonce do episódio>,
+     "resume_proof_commit":<sha256 do segredo 0>,"version":1}
+        (retomada idempotente; token anterior exige revelação de
+         uso único via resume_challenge/resume_proof_reveal)
     {"type":"abandon_resume",...idem...}  (close() durante a retomada:
-     libera a vaga na hora; resposta {"type":"left"})
+     libera a vaga na hora; resposta {"type":"left"}; "leave" também
+     confirma com {"type":"left"})
     {"type":"ping"}
 
 Servidor -> cliente:
@@ -131,10 +135,15 @@ rede e salas.
 from __future__ import annotations
 
 import base64
+import contextlib
+import decimal
+import errno
+import fractions
 import json
 import logging
 import math
 import hashlib
+import heapq
 import hmac
 import random
 import secrets
@@ -158,6 +167,8 @@ __all__ = [
     "DEFAULT_IDLE_TIMEOUT", "DEFAULT_SEND_TIMEOUT", "MAX_CONNECTIONS",
     "MAX_ROOMS", "MAX_MESSAGES_PER_SECOND",
     "DEFAULT_RECONNECT_GRACE", "MAX_INPUTS_PER_SECOND",
+    "LOBBY_SILENCE_TIMEOUT", "MAX_RECONNECT_GRACE",
+    "MAX_RECONNECT_WINDOW", "MIN_IDLE_TIMEOUT", "MAX_SEND_TIMEOUT",
     "MAX_SPECTATORS", "PUBLIC_SERVER_PLACEHOLDER",
     "PUBLIC_SERVER_HOST_PLACEHOLDER", "SERVER_CAPABILITIES",
     "MAX_CONNECTIONS_PER_IP", "MAX_ROOMS_PER_IP",
@@ -266,15 +277,66 @@ MAX_INPUTS_PER_SECOND = 60    # inputs/s por jogador (jogo envia a 20 Hz;
 DEFAULT_RECONNECT_GRACE = 30.0  # s que a vaga/kart ficam guardados após
                                 # uma queda (não após saída proposital),
                                 # para reconectar com o token de retomada.
-MAX_RECONNECT_GRACE = 3600.0    # teto da graça: inf/gigante viraria
-                                # Timer/orçamento infinito no cliente.
-MAX_RECONNECT_WINDOW = 3600.0   # teto da janela total (detecção+graça)
-                                # informada ao cliente p/ o orçamento.
-RESUME_IDEMPOTENCY_WINDOW = 60.0  # teto da validade do token anterior
-                                # (duplicado do mesmo episódio) e do
-                                # tombstone de abandono: cobre a
-                                # retentativa/detecção sem virar um
-                                # segundo token válido por minutos.
+# Envelope suportado da retomada (rodada 4): detecção de queda em
+# sala é garantida em <=30 s (watchdog de lobby/finished; 15 s na
+# corrida) mesmo com idle_timeout=None/600, a graça é limitada a
+# 80 s e a janela total (detecção+graça) a 110 s. Assim o orçamento
+# do cliente (janela+5 <= 115 s, teto absoluto 120 s) e a validade
+# do token anterior (janela+5, com prova de episódio) sempre cobrem
+# a retentativa -- configuração fora do envelope é limitada, nunca
+# quebra a idempotência em silêncio (antes idle=600 gerava janela
+# de 630 s, token anterior de 60 s e orçamento do cliente de 120 s).
+MAX_RECONNECT_GRACE = 80.0
+MAX_RECONNECT_WINDOW = 110.0
+LOBBY_SILENCE_TIMEOUT = 30.0    # s sem mensagem em sala (lobby/
+                                # finished) = queda p/ a graça, mesmo
+                                # com idle_timeout=None ou gigante.
+RESUME_IDEMPOTENCY_MARGIN = 5.0  # validade do token anterior =
+                                # janela + esta margem (com prova).
+LEGACY_PREV_TOKEN_WINDOW = 20.0  # cliente antigo sem prova de
+                                # episódio: token anterior só cobre
+                                # a retentativa imediata (~8 s).
+RESUME_CHALLENGE_THROTTLE = 0.1  # s entre resume_challenge na
+                                # mesma conexão (rodada 6: sem
+                                # throttle, 60 pedidos sem prova
+                                # geravam 60 respostas instantâneas
+                                # na mesma conexão; repetidos são
+                                # coalescidos numa resposta final
+                                # atrasada no máximo este intervalo,
+                                # então o legítimo nunca é barrado
+                                # nem aprende prazo da vaga).
+ACCEPT_RETRY_PAUSE = 0.05       # pausa curta antes de repetir o
+                                # accept após erro transitório
+                                # (ECONNABORTED/EMFILE/ECONNRESET:
+                                # sem pausa, EMFILE persistente
+                                # viraria loop ocupado).
+DUPLICATE_RESUME_THROTTLE = 0.1  # s entre respostas a duplicados
+                                # NA MESMA CONEXÃO (rodada 5: o
+                                # throttle era por vaga e compartilhado
+                                # -- flood sem prova roubava a resposta
+                                # do legítimo; agora a prova vem antes
+                                # e cada conexão tem o seu throttle,
+                                # então a 1ª resposta do legítimo é
+                                # garantida e flood não amplifica).
+# Envelope de TODA a configuração numérica (rodada 5): valor fora
+# do envelope é limitado (ou rejeitado limpo, no caso da porta) na
+# construção -- nunca derruba a thread de accept em silêncio
+# (send_timeout=1e12 estourava OverflowError no settimeout de cada
+# cliente e max_connections=10**18 no listen()).
+MAX_SEND_TIMEOUT = 30.0
+MAX_DNF_TIMEOUT = 600.0
+MAX_INPUT_TIMEOUT = 60.0
+MIN_IDLE_TIMEOUT = 10.0   # piso: o NetClient sonda com ping após
+                          # ~4 s de silêncio; idle menor derrubava
+                          # cliente saudável em ciclo antes do ping.
+MAX_IDLE_TIMEOUT = 3600.0
+MAX_CONNECTIONS_CAP = 1024
+MAX_ROOMS_CAP = 1024
+MAX_MESSAGES_PER_SECOND_CAP = 10000
+MAX_JOIN_FAILURE_LIMIT = 1000
+MAX_JOIN_FAILURE_WINDOW = 3600.0
+MAX_ROOM_IDLE_TIMEOUT = 86400.0  # tetos do envelope p/ os prazos
+MAX_RACE_TIMEOUT = 86400.0       # do servidor multiplayer (main).
 JOIN_FAILURE_LIMIT = 5       # códigos errados por conexão na janela...
 JOIN_IP_FAILURE_LIMIT = 20   # ...e por IP (somando as conexões dele)...
 JOIN_FAILURE_WINDOW = 60.0   # ...nesta janela, em segundos; depois, espera.
@@ -313,20 +375,104 @@ _NEUTRAL_INPUT = {
 }
 
 
-def _finite_positive(raw: object, cap: float | None = None) -> float | None:
-    """Float finito > 0 (com teto opcional); inf/NaN/lixo viram None.
+def _finite_positive(raw: object, cap: float | None = None,
+                     floor: float | None = None) -> float | None:
+    """Float finito > 0 (com piso/teto); inf/NaN/lixo viram None.
 
     Sem isto, ``reconnect_grace=inf`` passava no ``> 0``, ia para o
     JSON como ``Infinity`` (inválido) e virava Timer/orçamento
-    infinito dos dois lados.
+    infinito dos dois lados. Inteiro gigante (``10**400``) também
+    não pode estourar o ``float()``: com teto, vira o teto.
     """
+    if isinstance(raw, bool):
+        return None
     try:
         value = float(raw)  # type: ignore[arg-type]
+    except OverflowError:
+        return cap if (cap is not None and isinstance(raw, int)
+                       and raw > 0) else None
     except (TypeError, ValueError):
         return None
     if not math.isfinite(value) or value <= 0:
         return None
-    return min(value, cap) if cap is not None else value
+    if cap is not None:
+        value = min(value, cap)
+    if floor is not None:
+        value = max(value, floor)
+    return value
+
+
+def _clean_count(raw: object, default: int, cap: int) -> int:
+    """Contagem de configuração limitada a [1, cap].
+
+    ``max_connections=10**18`` estourava OverflowError no
+    ``listen()`` e ``float('inf')`` no ``int()``; lixo vira o
+    padrão. Zero/negativo também é lixo de configuração (rodada
+    6): vira o padrão, não 1 -- ``max_connections=0`` não é um
+    pedido de servidor de uma conexão só. Nunca levanta.
+    """
+    if isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return min(raw, cap) if raw > 0 else default
+    if isinstance(raw, float) and math.isfinite(raw):
+        value = int(raw)
+        return min(value, cap) if value > 0 else default
+    return default
+
+
+def _clean_idle_timeout(raw: object) -> float | None:
+    """``idle_timeout`` limpo: só ``None``/0 desligam de propósito.
+
+    Negativo/bool/NaN/inf/lixo desligavam o idle fora de sala em
+    silêncio (rodada 6): viram o padrão. Valor positivo válido
+    mantém piso/teto do envelope.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return DEFAULT_IDLE_TIMEOUT
+    if isinstance(raw, (int, float)) and raw == 0:
+        return None
+    return _finite_positive(
+        raw, cap=MAX_IDLE_TIMEOUT,
+        floor=MIN_IDLE_TIMEOUT) or DEFAULT_IDLE_TIMEOUT
+
+
+def _clean_port(raw: object) -> int:
+    """Porta válida (0 = efêmera, p/ testes) ou ValueError limpo.
+
+    Conversão exata ou rejeição (rodada 6): ``Fraction(17531, 2)``
+    e ``Decimal("8765.5")`` truncavam em silêncio no ``int()`` e
+    o servidor ouvia noutra porta sem avisar ninguém.
+    """
+    if isinstance(raw, bool):
+        raise ValueError(f"porta inválida: {raw!r}")
+    if isinstance(raw, fractions.Fraction):
+        if raw.denominator != 1:
+            raise ValueError(f"porta inválida: {raw!r}")
+        port = raw.numerator
+    elif isinstance(raw, decimal.Decimal):
+        if not raw.is_finite() or raw != raw.to_integral_value():
+            raise ValueError(f"porta inválida: {raw!r}")
+        port = int(raw)
+    elif isinstance(raw, float):
+        if not raw.is_integer():  # NaN/inf também caem aqui.
+            raise ValueError(f"porta inválida: {raw!r}")
+        port = int(raw)
+    elif isinstance(raw, int):
+        port = raw
+    elif isinstance(raw, str):
+        try:
+            port = int(raw.strip(), 10)
+        except ValueError:
+            raise ValueError(f"porta inválida: {raw!r}") from None
+    else:
+        raise ValueError(f"porta inválida: {raw!r}")
+    if not 0 <= port <= 65535:
+        raise ValueError(
+            f"porta fora do intervalo válido (0 a 65535): {raw!r}")
+    return port
 
 
 def _clean_resume_id(raw: object) -> str | None:
@@ -356,6 +502,40 @@ def _token_match(player: "_Client", digest: str,
             and time.monotonic() < player.prev_resume_until):
         return "prev"
     return None
+
+
+def _clean_proof_commit(raw: object) -> str | None:
+    """Compromisso da prova de episódio: sha256 hex do segredo."""
+    if (isinstance(raw, str) and len(raw) == 64
+            and all(c in "0123456789abcdef" for c in raw)):
+        return raw
+    return None
+
+
+def _proof_reveal_ok(player: "_Client", message: dict) -> bool:
+    """True se a revelação confere com o compromisso guardado.
+
+    Prova de episódio de uso único (rodada 4): o cliente guarda um
+    segredo-mestre do episódio e revela ``secret_i`` (derivado por
+    HMAC) só na retentativa com o token anterior; o servidor guarda
+    apenas ``sha256(secret_i)``. Capturar o token anterior +
+    resume_id não basta para takeover/abandono, e uma revelação
+    capturada já foi consumida (o próximo índice é outro segredo).
+    Sem compromisso guardado é cliente antigo (legado): aceito só
+    dentro da janela curta LEGACY_PREV_TOKEN_WINDOW. Cadeia
+    esgotada (re-commit da revelação consumida, rodada 6) nunca
+    prova: uso único é imposto, replay não abandona nem retoma.
+    """
+    if player.prev_resume_proof_spent:
+        return False
+    commit = player.prev_resume_proof_commit
+    if commit is None:
+        return True
+    reveal = message.get("resume_proof_reveal")
+    if not isinstance(reveal, str) or not 0 < len(reveal) <= 128:
+        return False
+    digest = hashlib.sha256(reveal.encode("utf-8")).hexdigest()
+    return hmac.compare_digest(digest, commit)
 
 
 def _clean_name(raw: object) -> str:
@@ -447,19 +627,19 @@ def _parse_private(message: dict) -> bool | None:
     return votes[0]
 
 
-def _positive_int(raw: object, default: int | None,
-                  allow_none: bool = False) -> int | None:
-    """Inteiro >= 1 de configuração; ``None`` desliga o limite só com
-    ``allow_none``; lixo cai no padrão em vez de derrubar o construtor."""
+def _positive_int(raw: object, default: int,
+                  allow_none: bool = False,
+                  cap: int = MAX_CONNECTIONS_CAP) -> int | None:
+    """Contagem de configuração com envelope (mesclagem rodada 6).
+
+    ``None`` desliga o limite só com ``allow_none``; zero/negativo
+    e lixo viram o padrão (não 1) e valor gigante é limitado ao
+    teto -- mesma higiene de :func:`_clean_count` p/ os tetos por
+    IP do servidor multiplayer.
+    """
     if raw is None:
         return None if allow_none else default
-    if isinstance(raw, bool):
-        return default
-    try:
-        value = int(raw)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return default
-    return max(1, value)
+    return _clean_count(raw, default, cap)
 
 
 def _clean_steer(raw: object) -> float:
@@ -595,7 +775,11 @@ class _Client:
                  "_sender_thread", "_last_rate_error_at",
                  "_closed_window_ticks", "connected", "resume_token_hash",
                  "prev_resume_token_hash", "prev_resume_id",
-                 "prev_resume_until",
+                 "prev_resume_until", "prev_resume_proof_commit",
+                 "prev_resume_proof_index", "prev_resume_proof_spent",
+                 "last_duplicate_resume_at", "last_challenge_at",
+                 "_challenge_lock", "_challenge_timer",
+                 "_pending_challenge",
                  "last_input_seq", "input_times", "offline_since",
                  "resume_timer", "cut_by_server", "wants_player",
                  "counted_ip", "_action_times", "room_entry_times")
@@ -640,6 +824,23 @@ class _Client:
         self.prev_resume_token_hash: str | None = None
         self.prev_resume_id: str | None = None
         self.prev_resume_until: float = 0.0
+        # Compromisso da prova de episódio (sha256 do próximo
+        # segredo a revelar) + índice esperado. Ver _proof_reveal_ok.
+        self.prev_resume_proof_commit: str | None = None
+        self.prev_resume_proof_index: int = 0
+        # True quando a revelação consumida foi re-comprometida
+        # (commit == sha256(reveal) que acabou de ser usada): a
+        # cadeia esgota e nenhuma revelação prova mais o token
+        # anterior (rodada 6; ver _consume_proof_locked).
+        self.prev_resume_proof_spent: bool = False
+        self.last_duplicate_resume_at: float = 0.0
+        # Throttle/coalescência do resume_challenge NESTA conexão
+        # (rodada 6): repetidos dentro da janela viram uma única
+        # resposta atrasada; ver _send_resume_challenge.
+        self.last_challenge_at: float = 0.0
+        self._challenge_lock = threading.Lock()
+        self._challenge_timer: threading.Timer | None = None
+        self._pending_challenge: dict | None = None
         self.last_input_seq: int | None = None     # anti-replay de input
         self.input_times: deque[float] = deque()   # limite de inputs/s
         self.offline_since: float | None = None
@@ -661,7 +862,7 @@ class _Client:
             # Vale para recv (acorda p/ checar ociosidade) e sendall
             # (cliente que não lê é cortado em vez de travar a sala).
             sock.settimeout(max(0.1, float(send_timeout)))
-        except (OSError, ValueError):
+        except (OSError, ValueError, OverflowError):
             pass
         try:
             # Buffer de envio pequeno de propósito: com o buffer padrão
@@ -1052,7 +1253,9 @@ class KartServer:
     (segundos após o primeiro terminar até encerrar com DNF dos restantes;
     ``None``/0 desliga), ``input_timeout`` (segundos sem input novo até o
     comando virar neutro), ``idle_timeout`` (segundos sem nenhuma mensagem
-    até desconectar; ``None``/0 desliga), ``send_timeout`` (segundos para
+    até desconectar; ``None``/0 desliga fora de sala -- em sala o
+    watchdog de silêncio de 30 s/15 s garante a detecção da queda),
+    ``send_timeout`` (segundos para
     enviar a um cliente antes de cortá-lo), ``max_connections``,
     ``max_connections_per_ip``/``max_rooms_per_ip`` (um IP não ocupa o
     servidor inteiro; ``None`` desliga), ``max_rooms``,
@@ -1062,7 +1265,13 @@ class KartServer:
     ``join_failure_limit``/``join_ip_failure_limit`` (tentativas de entrar
     com código errado por conexão/IP) e ``join_failure_window`` (janela,
     em segundos, dessas tentativas; estourado o limite, é preciso esperar
-    a janela passar).
+    a janela passar). Toda a configuração numérica tem envelope:
+    valor fora dele é limitado na construção (``send_timeout`` até
+    30 s, ``max_connections``/``max_rooms`` até 1024,
+    ``idle_timeout`` com piso de 10 s -- acima do ping de
+    manutenção de ~4 s -- e teto de 3600 s, graça até 80 s etc.) e
+    porta fora de 0–65535 é rejeitada com ``ValueError`` limpo:
+    configuração extrema nunca derruba o accept em silêncio.
     """
 
     def __init__(self, host: str = DEFAULT_HOST,
@@ -1086,37 +1295,54 @@ class KartServer:
                  reconnect_grace: float | None = DEFAULT_RECONNECT_GRACE
                  ) -> None:
         self.host = host
-        self.port = int(port)
-        # Prazos sempre finitos: inf/NaN desligam o prazo opcional
-        # (None) em vez de virar Timer/orçamento infinito ou JSON
-        # inválido (``Infinity``) para o cliente.
-        self.dnf_timeout = _finite_positive(dnf_timeout)
-        self.input_timeout = _finite_positive(input_timeout)
-        self.idle_timeout = _finite_positive(idle_timeout)
-        self.send_timeout = max(
-            0.1, _finite_positive(send_timeout) or DEFAULT_SEND_TIMEOUT)
-        self.max_connections = _positive_int(
-            max_connections, MAX_CONNECTIONS) or MAX_CONNECTIONS
+        self.port = _clean_port(port)
+        # Envelope de toda a configuração numérica (rodada 5):
+        # prazos sempre finitos e limitados -- inf/NaN desligam o
+        # prazo opcional (None) em vez de virar Timer/orçamento
+        # infinito ou JSON inválido (``Infinity``) para o cliente,
+        # e valor gigante é limitado ao teto em vez de estourar
+        # OverflowError no settimeout/listen e matar o accept.
+        self.dnf_timeout = _finite_positive(
+            dnf_timeout, cap=MAX_DNF_TIMEOUT)
+        self.input_timeout = _finite_positive(
+            input_timeout, cap=MAX_INPUT_TIMEOUT)
+        # Piso do idle: abaixo do ping de manutenção do NetClient
+        # (~4 s de silêncio) ele derrubava cliente saudável em
+        # ciclo; 0/None continua desligando fora de sala, mas
+        # negativo/bool/NaN/lixo viram o padrão (rodada 6: antes
+        # desligavam o idle em silêncio).
+        self.idle_timeout = _clean_idle_timeout(idle_timeout)
+        self.send_timeout = _finite_positive(
+            send_timeout, cap=MAX_SEND_TIMEOUT, floor=0.1) \
+            or DEFAULT_SEND_TIMEOUT
+        self.max_connections = _clean_count(
+            max_connections, MAX_CONNECTIONS, MAX_CONNECTIONS_CAP)
+        # Tetos por IP do multiplayer (main), mesma higiene:
+        # None desliga de propósito; 0/negativo/lixo vira padrão.
         self.max_connections_per_ip = _positive_int(
             max_connections_per_ip, MAX_CONNECTIONS_PER_IP,
-            allow_none=True)
-        self.max_rooms = _positive_int(
-            max_rooms, MAX_ROOMS) or MAX_ROOMS
+            allow_none=True, cap=MAX_CONNECTIONS_CAP)
+        self.max_rooms = _clean_count(
+            max_rooms, MAX_ROOMS, MAX_ROOMS_CAP)
         self.max_rooms_per_ip = _positive_int(
-            max_rooms_per_ip, MAX_ROOMS_PER_IP, allow_none=True)
-        self.room_idle_timeout = _finite_positive(room_idle_timeout)
-        self.race_timeout = _finite_positive(race_timeout)
-        self.max_messages_per_second = _positive_int(
-            max_messages_per_second, MAX_MESSAGES_PER_SECOND) \
-            or MAX_MESSAGES_PER_SECOND
-        self.join_failure_limit = _positive_int(
-            join_failure_limit, JOIN_FAILURE_LIMIT) or JOIN_FAILURE_LIMIT
-        self.join_ip_failure_limit = _positive_int(
-            join_ip_failure_limit, JOIN_IP_FAILURE_LIMIT) \
-            or JOIN_IP_FAILURE_LIMIT
-        self.join_failure_window = max(
-            0.1, _finite_positive(join_failure_window)
-            or JOIN_FAILURE_WINDOW)
+            max_rooms_per_ip, MAX_ROOMS_PER_IP,
+            allow_none=True, cap=MAX_ROOMS_CAP)
+        self.room_idle_timeout = _finite_positive(
+            room_idle_timeout, cap=MAX_ROOM_IDLE_TIMEOUT)
+        self.race_timeout = _finite_positive(
+            race_timeout, cap=MAX_RACE_TIMEOUT)
+        self.max_messages_per_second = _clean_count(
+            max_messages_per_second, MAX_MESSAGES_PER_SECOND,
+            MAX_MESSAGES_PER_SECOND_CAP)
+        self.join_failure_limit = _clean_count(
+            join_failure_limit, JOIN_FAILURE_LIMIT,
+            MAX_JOIN_FAILURE_LIMIT)
+        self.join_ip_failure_limit = _clean_count(
+            join_ip_failure_limit, JOIN_IP_FAILURE_LIMIT,
+            MAX_JOIN_FAILURE_LIMIT)
+        self.join_failure_window = _finite_positive(
+            join_failure_window, cap=MAX_JOIN_FAILURE_WINDOW,
+            floor=0.1) or JOIN_FAILURE_WINDOW
         self.reconnect_grace = _finite_positive(
             reconnect_grace, cap=MAX_RECONNECT_GRACE)
         self._listen_sock: socket.socket | None = None
@@ -1144,15 +1370,25 @@ class KartServer:
         # abandono não ressuscita a vaga liberada pelo close().
         self._abandoned: dict[tuple[str, str],
                               tuple[set[str], float]] = {}
-        # Serializa resume x abandon_resume: sem isto, um abandono e
-        # uma retomada em voo se cruzavam (o abandono identificava a
-        # vaga, a retomada trocava o dono/token, e o abandono removia
-        # o objeto antigo -- no-op -- deixando a vaga viva apesar do
-        # close(), ou o tombstone chegava tarde demais). Com o lock,
-        # quem chega primeiro vence por inteiro: abandonou, o resume
-        # é barrado; retomou, o abandono acha a vaga nova pelo token
-        # anterior+episódio e libera ela.
-        self._resume_lock = threading.Lock()
+        # Heap de expiração dos tombstones (rodada 5): a limpeza
+        # olha só o topo vencido, sem varrer os 4096 sob o lock
+        # global a cada resume/abandon (amplificação sob flood).
+        self._abandoned_heap: list[tuple[float, int,
+                                         tuple[str, str]]] = []
+        self._abandoned_seq = 0
+        # Serializa resume x abandon_resume POR VAGA (rodada 4):
+        # antes um lock global fazia flood de duplicados de uma
+        # vaga serializar a retomada de todas as outras. Agora cada
+        # (sala, jogador) tem o seu lock, criado só após o token
+        # conferir (tentativa inválida não cria lock nem bloqueia o
+        # dono) e removido quando o último usuário sai. Quem chega
+        # primeiro na vaga vence por inteiro: abandonou, o resume é
+        # barrado pelo tombstone; retomou, o abandono acha a vaga
+        # nova pelo token anterior+episódio+prova e libera ela.
+        self._slot_locks: dict[tuple[str, str],
+                               list] = {}  # chave -> [lock, refs]
+        self._slot_locks_guard = threading.Lock()
+        self._watchdog_thread: threading.Thread | None = None
         # Segredo p/ derivar o token de cada episódio de retomada:
         # duplicado do mesmo episódio (mesmo token apresentado +
         # mesmo resume_id) deriva o MESMO token emitido, então a
@@ -1173,9 +1409,21 @@ class KartServer:
         """
         if self.reconnect_grace is None:
             return None
-        detection = max(RACE_SILENCE_TIMEOUT, self.idle_timeout or 0.0)
-        return min(self.reconnect_grace + detection,
+        return min(self.reconnect_grace + self.detection_timeout,
                    MAX_RECONNECT_WINDOW)
+
+    @property
+    def detection_timeout(self) -> float:
+        """Pior tempo p/ o servidor perceber uma queda em sala (s).
+
+        O watchdog de silêncio em sala (30 s lobby/finished, 15 s
+        corrida) vale mesmo com ``idle_timeout=None`` ou gigante:
+        a detecção nunca passa de 30 s, então a janela informada
+        ao cliente é sempre alcançável pelo orçamento dele.
+        ``idle_timeout`` menor só encurta a detecção.
+        """
+        idle = self.idle_timeout or LOBBY_SILENCE_TIMEOUT
+        return min(LOBBY_SILENCE_TIMEOUT, idle)
 
     # -- ciclo de vida -----------------------------------------------------
 
@@ -1204,6 +1452,10 @@ class KartServer:
         self._accept_thread = threading.Thread(
             target=self._accept_loop, name="kart-accept", daemon=True)
         self._accept_thread.start()
+        self._watchdog_thread = threading.Thread(
+            target=self._silence_watchdog_loop, name="kart-watchdog",
+            daemon=True)
+        self._watchdog_thread.start()
         log.info("Servidor de kart ouvindo em %s:%s", self.host, self.port)
         return self
 
@@ -1226,6 +1478,10 @@ class KartServer:
                 and self._accept_thread is not current):
             self._accept_thread.join(timeout=2.0)
         self._accept_thread = None
+        if (self._watchdog_thread is not None
+                and self._watchdog_thread is not current):
+            self._watchdog_thread.join(timeout=1.0)
+        self._watchdog_thread = None
         with self._lock:
             clients = list(self._clients)
             self._clients.clear()
@@ -1236,6 +1492,7 @@ class KartServer:
             self._room_entries_by_ip.clear()
             self._list_rooms_by_ip.clear()
             self._abandoned.clear()
+            self._abandoned_heap.clear()
         self._invalidate_room_list_cache()
         for room in rooms:
             with room.lock:
@@ -1291,15 +1548,111 @@ class KartServer:
 
     # -- aceitação e leitura ----------------------------------------------
 
+    @contextlib.contextmanager
+    def _slot_lock(self, code: str, player_id: str):
+        """Lock de resume/abandon de UMA vaga (ver __init__)."""
+        key = (code, player_id)
+        with self._slot_locks_guard:
+            entry = self._slot_locks.get(key)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._slot_locks[key] = entry
+            entry[1] += 1
+            lock = entry[0]
+        lock.acquire()
+        try:
+            yield
+        finally:
+            lock.release()
+            with self._slot_locks_guard:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    self._slot_locks.pop(key, None)
+
+    def _silence_threshold(self, client: _Client) -> float:
+        """Segundos de silêncio que declaram a queda deste cliente."""
+        room = client.room
+        if room is not None and room.state == "racing":
+            threshold = RACE_SILENCE_TIMEOUT
+        elif room is not None:
+            threshold = LOBBY_SILENCE_TIMEOUT
+        else:
+            threshold = float("inf")
+        if self.idle_timeout is not None:
+            threshold = min(threshold, self.idle_timeout)
+        return threshold
+
+    def _silence_watchdog_loop(self) -> None:
+        """Detecção garantida de queda em sala (rodada 4).
+
+        Varre os clientes a cada 0,25 s: quem está em sala e ficou
+        em silêncio além do limiar (30 s lobby/finished, 15 s
+        corrida, ou idle_timeout menor) é derrubado para a graça
+        de retomada -- mesmo com idle_timeout=None/gigante e mesmo
+        se o recv dele estiver bloqueado num send_timeout enorme.
+        Fora de sala vale só o idle_timeout (None = sem prazo).
+        O NetClient sonda com ping após ~4 s de silêncio, então
+        quem espera na sala nunca cai por este watchdog.
+        """
+        while not self._stopping.wait(0.25):
+            now = time.monotonic()
+            with self._lock:
+                clients = [c for c in self._clients
+                           if isinstance(c, _Client)]
+            for client in clients:
+                if not client.connected or not client.alive:
+                    continue
+                threshold = self._silence_threshold(client)
+                if now - client.last_seen > threshold:
+                    log.info("Cliente %s derrubado: silêncio de %.0fs "
+                             "(limiar %.0fs, half-open?).",
+                             client.addr, now - client.last_seen,
+                             threshold)
+                    if self.idle_timeout is not None \
+                            and threshold >= self.idle_timeout:
+                        # O limiar que estourou é o idle configurado:
+                        # preserva o erro de ociosidade de sempre.
+                        client.send_and_close({
+                            "type": "error",
+                            "message": "Conexão encerrada por "
+                                       "ociosidade: nenhuma mensagem "
+                                       "recebida por muito tempo."})
+                    else:
+                        client.close(force=True)
+
     def _accept_loop(self) -> None:
         assert self._listen_sock is not None
+        last_error_log_at = 0.0
         while not self._stopping.is_set():
             try:
                 sock, addr = self._listen_sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break  # socket fechado pelo stop()
+            except OSError as exc:
+                # Erro transitório de accept NÃO mata o servidor
+                # (rodada 6): ECONNABORTED (connect+RST antes do
+                # accept), ECONNRESET e EMFILE/ENFILE (descritores
+                # esgotados por um instante) derrubavam a thread
+                # em silêncio e o servidor ficava surdo para
+                # sempre, com as salas vivas. Só para se o stop()
+                # pediu ou o socket de escuta morreu de verdade
+                # (EBADF/EINVAL); o resto registra e repete após
+                # pausa curta (EMFILE persistente não vira loop
+                # ocupado nem enxurrada de log).
+                if self._stopping.is_set() or exc.errno in (
+                        errno.EBADF, errno.EINVAL):
+                    if not self._stopping.is_set():
+                        log.error("Accept encerrado: socket de "
+                                  "escuta inválido (%s).", exc)
+                    break
+                now = time.monotonic()
+                if now - last_error_log_at >= 5.0:
+                    last_error_log_at = now
+                    log.warning("Erro transitório no accept (%s); "
+                                "continuando a aceitar conexões.",
+                                exc)
+                self._stopping.wait(ACCEPT_RETRY_PAUSE)
+                continue
             ip = str(addr[0]) if isinstance(addr, tuple) and addr \
                 else str(addr)
             with self._lock:
@@ -1353,25 +1706,35 @@ class KartServer:
             except OSError:
                 pass
             _enable_keepalive(sock)
+            client = None
             try:
                 client = _Client(sock, addr,
                                  send_timeout=self.send_timeout)
-            except Exception:
-                log.exception("Erro ao criar cliente de %s", addr)
+                client.counted_ip = ip
                 with self._lock:
                     self._clients.discard(sock)
+                    self._clients.add(client)
+                threading.Thread(
+                    target=self._client_loop, args=(client,),
+                    name=f"kart-client-{addr}", daemon=True).start()
+            except Exception:
+                # Uma conexão patológica nunca mata o accept em
+                # silêncio: fecha ela, libera a reserva (total e
+                # por IP) e segue aceitando as próximas.
+                log.exception("Falha ao iniciar cliente %s", addr)
+                with self._lock:
+                    self._clients.discard(sock)
+                    if client is not None:
+                        self._clients.discard(client)
                     self._release_ip_locked(ip)
+                if client is not None:
+                    client.counted_ip = None
+                    client.close(force=True)
                 try:
                     sock.close()
                 except OSError:
                     pass
                 continue
-            client.counted_ip = ip
-            with self._lock:
-                self._clients.discard(sock)
-                self._clients.add(client)
-            threading.Thread(target=self._client_loop, args=(client,),
-                             name=f"kart-client-{addr}", daemon=True).start()
 
     def _release_ip_locked(self, ip: str | None) -> None:
         """Devolve uma vaga do teto por IP (chamar com ``_lock``)."""
@@ -1739,11 +2102,59 @@ class KartServer:
             token.encode("utf-8")).hexdigest()
         return token
 
-    def _idempotency_deadline(self) -> float:
-        """Prazo do token anterior/tombstone, com teto curto."""
-        window = self.reconnect_window or RESUME_IDEMPOTENCY_WINDOW
-        return time.monotonic() + min(window,
-                                      RESUME_IDEMPOTENCY_WINDOW)
+    def _idempotency_deadline(self, with_proof: bool = True) -> float:
+        """Validade do token anterior a partir de agora.
+
+        Com prova de episódio, cobre a janela inteira + margem
+        (a retentativa pode só pousar perto do fim do orçamento
+        do cliente); sem prova (cliente antigo), só a retentativa
+        imediata -- token anterior capturado não vira credencial
+        plena por minutos.
+        """
+        if not with_proof:
+            return time.monotonic() + LEGACY_PREV_TOKEN_WINDOW
+        window = self.reconnect_window or (
+            LOBBY_SILENCE_TIMEOUT + DEFAULT_RECONNECT_GRACE)
+        return time.monotonic() + window + RESUME_IDEMPOTENCY_MARGIN
+
+    def _add_tombstone(self, code: str, player_id: str,
+                       hashes: set[str]) -> None:
+        """Registra vaga liberada de propósito (resume não ressuscita).
+
+        Também torna o abandon idempotente: abandon depois de um
+        leave já processado (confirmação perdida) responde left.
+        """
+        if not hashes:
+            return
+        now = time.monotonic()
+        until = self._idempotency_deadline()
+        with self._lock:
+            # Limpeza pelo heap de expiração: só o topo vencido é
+            # olhado (entradas velhas de chave reescrita são
+            # reconhecidas pelo prazo que não confere mais).
+            heap = self._abandoned_heap
+            while heap and heap[0][0] <= now:
+                expired_until, _seq, key = heapq.heappop(heap)
+                entry = self._abandoned.get(key)
+                if entry is not None and entry[1] == expired_until:
+                    del self._abandoned[key]
+            while len(self._abandoned) >= 4096 and heap:
+                oldest_until, _seq, key = heapq.heappop(heap)
+                entry = self._abandoned.get(key)
+                if entry is not None and entry[1] == oldest_until:
+                    del self._abandoned[key]
+            self._abandoned[(code, player_id)] = (set(hashes), until)
+            self._abandoned_seq += 1
+            heapq.heappush(heap, (until, self._abandoned_seq,
+                                  (code, player_id)))
+            if len(heap) > 8192 and len(heap) > 4 * len(self._abandoned):
+                # Compacta o heap de entradas velhas (reescritas).
+                self._abandoned_heap = [
+                    (entry_until, index, key)
+                    for index, (key, (_h, entry_until))
+                    in enumerate(self._abandoned.items())]
+                heapq.heapify(self._abandoned_heap)
+                self._abandoned_seq = len(self._abandoned_heap)
 
     def _broadcast_room(self, room: _Room, force: bool = False) -> None:
         """``room_update`` p/ a sala, coalescido contra churn.
@@ -2704,10 +3115,23 @@ class KartServer:
             client.send({"type": "room_update", "room": info})
 
     def _on_leave(self, client: _Client, message: dict) -> None:
-        # Sem confirmação própria no protocolo: quem sai já sabe, e os
-        # demais recebem room_update. A conexão continua aberta e o jogador
-        # pode criar/entrar em outra sala.
-        self._remove_from_room(client)
+        # Confirma com {"type":"left"} (rodada 4): o close() do
+        # NetClient só assume a vaga liberada com esta confirmação;
+        # sem ela, ele parte para o abandon_resume autenticado em
+        # vez de presumir que o leave pousou. A conexão continua
+        # aberta e o jogador pode criar/entrar em outra sala.
+        room = client.room
+        if room is not None and client.player_id is not None:
+            hashes = {h for h in (client.resume_token_hash,
+                                  client.prev_resume_token_hash) if h}
+            code, player_id = room.code, client.player_id
+            self._remove_from_room(client)
+            # Tombstone: abandon/resume em voo com esses tokens não
+            # ressuscita a vaga; abandon repetido responde left.
+            self._add_tombstone(code, player_id, hashes)
+        else:
+            self._remove_from_room(client)
+        client.send({"type": "left"})
 
     def _on_ping(self, client: _Client, message: dict) -> None:
         # Devolve o carimbo do cliente (ele mede o RTT/latência) e o
@@ -3415,7 +3839,8 @@ class KartServer:
         room.creator_id = target.player_id
         room.creator_ip = self._client_ip(target)
 
-    def _remove_from_room(self, client: _Client) -> None:
+    def _remove_from_room(self, client: _Client,
+                          broadcast: bool = True) -> tuple | None:
         """Remove da sala (leave, graça expirada, corte, abandono).
 
         Depois da remoção, fora de corrida, a fila de promoção é
@@ -3432,11 +3857,16 @@ class KartServer:
         promove/mantém o lugar no lobby reaberto; senão fecha e avisa
         quem assistia (room_closed falável). Se quem saiu era o
         responsável pela cota de salas por IP, ela passa p/ quem
-        ficou de admin/participante mais antigo.
+        ficou de admin/participante mais antigo. Com
+        ``broadcast=False`` devolve (sala, promovidos,
+        retargeted, órfãos, restou_alguém) p/ quem chamou
+        anunciar depois de soltar os locks que segura (o
+        abandon fazia o broadcast dentro do lock da vaga:
+        envio/shutdown de cliente lento segurava a vaga).
         """
         room = client.room
         if room is None:
-            return
+            return None
         client.room = None
         delete_room = False
         orphaned_spectators: list[_Client] = []
@@ -3490,7 +3920,7 @@ class KartServer:
                 # atual. Sem esta guarda, o timer de graça disparando
                 # logo após um resume removia o kart de quem acabou
                 # de reconectar e migrava o admin.
-                return
+                return None
             # Fila primeiro (fora de corrida), depois admin online.
             promoted = self._promote_queued_locked(room)
             self._ensure_admin_locked(room)
@@ -3569,6 +3999,9 @@ class KartServer:
         client.prev_resume_token_hash = None
         client.prev_resume_id = None
         client.prev_resume_until = 0.0
+        client.prev_resume_proof_commit = None
+        client.prev_resume_proof_index = 0
+        client.prev_resume_proof_spent = False
         client.last_input_seq = None
         client.input = dict(_NEUTRAL_INPUT)
         for spectator in orphaned_spectators:
@@ -3584,6 +4017,29 @@ class KartServer:
             spectator.prev_resume_token_hash = None
             spectator.prev_resume_id = None
             spectator.prev_resume_until = 0.0
+            spectator.prev_resume_proof_commit = None
+            spectator.prev_resume_proof_index = 0
+            spectator.prev_resume_proof_spent = False
+        if delete_room:
+            with self._lock:
+                if self._rooms.get(room.code) is room:
+                    del self._rooms[room.code]
+            self._invalidate_room_list_cache()
+            log.info("Sala %s apagada (ficou sem jogadores)", room.code)
+        if not broadcast:
+            # Anúncios fora dos locks de quem chamou (abandon).
+            return (room, promoted, retargeted,
+                    orphaned_spectators, bool(remaining))
+        self._announce_removal(room, promoted, retargeted,
+                               orphaned_spectators, bool(remaining))
+        return None
+
+    def _announce_removal(self, room: _Room, promoted: list[_Client],
+                          retargeted: list[_Client],
+                          orphaned_spectators: list[_Client],
+                          remaining: bool) -> None:
+        """Avisos pós-remoção: órfãos, promovidos, sala, alvo."""
+        for spectator in orphaned_spectators:
             if self._is_online(spectator):
                 spectator.send({
                     "type": "room_closed", "code": room.code,
@@ -3591,302 +4047,558 @@ class KartServer:
                     "message": ("Todos os jogadores saíram e a sala "
                                 "foi encerrada. Volte à lista de "
                                 "partidas.")})
-        if delete_room:
-            with self._lock:
-                if self._rooms.get(room.code) is room:
-                    del self._rooms[room.code]
-            self._invalidate_room_list_cache()
-            log.info("Sala %s apagada (ficou sem jogadores)", room.code)
-        else:
-            self._announce_promotions(room, promoted, broadcast=False)
-            if remaining:
-                self._broadcast_room(room)
-                for spectator in retargeted:
-                    self._send_spectating(spectator, room,
-                                          reason="target_left")
-
-    def _on_resume(self, client: _Client, message: dict) -> None:
-        # Atômico contra abandon_resume (ver _resume_lock).
-        with self._resume_lock:
-            self._on_resume_locked(client, message)
-
-    def _on_resume_locked(self, client: _Client, message: dict) -> None:
-        """Retoma a vaga após uma queda, com o token emitido na entrada.
-
-        Exige código da sala + player_id + token (comparado pelo hash,
-        em tempo constante). Retoma a vaga em graça e também faz
-        *takeover* de uma conexão antiga ainda "conectada" no servidor
-        (half-open: o cliente detectou o stall pelo watchdog e
-        reconectou antes de o servidor perceber a queda) — o token é
-        a prova de posse da vaga, e a conexão antiga é derrubada. O
-        token roda a cada episódio novo, então um token vazado/usado
-        não serve de novo — com idempotência real dentro do episódio:
-        se o ``resumed`` se perder/atrasar (o cliente desiste da
-        tentativa após 3 s e retenta com o token antigo), a
-        retentativa com o token anterior + o mesmo ``resume_id``
-        retoma recebendo o MESMO token já emitido (derivado por
-        HMAC), sem rodar de novo. Duplicado atrasado do mesmo
-        episódio chegando com a sessão já viva NÃO faz takeover nem
-        roda o token: responde ``resume_in_progress`` (retentável,
-        sem contar falha) e a sessão continua — antes ele derrubava
-        a conexão viva e invalidava o token guardado pelo cliente.
-        Token anterior sem o ``resume_id`` (replay) continua
-        recusado. Falhas contam no mesmo limite anti-força-bruta.
-        """
-        if client.room is not None:
-            client.send_error("Você já está em uma sala.")
+        if room.closed:
             return
+        self._announce_promotions(room, promoted, broadcast=False)
+        if remaining:
+            self._broadcast_room(room)
+            for spectator in retargeted:
+                self._send_spectating(spectator, room,
+                                      reason="target_left")
+
+    def _resume_fields(self, message: dict):
         code_raw = message.get("code")
         code = code_raw.strip().upper() if isinstance(code_raw, str) else ""
         player_id = message.get("player_id")
         token_raw = message.get("resume_token")
         resume_id = _clean_resume_id(message.get("resume_id"))
+        digest = None
+        if isinstance(token_raw, str) and token_raw:
+            digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
+        if not isinstance(player_id, str):
+            player_id = None
+        return code, player_id, digest, resume_id
+
+    def _lookup_slot(self, code: str, player_id: str | None,
+                     digest: str | None, resume_id: str | None):
+        """(room, player, kind) se o token confere; só leitura.
+
+        Fase 1 do resume/abandon, sem lock de vaga: tentativa com
+        token inválido (flood) não cria nem espera lock nenhum, e
+        duplicado com sessão viva responde sem serializar as
+        outras vagas. A mutação revalida tudo sob o lock da vaga.
+        """
+        if player_id is None or digest is None:
+            return None, None, None
         with self._lock:
             room = self._rooms.get(code)
-        old = None
-        matched_prev = False
-        duplicate_live = False
-        promoted: list[_Client] = []
-        queue_position = None
-        if room is not None and isinstance(player_id, str) \
-                and isinstance(token_raw, str) and token_raw:
-            digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
-            if self._is_abandoned(code, player_id, digest):
-                room = None  # vaga liberada de propósito: não ressuscita
+        if room is None:
+            return None, None, None
+        with room.lock:
+            for player in room.participants():
+                if player.player_id != player_id:
+                    continue
+                kind = _token_match(player, digest, resume_id)
+                if kind is not None:
+                    return room, player, kind
+                return room, None, None
+        return room, None, None
+
+    def _send_resume_challenge(self, client: _Client,
+                               player: _Client) -> None:
+        """Pede a revelação da prova de episódio (token anterior).
+
+        Não conta como falha: o cliente legítimo responde na mesma
+        conexão com ``resume_proof_reveal`` do índice esperado;
+        quem só capturou token anterior + resume_id fica aqui.
+        Sem prazo/estado da vaga (rodada 5): o
+        ``resume_deadline_in`` só vai para quem já provou (no
+        ``resume_in_progress``), não para quem está desafiado.
+        Throttle por conexão com coalescência (rodada 6): sem ele
+        60 pedidos sem prova geravam 60 respostas instantâneas na
+        mesma conexão. A primeira sai na hora; repetidos dentro
+        de RESUME_CHALLENGE_THROTTLE viram UMA resposta atrasada
+        (a mais recente) ao fim da janela -- o legítimo que errou
+        o índice recebe o challenge certo com atraso máximo da
+        janela, nunca é barrado, e flood não amplifica.
+        """
+        message = {
+            "type": "error", "code": "resume_challenge",
+            "message": "Confirme a prova do episódio de retomada.",
+            "proof_index": player.prev_resume_proof_index,
+            "retry_after": 0.0,
+        }
+        now = time.monotonic()
+        with client._challenge_lock:
+            wait = RESUME_CHALLENGE_THROTTLE - (
+                now - client.last_challenge_at)
+            if wait <= 0 and client._pending_challenge is None:
+                client.last_challenge_at = now
+                send_now = True
             else:
-                with room.lock:
-                    for player in room.participants():
-                        if player.player_id != player_id:
-                            continue
-                        kind = _token_match(player, digest, resume_id)
-                        if kind is not None:
-                            if (kind == "prev" and player.connected
-                                    and player.alive
-                                    and not player._closed):
-                                # Duplicado do episódio já concluído
-                                # com a sessão viva: não derruba nem
-                                # roda o token (ver docstring).
-                                duplicate_live = True
-                            else:
-                                old = player
-                                matched_prev = kind == "prev"
-                            break
-                    if old is not None:
-                        if old.resume_timer is not None:
-                            old.resume_timer.cancel()
-                            old.resume_timer = None
-                        # A nova conexão assume a vaga no mesmo lugar da
-                        # lista; o kart na corrida nem percebe (mesmo id).
-                        client.player_id = old.player_id
-                        client.name = old.name
-                        client.ready = old.ready
-                        client.role = old.role
-                        client.wants_player = old.wants_player
-                        client.spectating_id = old.spectating_id
-                        # Sessão nova autenticada pelo token: zera o
-                        # anti-replay, senão um cliente reiniciado (seq
-                        # recomeçando do 1) teria os inputs ignorados até
-                        # passar do seq antigo -- kart neutro por minutos.
-                        client.last_input_seq = None
-                        client.input = dict(_NEUTRAL_INPUT)
-                        client.last_input_at = time.monotonic()
-                        client.room = room
-                        slot_list = (room.spectators
-                                     if old.role == "spectator"
-                                     else room.players)
-                        slot_list[slot_list.index(old)] = client
-                        if room.creator_id == client.player_id:
-                            # Responsável retomou de outro IP: a cota
-                            # de salas acompanha o endereço atual.
-                            room.creator_ip = self._client_ip(client)
-                        # Conexão antiga perde a vaga na hora: o
-                        # _disconnect dela vira no-op (guarda de
-                        # pertinência em _remove_from_room) e ela é
-                        # derrubada fora do lock, logo abaixo.
-                        old.room = None
-                        old.connected = False
-                        new_token = self._issue_resume_token(
-                            client, code=code, episode=resume_id,
-                            presented_digest=digest)
-                        # Idempotência: o token apresentado vira o
-                        # "anterior" deste episódio. Se este resumed
-                        # se perder, a retentativa (mesmo token +
-                        # mesmo resume_id) retoma com o MESMO token
-                        # derivado; na retentativa o prazo original
-                        # é mantido, não renovado, e ele tem teto
-                        # curto (não a janela inteira de 210 s).
-                        client.prev_resume_token_hash = digest
-                        client.prev_resume_id = resume_id
-                        client.prev_resume_until = (
-                            old.prev_resume_until if matched_prev else
-                            self._idempotency_deadline())
-                        # Retomou online: fila é atendida (ele mesmo
-                        # pode promover se era o próximo e há vaga;
-                        # quem estava online à frente, antes dele) e
-                        # admin vago vai p/ jogador online, nunca
-                        # fica com offline.
-                        promoted = self._promote_queued_locked(room)
-                        self._ensure_admin_locked(room)
-                        queue_position = room.queue_position(client)
-                        info = room.info()
-                        self._touch_room_locked(room)
-                        is_host = client.player_id == room.host_id
-                        snapshot = None
-                        results = None
-                        dnf_list: list[str] = []
-                        if room.state == "finished":
-                            # Corrida terminou enquanto ele estava em
-                            # graça: entrega snapshot final + resultados,
-                            # senão o cliente retoma sem saber o fim.
-                            snapshot = room.last_snapshot
-                            results = room.last_results
-                            dnf_list = list(room.last_dnf)
-                        elif room.state == "racing" and room.race is not None:
-                            try:
-                                snapshot = self._enrich_snapshot(
-                                    room, room.race.snapshot())
-                            except Exception:
-                                log.exception("Snapshot da retomada falhou")
-                                snapshot = None
-                        state = room.state
-        if old is not None:
-            old.close(force=True)  # derruba a conexão substituída
-            with self._lock:
-                self._clients.discard(old)
-        if duplicate_live:
-            # Retentável e sem custo: o cliente mantém o token que
-            # já guarda e tenta de novo; se a sessão viva era na
-            # verdade uma tentativa abandonada half-open, ela cai
-            # pela detecção (silêncio/idle) e a próxima retentativa
-            # assume a vaga com o mesmo token.
-            client.send_error(
-                "Sua vaga já foi retomada neste episódio; "
-                "tentando de novo.", code="resume_in_progress")
+                client._pending_challenge = message
+                send_now = False
+                if client._challenge_timer is None:
+                    timer = threading.Timer(
+                        max(wait, 0.01),
+                        self._flush_pending_challenge,
+                        args=(client,))
+                    timer.daemon = True
+                    client._challenge_timer = timer
+                    timer.start()
+        if send_now:
+            client.send(message)
+
+    @staticmethod
+    def _flush_pending_challenge(client: _Client) -> None:
+        """Entrega o challenge coalescido ao fim da janela."""
+        with client._challenge_lock:
+            message = client._pending_challenge
+            client._pending_challenge = None
+            client._challenge_timer = None
+            if message is not None:
+                client.last_challenge_at = time.monotonic()
+        if message is not None:
+            client.send(message)
+
+    def _send_resume_in_progress(self, client: _Client, room: _Room,
+                                 player: _Client,
+                                 proven: bool = False) -> None:
+        """Duplicado com sessão viva: retentável, com prazo (rodada 4).
+
+        ``retry_after`` estima quando a sessão viva seria declarada
+        morta se for uma tentativa abandonada half-open (silêncio
+        restante até o limiar); ``resume_deadline_in`` é a validade
+        restante do token anterior. O cliente honra o retry_after
+        e estende o orçamento até esse prazo (teto absoluto), em
+        vez de desistir no orçamento original. Só chega aqui quem
+        provou o episódio (ou cliente legado, sem prova): flood
+        sem prova para no challenge e não rouba esta resposta. O
+        throttle é POR CONEXÃO (rodada 5), não por vaga: a primeira
+        resposta de cada conexão é garantida e flood numa conexão
+        não silencia o legítimo em outra. Duplicado PROVADO nem
+        passa pelo throttle: cada resposta consome uma revelação
+        de uso único, que só o dono gera -- resposta garantida.
+        """
+        now = time.monotonic()
+        if not proven and now - client.last_duplicate_resume_at \
+                < DUPLICATE_RESUME_THROTTLE:
             return
-        if old is None:
-            # Token correto nunca é bloqueado pelo lockout (um
-            # impostor no mesmo IP não pode travar o dono fora da
-            # própria vaga até a graça expirar); tentativa errada
-            # continua contando/limitada como no join.
-            wait = self._join_lockout_wait(client)
-            if wait > 0:
-                client.send_error(
-                    "Muitas tentativas inválidas. "
-                    f"Aguarde {math.ceil(wait)} segundos e tente "
-                    "de novo.", code="rate_limited")
-                return
-            self._record_join_failure(client)
-            client.send_error(
+        client.last_duplicate_resume_at = now
+        with room.lock:
+            threshold = self._silence_threshold(player)
+            retry_after = max(0.5, min(
+                threshold - (now - player.last_seen), 35.0))
+            deadline_in = max(0.0, player.prev_resume_until - now)
+        client.send({
+            "type": "error", "code": "resume_in_progress",
+            "message": "Sua vaga já foi retomada neste episódio; "
+                       "tentando de novo.",
+            "retry_after": round(retry_after, 3),
+            "resume_deadline_in": round(deadline_in, 3),
+        })
+
+    def _resume_failure(self, client: _Client, text: str) -> None:
+        # Token correto nunca é bloqueado pelo lockout (um impostor
+        # no mesmo IP não pode travar o dono fora da própria vaga
+        # até a graça expirar); tentativa errada continua
+        # contando/limitada como no join.
+        wait = self._join_lockout_wait(client)
+        if wait > 0:
+            client.send({
+                "type": "error", "code": "rate_limited",
+                "message": "Muitas tentativas inválidas. "
+                           f"Aguarde {math.ceil(wait)} segundos e "
+                           "tente de novo.",
+                "retry_after": round(wait, 3),
+                # Horizonte de retentativa (espera + margem p/ a
+                # tentativa pousar): sem ele o cliente não estendia
+                # o orçamento e desistia antes de poder retentar.
+                # Não é a validade da vaga -- nada da vaga vaza
+                # para quem não provou o token.
+                "resume_deadline_in": round(wait + 5.0, 3)})
+            return
+        self._record_join_failure(client)
+        client.send_error(text, code="resume_expired")
+
+    @staticmethod
+    def _consume_proof_locked(player: _Client,
+                              commit: str | None) -> None:
+        """Consome a revelação provada e rotaciona o compromisso.
+
+        Chamar com ``room.lock`` e revelação já conferida. Com o
+        compromisso do próximo índice, a prova continua valendo a
+        janela longa; sem compromisso válido (omitido/lixo), o
+        invariante é imposto na hora (rodada 5, downgrade): a
+        validade do token anterior encolhe para a janela legada
+        de 20 s -- nunca fica janela longa sem prova guardada,
+        senão quem só tem token anterior + resume_id retomava e
+        abandonava sem provar nada. Re-commit (rodada 6): commit
+        igual ao anterior, isto é, igual a sha256 da revelação
+        recém-consumida, é inválido -- aceitá-lo ressuscitava a
+        revelação de uso único e o replay dela em abandon_resume
+        derrubava a sessão viva do dono. Encolhe para os mesmos
+        20 s do downgrade E esgota a cadeia (spent): nem a
+        revelação consumida nem o caminho legado sem prova
+        voltam a valer para este token anterior; só um episódio
+        novo com o token atual abre cadeia nova.
+        """
+        if commit is not None and commit == \
+                player.prev_resume_proof_commit:
+            player.prev_resume_until = min(
+                player.prev_resume_until,
+                time.monotonic() + LEGACY_PREV_TOKEN_WINDOW)
+            player.prev_resume_proof_spent = True
+        elif commit is None:
+            player.prev_resume_until = min(
+                player.prev_resume_until,
+                time.monotonic() + LEGACY_PREV_TOKEN_WINDOW)
+            player.prev_resume_proof_commit = None
+            player.prev_resume_proof_index = 0
+            player.prev_resume_proof_spent = False
+        else:
+            if player.prev_resume_proof_commit:
+                player.prev_resume_proof_index += 1
+            else:
+                player.prev_resume_proof_index = 0
+            player.prev_resume_proof_commit = commit
+            player.prev_resume_proof_spent = False
+
+    def _on_resume(self, client: _Client, message: dict) -> None:
+        """Retoma a vaga após uma queda, com o token emitido na entrada.
+
+        Exige código da sala + player_id + token (comparado pelo
+        hash, em tempo constante). Retoma a vaga em graça e também
+        faz *takeover* de uma conexão antiga ainda "conectada" no
+        servidor (half-open) com o token ATUAL. O token roda a
+        cada episódio novo, com idempotência real dentro do
+        episódio: se o ``resumed`` se perder/atrasar, a retentativa
+        com o token anterior + mesmo ``resume_id`` + revelação da
+        prova de episódio (uso único; ver ``_proof_reveal_ok``)
+        retoma recebendo o MESMO token já emitido (derivado por
+        HMAC), sem rodar de novo. Token anterior capturado, sem a
+        prova, não faz takeover nem abandona a vaga. Duplicado do
+        episódio com a sessão viva não derruba nem roda o token:
+        a prova vem ANTES da resposta (challenge + revelação
+        consumida/rotacionada, como na retomada) e só então
+        responde ``resume_in_progress`` com ``retry_after`` e
+        ``resume_deadline_in`` -- flood sem prova não rouba a
+        resposta do legítimo nem aprende o prazo da vaga. Sem o
+        compromisso do próximo índice, a validade encolhe para a
+        janela legada de 20 s (sem downgrade silencioso). Token
+        anterior sem ``resume_id``
+        (replay) é recusado. A atomicidade contra abandon é por
+        vaga (lock da vaga), e a resposta/broadcast saem fora do
+        lock: flood numa vaga não serializa as outras.
+        """
+        if client.room is not None:
+            client.send_error("Você já está em uma sala.")
+            return
+        code, player_id, digest, resume_id = self._resume_fields(message)
+        if (player_id is not None and digest is not None
+                and self._is_abandoned(code, player_id, digest)):
+            room = player = kind = None  # liberada: não ressuscita
+        else:
+            room, player, kind = self._lookup_slot(
+                code, player_id, digest, resume_id)
+        if player is None or kind is None or room is None:
+            self._resume_failure(
+                client,
                 "Não foi possível retomar sua vaga: ela pode ter "
                 "expirado ou o código/token não conferem. Entre na "
-                "sala de novo com o código.", code="resume_expired")
+                "sala de novo com o código.")
             return
+        assert player_id is not None and digest is not None
+        # Prova ANTES de qualquer resposta de duplicado (rodada 5):
+        # o caminho rápido antigo respondia resume_in_progress (com
+        # prazo) antes de conferir a prova e o throttle por vaga,
+        # compartilhado, deixava flood sem prova roubar todas as
+        # respostas do legítimo.
+        if kind == "prev" and not _proof_reveal_ok(player, message):
+            self._send_resume_challenge(client, player)
+            return
+        if kind == "prev" and player.connected and player.alive \
+                and not player._closed \
+                and player.prev_resume_proof_commit is None:
+            # Legado sem prova: nada a consumir/rotacionar, caminho
+            # rápido com throttle por conexão.
+            self._send_resume_in_progress(client, room, player)
+            return
+        commit = _clean_proof_commit(message.get("resume_proof_commit"))
+        response = None
+        old = None
+        challenge_player = None
+        duplicate = None
+        promoted: list[_Client] = []
+        queue_position = None
+        with self._slot_lock(code, player_id):
+            # Revalida sob o lock da vaga: abandon/resume concorrente
+            # pode ter vencido entre a fase 1 e aqui.
+            if self._is_abandoned(code, player_id, digest):
+                room2 = player2 = kind2 = None
+            else:
+                room2, player2, kind2 = self._lookup_slot(
+                    code, player_id, digest, resume_id)
+            if player2 is not None and kind2 == "prev" \
+                    and not _proof_reveal_ok(player2, message):
+                challenge_player = player2
+            elif player2 is not None and kind2 == "prev" \
+                    and player2.connected and player2.alive \
+                    and not player2._closed:
+                # Duplicado provado com sessão viva: consome a
+                # revelação e rotaciona o compromisso sob o lock
+                # da vaga (revelação capturada não serve de novo
+                # p/ takeover/abandono); sem compromisso do
+                # próximo índice, encolhe p/ a janela legada.
+                assert room2 is not None
+                with room2.lock:
+                    proven = \
+                        player2.prev_resume_proof_commit is not None
+                    self._consume_proof_locked(player2, commit)
+                duplicate = (room2, player2, proven)
+            elif player2 is not None and kind2 is not None \
+                    and room2 is not None:
+                old = player2
+                matched_prev = kind2 == "prev"
+                with room2.lock:
+                    if old.resume_timer is not None:
+                        old.resume_timer.cancel()
+                        old.resume_timer = None
+                    # A nova conexão assume a vaga no mesmo lugar da
+                    # lista; o kart na corrida nem percebe (mesmo id).
+                    client.player_id = old.player_id
+                    client.name = old.name
+                    client.ready = old.ready
+                    client.role = old.role
+                    client.wants_player = old.wants_player
+                    client.spectating_id = old.spectating_id
+                    # Sessão nova autenticada: zera o anti-replay,
+                    # senão cliente reiniciado (seq do 1) teria os
+                    # inputs ignorados até passar do seq antigo.
+                    client.last_input_seq = None
+                    client.input = dict(_NEUTRAL_INPUT)
+                    client.last_input_at = time.monotonic()
+                    client.room = room2
+                    slot_list = (room2.spectators
+                                 if old.role == "spectator"
+                                 else room2.players)
+                    slot_list[slot_list.index(old)] = client
+                    if room2.creator_id == client.player_id:
+                        # Responsável retomou de outro IP: a cota
+                        # de salas acompanha o endereço atual.
+                        room2.creator_ip = self._client_ip(client)
+                    old.room = None
+                    old.connected = False
+                    new_token = self._issue_resume_token(
+                        client, code=code, episode=resume_id,
+                        presented_digest=digest)
+                    # Idempotência: o token apresentado vira o
+                    # "anterior" deste episódio. Com prova, vale a
+                    # janela inteira + margem; sem prova (legado),
+                    # só a retentativa imediata. Na retentativa o
+                    # prazo original é mantido, não renovado.
+                    client.prev_resume_token_hash = digest
+                    client.prev_resume_id = resume_id
+                    if matched_prev:
+                        client.prev_resume_until = old.prev_resume_until
+                        client.prev_resume_proof_commit = \
+                            old.prev_resume_proof_commit
+                        client.prev_resume_proof_index = \
+                            old.prev_resume_proof_index
+                        client.prev_resume_proof_spent = \
+                            old.prev_resume_proof_spent
+                        # Revelação consumida: o próximo índice tem
+                        # outro compromisso (captura da revelação
+                        # antiga não serve de novo). Sem compromisso
+                        # válido, _consume_proof_locked encolhe a
+                        # validade p/ 20 s legados (downgrade da
+                        # rodada 5: antes gravava commit=None e
+                        # mantinha a janela longa sem prova).
+                        self._consume_proof_locked(client, commit)
+                    elif commit is not None and commit == \
+                            old.prev_resume_proof_commit:
+                        # Episódio novo re-comprometendo o commit
+                        # do episódio anterior (rodada 6): inválido
+                        # como o re-commit da revelação consumida
+                        # -- encolhe p/ 20 s e esgota a cadeia, em
+                        # vez de abrir janela longa com segredo
+                        # já comprometido antes.
+                        client.prev_resume_until = \
+                            time.monotonic() \
+                            + LEGACY_PREV_TOKEN_WINDOW
+                        client.prev_resume_proof_commit = commit
+                        client.prev_resume_proof_index = \
+                            old.prev_resume_proof_index
+                        client.prev_resume_proof_spent = True
+                    else:
+                        client.prev_resume_until = \
+                            self._idempotency_deadline(
+                                with_proof=commit is not None)
+                        client.prev_resume_proof_commit = commit
+                        client.prev_resume_proof_index = 0
+                        client.prev_resume_proof_spent = False
+                    # Retomou online: fila atendida (ele mesmo pode
+                    # promover; quem estava online à frente, antes)
+                    # e admin vago p/ jogador online (main).
+                    promoted = self._promote_queued_locked(room2)
+                    self._ensure_admin_locked(room2)
+                    queue_position = room2.queue_position(client)
+                    self._touch_room_locked(room2)
+                    info = room2.info()
+                    is_host = client.player_id == room2.host_id
+                    snapshot = None
+                    results = None
+                    dnf_list: list[str] = []
+                    if room2.state == "finished":
+                        snapshot = room2.last_snapshot
+                        results = room2.last_results
+                        dnf_list = list(room2.last_dnf)
+                    elif room2.state == "racing" \
+                            and room2.race is not None:
+                        try:
+                            snapshot = self._enrich_snapshot(
+                                room2, room2.race.snapshot())
+                        except Exception:
+                            log.exception("Snapshot da retomada falhou")
+                            snapshot = None
+                    response = {
+                        "type": "resumed", "code": code,
+                        "player_id": client.player_id,
+                        "is_host": is_host, "is_admin": is_host,
+                        "role": client.role,
+                        "is_spectator": client.role == "spectator",
+                        "wants_player": client.wants_player,
+                        "queue_position": queue_position,
+                        "promoted": client in promoted,
+                        "spectating_id": client.spectating_id,
+                        "name": client.name,
+                        "resume_token": new_token,
+                        "reconnect_grace": self.reconnect_grace,
+                        "reconnect_window": self.reconnect_window,
+                        "version": PROTOCOL_VERSION, "room": info,
+                        "state": room2.state, "snapshot": snapshot,
+                        "results": results, "dnf": dnf_list}
+                    room = room2
+        if duplicate is not None:
+            self._send_resume_in_progress(client, duplicate[0],
+                                          duplicate[1],
+                                          proven=duplicate[2])
+            return
+        if challenge_player is not None:
+            self._send_resume_challenge(client, challenge_player)
+            return
+        if response is None or old is None:
+            self._resume_failure(
+                client,
+                "Não foi possível retomar sua vaga: ela pode ter "
+                "expirado ou o código/token não conferem. Entre na "
+                "sala de novo com o código.")
+            return
+        old.close(force=True)  # derruba a conexão substituída
+        with self._lock:
+            self._clients.discard(old)
         client.join_failures.clear()
         log.info("%s reconectou na sala %s", client.name, code)
-        client.send({"type": "resumed", "code": code,
-                     "player_id": client.player_id, "is_host": is_host,
-                     "is_admin": is_host, "role": client.role,
-                     "is_spectator": client.role == "spectator",
-                     "wants_player": client.wants_player,
-                     "queue_position": queue_position,
-                     "promoted": client in promoted,
-                     "spectating_id": client.spectating_id,
-                     "name": client.name, "resume_token": new_token,
-                     "reconnect_grace": self.reconnect_grace,
-                     "reconnect_window": self.reconnect_window,
-                     "version": PROTOCOL_VERSION, "room": info,
-                     "state": state, "snapshot": snapshot,
-                     "results": results, "dnf": dnf_list})
+        client.send(response)
         # Outros promovidos na retomada dele recebem role_changed;
         # ele mesmo já sabe pelo resumed (role/promoted).
         self._announce_promotions(
             room, [p for p in promoted if p is not client],
             broadcast=False)
-        if client.role == "spectator" and state == "racing":
+        if client.role == "spectator" and room.state == "racing":
             self._send_spectating(client, room, reason="resumed")
         self._broadcast_room(room)
 
     def _is_abandoned(self, code: str, player_id: str,
                       digest: str) -> bool:
-        """True se esta vaga/token foi abandonada de propósito."""
+        """True se esta vaga/token foi abandonada de propósito.
+
+        O(1): consulta só a chave pedida (a varredura de todos os
+        tombstones sob o lock global a cada resume/abandon era
+        amplificação sob flood); vencido, remove só ele.
+        """
         now = time.monotonic()
         with self._lock:
-            for key in [k for k, (_h, until) in self._abandoned.items()
-                        if until <= now]:
-                del self._abandoned[key]
             entry = self._abandoned.get((code, player_id))
-            return entry is not None and digest in entry[0]
+            if entry is None:
+                return False
+            if entry[1] <= now:
+                del self._abandoned[(code, player_id)]
+                return False
+            return digest in entry[0]
 
     def _on_abandon_resume(self, client: _Client,
                            message: dict) -> None:
-        # Atômico contra resume (ver _resume_lock): identificar a
-        # vaga, gravar o tombstone e remover acontecem sem um resume
-        # se cruzar no meio.
-        with self._resume_lock:
-            self._on_abandon_resume_locked(client, message)
-
-    def _on_abandon_resume_locked(self, client: _Client,
-                                  message: dict) -> None:
         """Libera a vaga de propósito a partir de outra conexão.
 
-        É o ``close()`` durante a retomada: a conexão original caiu
-        (vaga em graça) ou o ``resumed`` atrasou (token já rodado) e
-        um ``leave`` comum não alcança a vaga — sem isto ela ficava
-        segurada pelo resto da graça, travando sala/anfitrião.
-        Exige o token atual, ou o anterior + ``resume_id`` do
-        episódio (mesma prova do resume). Responde ``left``.
+        É o ``close()`` durante a retomada: a conexão original
+        caiu (vaga em graça) ou o ``resumed`` atrasou (token já
+        rodado) e um ``leave`` comum não alcança a vaga. Exige o
+        token atual, ou o anterior + ``resume_id`` + prova do
+        episódio (token anterior capturado não derruba a sessão
+        viva). Responde ``left``; repetir o abandon (ou abandonar
+        depois de um leave já processado) também responde
+        ``left`` -- idempotente, sem contar como falha.
         """
         if client.room is not None:
-            self._remove_from_room(client)
-            client.send({"type": "left"})
+            self._on_leave(client, message)
             return
-        code_raw = message.get("code")
-        code = code_raw.strip().upper() if isinstance(code_raw, str) else ""
-        player_id = message.get("player_id")
-        token_raw = message.get("resume_token")
-        resume_id = _clean_resume_id(message.get("resume_id"))
-        with self._lock:
-            room = self._rooms.get(code)
-        slot = None
-        hashes: set[str] = set()
-        if room is not None and isinstance(player_id, str) \
-                and isinstance(token_raw, str) and token_raw:
-            digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
-            with room.lock:
-                for player in room.participants():
-                    if player.player_id != player_id:
-                        continue
-                    if _token_match(player, digest, resume_id) is not None:
-                        slot = player
-                        hashes = {h for h in (
-                            player.resume_token_hash,
-                            player.prev_resume_token_hash) if h}
-                    break
-        if slot is None:
-            wait = self._join_lockout_wait(client)
-            if wait > 0:
-                client.send_error(
-                    "Muitas tentativas inválidas. "
-                    f"Aguarde {math.ceil(wait)} segundos e tente "
-                    "de novo.", code="rate_limited")
-                return
-            self._record_join_failure(client)
-            client.send_error(
+        code, player_id, digest, resume_id = self._resume_fields(message)
+        if (player_id is not None and digest is not None
+                and self._is_abandoned(code, player_id, digest)):
+            client.send({"type": "left", "code": code})
+            return
+        room, player, kind = self._lookup_slot(
+            code, player_id, digest, resume_id)
+        if player is None or kind is None or room is None:
+            self._resume_failure(
+                client,
                 "Não foi possível liberar sua vaga: código/token "
-                "não conferem.", code="resume_expired")
+                "não conferem.")
             return
-        # Tombstone antes de remover: resume em voo com qualquer um
-        # dos tokens (atual/anterior) não ressuscita a vaga.
-        with self._lock:
-            self._abandoned[(code, player_id)] = (
-                hashes, self._idempotency_deadline())
-        self._remove_from_room(slot)
+        assert player_id is not None and digest is not None
+        if kind == "prev" and not _proof_reveal_ok(player, message):
+            self._send_resume_challenge(client, player)
+            return
+        slot = None
+        challenge_player = None
+        already_left = False
+        pending_broadcast = None
+        with self._slot_lock(code, player_id):
+            if self._is_abandoned(code, player_id, digest):
+                already_left = True
+            else:
+                room2, player2, kind2 = self._lookup_slot(
+                    code, player_id, digest, resume_id)
+                if player2 is not None and kind2 == "prev" \
+                        and not _proof_reveal_ok(player2, message):
+                    challenge_player = player2
+                elif player2 is not None and kind2 is not None:
+                    slot = player2
+                    hashes = {h for h in (
+                        player2.resume_token_hash,
+                        player2.prev_resume_token_hash) if h}
+                    # Tombstone antes de remover: resume em voo com
+                    # qualquer um dos tokens não ressuscita a vaga.
+                    self._add_tombstone(code, player_id, hashes)
+                    # Broadcast fora do lock da vaga (rodada 5).
+                    pending_broadcast = self._remove_from_room(
+                        slot, broadcast=False)
+        if already_left:
+            client.send({"type": "left", "code": code})
+            return
+        if challenge_player is not None:
+            self._send_resume_challenge(client, challenge_player)
+            return
+        if slot is None:
+            # Perdeu a corrida p/ outro abandon/leave: se o
+            # tombstone confere, já está liberada (left).
+            if self._is_abandoned(code, player_id, digest):
+                client.send({"type": "left", "code": code})
+                return
+            self._resume_failure(
+                client,
+                "Não foi possível liberar sua vaga: código/token "
+                "não conferem.")
+            return
         slot.close(force=True)
         with self._lock:
             self._clients.discard(slot)
         client.join_failures.clear()
         log.info("%s liberou a vaga na sala %s (close na retomada)",
                  slot.name, code)
+        if pending_broadcast is not None:
+            self._announce_removal(*pending_broadcast)
         client.send({"type": "left", "code": code})
 
     def _expire_resume(self, room: _Room, client: _Client) -> None:
@@ -3898,7 +4610,14 @@ class KartServer:
         if still and not self._stopping.is_set():
             log.info("Vaga de %s na sala %s expirou sem reconexão",
                      client.name, room.code)
+            hashes = {h for h in (client.resume_token_hash,
+                                  client.prev_resume_token_hash) if h}
+            player_id = client.player_id
             self._remove_from_room(client)
+            if player_id is not None:
+                # Abandon tardio do close() responde left (idempotente)
+                # em vez de contar como tentativa inválida.
+                self._add_tombstone(room.code, player_id, hashes)
 
     def _disconnect(self, client: _Client) -> None:
         room = client.room
