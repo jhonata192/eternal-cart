@@ -20,7 +20,8 @@ desmarcar o ``ready`` quando o cliente expõe essa API.
 
 E os comportamentos aprovados na reavaliação do online (regressão
 permanente): entrar numa sala ``finished`` e já participar da revanche
-(enquanto entrar durante ``racing`` é recusado com erro falável),
+(e entrar durante ``racing`` como espectador, virando jogador no
+lobby ao fim da corrida),
 cliente lento que para de ler ser cortado sem derrubar a taxa de
 broadcast do anfitrião e a taxa de broadcast de ``state`` em torno de
 20 Hz (com tolerância larga, para não virar teste instável no CI).
@@ -555,10 +556,9 @@ class ServerClientTest(unittest.TestCase):
         return ticks / span if span > 0 and ticks > 0 else 0.0
 
     def test_join_finished_room_and_rematch_includes_newcomer(self):
-        # Regressão: durante a corrida ninguém entra (erro falável, a
-        # conexão sobrevive); depois que ela termina, a sala fica em
-        # "finished" aguardando revanche e quem chega nessa hora entra
-        # e já participa da revanche que o anfitrião iniciar.
+        # Durante a corrida quem chega entra como espectador (sem kart
+        # na simulação); ao fim, vira jogador no lobby "finished" e já
+        # participa da revanche que o admin iniciar.
         host = self.connect()
         guest = self.connect()
         late = self.connect()
@@ -578,14 +578,15 @@ class ServerClientTest(unittest.TestCase):
             self.assertTrue(ok, inbox.messages)
 
         # Join durante "racing" (vale também na contagem regressiva):
-        # recusado com mensagem que dá para falar ao jogador, sem
-        # derrubar a conexão nem colocar a recém-chegada na sala.
+        # entra como espectadora, assistindo um piloto, sem kart.
         late.join_room(code, "Carla")
         reply = late.wait_for(["joined", "error"], timeout=3.0)
         self.assertIsNotNone(reply, "sem resposta ao join durante a corrida")
-        self.assertEqual(reply["type"], "error", reply)
-        self.assertGreater(len(reply["message"].strip()), 10, reply)
-        self.assertIsNone(late.room_code)
+        self.assertEqual(reply["type"], "joined", reply)
+        self.assertEqual(reply["role"], "spectator", reply)
+        self.assertTrue(reply["is_spectator"], reply)
+        self.assertIsNotNone(reply["spectating_id"], reply)
+        self.assertEqual(late.room_code, code)
         self.assertTrue(late.connected)
 
         def send_inputs():
@@ -628,18 +629,14 @@ class ServerClientTest(unittest.TestCase):
             self.assertEqual({r["name"] for r in results},
                              {"Ana", "Bruno"})
 
-        # Agora a sala está "finished": a mesma Carla que foi recusada
-        # durante a corrida entra, já vendo a sala nesse estado.
-        late.join_room(code, "Carla")
-        joined = late.wait_for(["joined", "error"], timeout=3.0)
-        self.assertIsNotNone(joined, "sem resposta ao join em sala finished")
-        self.assertEqual(joined["type"], "joined", joined)
-        self.assertFalse(joined["is_host"])
-        self.assertEqual(joined["room"]["state"], "finished", joined)
-        self.assertEqual(
-            [p["name"] for p in joined["room"]["players"]],
-            ["Ana", "Bruno", "Carla"],
+        # Ao fim, a espectadora vira jogadora no lobby "finished"
+        # (role_changed) e aparece entre os jogadores da sala.
+        ok = late_inbox.wait_until(
+            lambda msgs: any(m.get("type") == "role_changed"
+                             and m.get("role") == "player" for m in msgs),
+            timeout=3.0,
         )
+        self.assertTrue(ok, late_inbox.messages[-3:])
         self.assertEqual(late.room_code, code)
         self.assertFalse(late.is_host)
         self.assertTrue(late.connected)

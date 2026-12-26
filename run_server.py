@@ -27,6 +27,7 @@ from kart_acessivel.server import (
     DEFAULT_DNF_TIMEOUT,
     DEFAULT_HOST,
     DEFAULT_PORT,
+    PUBLIC_SERVER_PLACEHOLDER,
     KartServer,
 )
 
@@ -53,6 +54,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-rooms", type=int, default=None,
         help="máximo de salas simultâneas (padrão do servidor: 32)")
+    parser.add_argument(
+        "--max-connections-per-ip", type=int, default=None,
+        help="máximo de conexões simultâneas por IP "
+             "(padrão do servidor: 24; um IP não ocupa tudo)")
+    parser.add_argument(
+        "--max-rooms-per-ip", type=int, default=None,
+        help="máximo de salas vivas por IP responsável (criador; "
+             "se ele sair, quem ficou de admin) "
+             "(padrão do servidor: 4)")
+    parser.add_argument(
+        "--room-idle-timeout", type=float, default=None,
+        help="segundos sem atividade da sala no lobby/finished até "
+             "encerrar com aviso (padrão do servidor: 3600; "
+             "0 desliga)")
+    parser.add_argument(
+        "--race-timeout", type=float, default=None,
+        help="duração máxima de uma corrida em segundos; quem não "
+             "terminar é DNF (padrão do servidor: 3600; 0 desliga)")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:
         parser.error("--port deve estar entre 0 e 65535.")
@@ -74,6 +93,14 @@ def main(argv: list[str] | None = None) -> int:
         limites["max_connections"] = args.max_connections
     if args.max_rooms is not None:
         limites["max_rooms"] = args.max_rooms
+    if args.max_connections_per_ip is not None:
+        limites["max_connections_per_ip"] = args.max_connections_per_ip
+    if args.max_rooms_per_ip is not None:
+        limites["max_rooms_per_ip"] = args.max_rooms_per_ip
+    if args.room_idle_timeout is not None:
+        limites["room_idle_timeout"] = args.room_idle_timeout
+    if args.race_timeout is not None:
+        limites["race_timeout"] = args.race_timeout
     server = KartServer(host=args.host, port=args.port,
                         dnf_timeout=args.dnf_timeout, **limites)
     try:
@@ -87,20 +114,19 @@ def main(argv: list[str] | None = None) -> int:
     print("Servidor do jogo de kart acessível no ar!")
     print(f"Endereço: {server.host}   Porta: {server.port}")
     print()
-    print("Como jogar online:")
-    print("1. Deixe este servidor rodando neste computador.")
-    print("2. No jogo, um jogador cria a sala e recebe um código de "
-          "4 letras.")
-    print("3. Os outros jogadores entram com esse código, informando o "
-          "endereço")
-    print("   deste computador (na mesma rede, o IP local dele; pela "
-          "internet,")
-    print(f"   o IP público, com a porta {server.port} liberada/redirecionada "
-          "no roteador")
-    print("   e no firewall).")
-    print("4. O anfitrião (quem criou a sala) inicia a corrida. "
-          "Também dá para")
-    print("   treinar sozinho: crie a sala e inicie sem esperar ninguém.")
+    print("Como funciona o multiplayer neste servidor:")
+    print("1. Deixe este servidor rodando (ele é o servidor fixo que o")
+    print("   cliente futuro vai trazer embutido, sem o jogador digitar")
+    print("   IP nem código; placeholder atual:",
+          PUBLIC_SERVER_PLACEHOLDER + ").")
+    print("2. 'Jogar online' lista as partidas públicas (list_rooms).")
+    print("3. Sala em espera: entra como jogador no lobby, aguardando")
+    print("   o admin (quem criou a sala) iniciar. Corrida em andamento")
+    print("   ou jogadores lotados: entra como espectador na fila,")
+    print("   alternando o piloto assistido, e vira jogador quando")
+    print("   abrir vaga (ordem da fila, sem fura-fila).")
+    print("4. Criar sala própria: quem cria é o admin e só ele inicia.")
+    print("   Também dá para treinar sozinho: crie e inicie sem esperar.")
     print()
     print("Avisos: o endereço é IPv4 (IPv6 não é aceito); a dificuldade")
     print("escolhida na sala não tem efeito na corrida online (não há")

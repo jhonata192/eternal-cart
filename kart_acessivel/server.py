@@ -16,9 +16,15 @@ o campo). A dificuldade (``difficulty``) é guardada e mostrada na sala, mas
 
 Cliente -> servidor:
     {"type":"hello","version":1}
-    {"type":"create_room","name":...,"track_index":0,
+    {"type":"list_rooms","version":1}        (lista as salas públicas)
+    {"type":"create_room","name":...,"room_name":...,"track_index":0,
      "difficulty":"normal","laps":3,"version":1}
     {"type":"join_room","code":"ABCD","name":...,"version":1}
+        (espera/finished com vaga: jogador no lobby; corrida em
+         andamento ou jogadores lotados: espectador na fila de
+         promoção; role:"spectator" explícito = só assistir)
+    {"type":"spectate","direction":"next"|"previous"}
+    {"type":"spectate","target_id":...}       (troca o piloto assistido)
     {"type":"ready","ready":true|false}    (sem o campo = pronto)
     {"type":"start"}                       (somente o anfitrião)
     {"type":"input","steer":-1..1,"accelerate":bool,
@@ -33,7 +39,14 @@ Cliente -> servidor:
     {"type":"ping"}
 
 Servidor -> cliente:
-    {"type":"hello_ack","version":1}
+    {"type":"hello_ack","version":1,"capabilities":[...],
+     "public_server_placeholder":"servidor-eternal-cart.invalid:8765"}
+    {"type":"room_list","rooms":[{code,name,state,joinable_as,...}]}
+    {"type":"spectating","spectating_id":...,"target":{...},
+     "snapshot":{...},"message":"Assistindo ..."}
+    {"type":"role_changed","role":"player",...} (fila de promoção:
+        espectador vira jogador quando abre vaga/fim da corrida)
+    {"type":"room_closed","code":...,"message":...}
     {"type":"room_created","code":...,"player_id":...,"is_host":true,
      "version":1,"room":{...}}
     {"type":"joined","code":...,"player_id":...,"is_host":false,
@@ -49,22 +62,59 @@ Servidor -> cliente:
     {"type":"error","message":...}
     {"type":"pong"}
 
-Regras: salas com código de 4 letras maiúsculas, no máximo 8 jogadores;
-a corrida só começa pelo anfitrião e com pelo menos 1 jogador (treino solo
-online é permitido); entrar durante a corrida é recusado, mas após o fim
-(``finished``, aguardando revanche) é permitido e o novo jogador já entra
-na revanche; desconexão remove o
-jogador (se o anfitrião sair, outro jogador vira anfitrião e todos recebem
-``room_update``; sala vazia é apagada). Depois que o primeiro jogador
+Regras: salas públicas aparecem em ``list_rooms`` (o código é só o
+identificador interno que o cliente futuro envia ao escolher na lista;
+o jogador não digita IP nem código). Sala privada (``private``) fica
+fora da lista, tem código de 6 letras e privacidade ilegível é
+recusada sem criar sala (fail-closed, nunca vira pública). Quem cria
+a sala é o admin/anfitrião e só ele inicia. Sala em espera
+(``lobby``) ou aguardando revanche (``finished``) com vaga: quem
+entra vira jogador no lobby. Corrida em andamento (``racing``) ou
+jogadores lotados: quem entra vira espectador NA FILA de promoção
+(ordem de entrada; promovido ao abrir vaga/fim da corrida, antes de
+qualquer recém-chegado — ninguém fura a fila; espectador offline em
+graça é pulado por quem está online e promove ao retomar com vaga;
+espectador voluntário explícito não é promovido; já
+``role:"spectator"`` com ``wants_player:true`` e vaga de jogador
+aberta no lobby/finished entra direto como jogador, sem ficar preso
+na fila com vaga livre). Recebe os estados
+e pode alternar o piloto assistido com ``spectate``. No máximo 8
+jogadores e 16 espectadores por sala; treino solo online é
+permitido. Se o admin sair/expirar, migra para o jogador ONLINE
+mais antigo (nunca offline; sem online, o próximo online assume; ao
+fim da corrida admin offline também migra, p/ a revanche não travar).
+Sala sem jogadores fecha com aviso a quem assistia, salvo fila
+offline em graça aguardando retomada — inclusive se o último jogador
+sair no meio da corrida: a corrida abandonada volta p/ o lobby, a
+vaga offline é preservada até retomar/expirar e quem está online na
+fila promove a jogador/admin no lobby reaberto (quem não couber fica
+na fila; ninguém é ejetado perdendo o lugar). A posição falada na
+fila conta só quem está online à frente (offline é pulado). Depois
+que o primeiro jogador
 termina, os demais têm um prazo (60 s por padrão, ``dnf_timeout``) para
 terminar; quem não terminar é classificado como DNF (``"dnf": true``,
 ``"time": null``) e a corrida é encerrada para todos, mesmo com jogador
 parado/AFK. Inputs são validados/limitados e expiram; mensagens inválidas
-geram ``error`` sem derrubar a conexão nem o servidor. Há limites básicos
-para uso na internet: conexões simultâneas, salas, mensagens por segundo,
-tentativas de entrada com código errado (por conexão e por IP, com espera),
-ociosidade e tempo de envio por cliente (cliente lento é desconectado sem
-travar o broadcast da sala).
+geram ``error`` sem derrubar a conexão nem o servidor. Há limites
+para uso na internet: conexões simultâneas (total e por IP), salas
+(total e por IP responsável — criador enquanto estiver na sala;
+se ele sair, a cota passa p/ o admin atual/participante mais antigo
+que ficou, liberando o criador sem abrir brecha p/ ocupar salas),
+TTL de sala sem atividade no lobby/
+finished e duração máxima de corrida (um IP/sala não ocupa o
+servidor para sempre), mensagens/ações por segundo, força bruta só
+sobre código/token errado (falha legítima de sala cheia/corrida em
+andamento não conta; lockout barra privada/inexistente, não sala
+pública da lista), ociosidade e tempo de envio por cliente (cliente
+lento é desconectado sem travar o broadcast da sala). Churn de
+entrar/sair/criar não amplifica broadcast: entradas bem-sucedidas têm
+teto por conexão e por IP, e ``room_update`` é coalescido por sala
+(no máximo 2/s por participante, com atualização final garantida;
+início/fim de corrida furam a coalescência). ``list_rooms`` também
+não amplifica: teto por IP em janela deslizante (reconexão em
+paralelo não zera o limite) + cache curto do resumo invalidado a
+cada mudança de sala. O TTL de sala ociosa nunca expira sala com
+vaga em graça antes de a graça acabar (piso = graça).
 
 Arquitetura: uma thread de leitura e uma de envio por cliente conectado
 (fila de saída limitada e buffer de envio pequeno: enviar nunca bloqueia
@@ -108,6 +158,14 @@ __all__ = [
     "DEFAULT_IDLE_TIMEOUT", "DEFAULT_SEND_TIMEOUT", "MAX_CONNECTIONS",
     "MAX_ROOMS", "MAX_MESSAGES_PER_SECOND",
     "DEFAULT_RECONNECT_GRACE", "MAX_INPUTS_PER_SECOND",
+    "MAX_SPECTATORS", "PUBLIC_SERVER_PLACEHOLDER",
+    "PUBLIC_SERVER_HOST_PLACEHOLDER", "SERVER_CAPABILITIES",
+    "MAX_CONNECTIONS_PER_IP", "MAX_ROOMS_PER_IP",
+    "DEFAULT_ROOM_IDLE_TIMEOUT", "DEFAULT_RACE_TIMEOUT",
+    "ROOM_UPDATE_MIN_INTERVAL", "ROOM_ENTRY_LIMIT_PER_CONNECTION",
+    "ROOM_ENTRY_LIMIT_PER_IP", "ROOM_ENTRY_WINDOW",
+    "LIST_ROOMS_LIMIT_PER_IP", "LIST_ROOMS_WINDOW",
+    "ROOM_LIST_CACHE_TTL",
 ]
 
 log = logging.getLogger(__name__)
@@ -118,6 +176,20 @@ PROTOCOL_VERSION = 1
 DEFAULT_HOST = "0.0.0.0"  # IPv4: todas as redes locais.
 DEFAULT_PORT = 8765
 MAX_PLAYERS = 8
+MAX_SPECTATORS = 16
+# Placeholder do servidor fixo futuro: o cliente (etapa seguinte) vai
+# trazer o endereço embutido e NÃO pedir IP/código ao jogador. O domínio
+# ``.invalid`` é reservado e nunca resolve: é impossível conectar nele
+# por engano antes de Jonathan subir o servidor e trocar pelo endereço
+# real. Este servidor apenas anuncia o placeholder no hello_ack para o
+# cliente futuro conferir a configuração; ele escuta em --host/--port.
+PUBLIC_SERVER_HOST_PLACEHOLDER = "servidor-eternal-cart.invalid"
+PUBLIC_SERVER_PLACEHOLDER = f"{PUBLIC_SERVER_HOST_PLACEHOLDER}:{8765}"
+SERVER_CAPABILITIES = (
+    "list_rooms", "public_rooms", "private_rooms", "lobby",
+    "admin_start", "spectator", "spectate_switch",
+    "spectator_promotion", "promotion_queue",
+)
 TICK_HZ = 20.0
 MAX_CATCHUP_TICKS = 4  # Ticks de recuperação por acordada do loop de tick
                        # (atraso maior é descartado, sem "teleporte").
@@ -136,8 +208,59 @@ DEFAULT_IDLE_TIMEOUT = 30.0   # s sem nenhuma mensagem -> desconecta.
                               # retomada (detecção + graça) durar 210 s.
 DEFAULT_SEND_TIMEOUT = 2.0   # s para enviar a um cliente antes de cortá-lo.
 MAX_CONNECTIONS = 64         # conexões TCP simultâneas.
+MAX_CONNECTIONS_PER_IP = 24  # teto por IP: 1 endereço (mesmo atrás de
+                             # NAT, cabe uma sala cheia de 8+16) não
+                             # ocupa o servidor inteiro.
 MAX_ROOMS = 32               # salas simultâneas.
+MAX_ROOMS_PER_IP = 4         # salas vivas criadas pelo mesmo IP.
+DEFAULT_ROOM_IDLE_TIMEOUT = 3600.0  # s sem atividade da sala (entrar,
+                             # sair, ready, retomar, promover) no
+                             # lobby/finished -> sala encerrada com
+                             # aviso. Ping sozinho NÃO renova: sala
+                             # abandonada não ocupa a lista para
+                             # sempre. Corrida em andamento é isenta.
+DEFAULT_RACE_TIMEOUT = 3600.0  # s de duração máxima de uma corrida:
+                             # ninguém termina e ninguém sai -> DNF
+                             # de quem não terminou e encerra (o tick
+                             # de 20 Hz não roda para sempre).
 MAX_MESSAGES_PER_SECOND = 120  # por conexão (input a 20 Hz cabe folgado).
+ROOM_UPDATE_MIN_INTERVAL = 0.5  # s entre room_update da mesma sala:
+                             # churn (entrar/sair/ready/retomar) é
+                             # coalescido a no máximo 2/s por
+                             # participante, com a atualização final
+                             # entregue no fim do intervalo -- uma
+                             # conexão não vira dezenas de broadcasts
+                             # por segundo p/ a sala inteira (24).
+                             # Início/fim de corrida são imediatos.
+ROOM_ENTRY_LIMIT_PER_CONNECTION = 6   # entradas bem-sucedidas
+ROOM_ENTRY_LIMIT_PER_IP = 36          # (create/join) na janela,
+ROOM_ENTRY_WINDOW = 30.0              # por conexão e por IP: trocar
+                             # de sala algumas vezes cabe folgado (e
+                             # uma sala cheia atrás de NAT, 24, também),
+                             # mas join/leave em loop p/ amplificar
+                             # broadcast/snapshot é barrado com
+                             # rate_limited. Falha legítima de estado
+                             # não consome entrada; resume com token
+                             # correto nunca é barrado nem consome.
+LIST_ROOMS_LIMIT_PER_IP = 30  # list_rooms ACEITOS por IP na janela
+LIST_ROOMS_WINDOW = 10.0      # deslizante: abrir "Jogar online" e
+                             # atualizar de vez em quando (mesmo uma
+                             # sala cheia atrás de NAT, 24, listando
+                             # e atualizando) cabe folgado, mas
+                             # reconectar em paralelo / listar em
+                             # loop do mesmo IP não amplifica a
+                             # resposta (a lista densa tem ~19 KiB):
+                             # teto médio de 3 listas/s por IP, com
+                             # rate_limited + espera falável. Só
+                             # lista aceita consome; tentativa
+                             # barrada não prorroga a espera. O
+                             # limite por conexão (0,2 s) continua.
+ROOM_LIST_CACHE_TTL = 0.25    # s de cache do room_list serializado:
+                             # rajada de IPs distintos não reconstrói
+                             # o resumo de todas as salas a cada
+                             # pedido. Mudança de sala (broadcast)
+                             # invalida na hora; o TTL é só o teto
+                             # de idade se algo escapar da invalidação.
 MAX_INPUTS_PER_SECOND = 60    # inputs/s por jogador (jogo envia a 20 Hz;
                                # excesso é descartado, sem erro falado).
 DEFAULT_RECONNECT_GRACE = 30.0  # s que a vaga/kart ficam guardados após
@@ -244,8 +367,99 @@ def _clean_name(raw: object) -> str:
     return name or "Jogador"
 
 
+MAX_ROOM_NAME_LEN = 40
+
+
+def _clean_room_name(raw: object, host_name: str) -> str:
+    """Nome público da sala: texto limpo/limitado ou padrão pelo admin."""
+    if isinstance(raw, str):
+        cleaned = " ".join(raw.split())
+        cleaned = "".join(ch for ch in cleaned if ch.isprintable())
+        cleaned = cleaned.strip()[:MAX_ROOM_NAME_LEN].strip()
+        if cleaned:
+            return cleaned
+    return f"Sala de {host_name}"[:MAX_ROOM_NAME_LEN]
+
+
+_TRUE_WORDS = {"true", "sim", "yes", "on", "1", "private", "privada",
+               "privado"}
+_FALSE_WORDS = {"false", "nao", "não", "no", "off", "0", "public",
+                "publica", "pública", "publico", "público"}
+
+
+def _parse_bool(raw: object) -> bool | None:
+    """Booleano reconhecido ou ``None`` se ambíguo/ilegível.
+
+    Aceita bool, 0/1 e palavras usuais ("true"/"sim"/"false"/"não").
+    Qualquer outra coisa é ``None`` para o chamador decidir — em campo
+    de privacidade isso é erro e nenhuma sala é criada (fail-closed),
+    nunca "não entendi, então é pública" (fail-open).
+    """
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, int):
+        return True if raw == 1 else False if raw == 0 else None
+    if isinstance(raw, str):
+        word = raw.strip().lower()
+        if word in _TRUE_WORDS:
+            return True
+        if word in _FALSE_WORDS:
+            return False
+    return None
+
+
 def _clean_bool(raw: object) -> bool:
-    return bool(raw) if isinstance(raw, (bool, int)) else False
+    """Booleano p/ input de corrida: ilegível vira ``False`` (neutro)."""
+    return _parse_bool(raw) is True
+
+
+def _parse_private(message: dict) -> bool | None:
+    """Privacidade pedida na criação: ``True``/``False``/``None``=erro.
+
+    Reconhece ``private``/``is_private``, ``visibility``
+    ("private"/"public") e ``public`` (invertido). Campo presente mas
+    ilegível, ou campos conflitantes, devolvem ``None``: o servidor
+    recusa a criação em vez de publicar uma sala que o jogador
+    acreditava privada.
+    """
+    votes: list[bool] = []
+    for key in ("private", "is_private"):
+        if key in message:
+            parsed = _parse_bool(message.get(key))
+            if parsed is None:
+                return None
+            votes.append(parsed)
+    if "public" in message:
+        parsed = _parse_bool(message.get("public"))
+        if parsed is None:
+            return None
+        votes.append(not parsed)
+    if "visibility" in message:
+        raw = message.get("visibility")
+        parsed = _parse_bool(raw) if isinstance(raw, str) else None
+        if parsed is None:
+            return None
+        votes.append(parsed)
+    if not votes:
+        return False
+    if any(vote != votes[0] for vote in votes):
+        return None
+    return votes[0]
+
+
+def _positive_int(raw: object, default: int | None,
+                  allow_none: bool = False) -> int | None:
+    """Inteiro >= 1 de configuração; ``None`` desliga o limite só com
+    ``allow_none``; lixo cai no padrão em vez de derrubar o construtor."""
+    if raw is None:
+        return None if allow_none else default
+    if isinstance(raw, bool):
+        return default
+    try:
+        value = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return max(1, value)
 
 
 def _clean_steer(raw: object) -> float:
@@ -374,6 +588,7 @@ class _Client:
     """
 
     __slots__ = ("sock", "addr", "player_id", "name", "room", "ready",
+                 "role", "spectating_id", "_last_list_at",
                  "input", "alive", "protocol_version", "last_seen",
                  "last_input_at", "msg_times", "join_failures",
                  "flush_closing", "_outbox", "_out_cond", "_closed",
@@ -382,7 +597,8 @@ class _Client:
                  "prev_resume_token_hash", "prev_resume_id",
                  "prev_resume_until",
                  "last_input_seq", "input_times", "offline_since",
-                 "resume_timer", "cut_by_server")
+                 "resume_timer", "cut_by_server", "wants_player",
+                 "counted_ip", "_action_times", "room_entry_times")
 
     def __init__(self, sock: socket.socket, addr,
                  send_timeout: float = DEFAULT_SEND_TIMEOUT) -> None:
@@ -392,6 +608,13 @@ class _Client:
         self.name = "Jogador"
         self.room: _Room | None = None
         self.ready = False
+        # Papel na sala: "player" (joga), "spectator" (só assiste) ou
+        # None fora de sala. Espectador nunca entra na simulação, não
+        # marca ready, não inicia e o input dele é ignorado.
+        self.role: str | None = None
+        # Piloto que o espectador está assistindo (player_id) ou None.
+        self.spectating_id: str | None = None
+        self._last_list_at = 0.0  # anti-spam de list_rooms
         self.input = dict(_NEUTRAL_INPUT)
         self.alive = True
         self.protocol_version: int | None = None  # None = cliente antigo.
@@ -422,6 +645,18 @@ class _Client:
         self.offline_since: float | None = None
         self.resume_timer: threading.Timer | None = None
         self.cut_by_server = False  # lento demais: sem graça de retomada
+        # Espectador na fila de promoção (entrou assistindo porque a
+        # corrida já rolava ou os jogadores estavam lotados, e quer
+        # jogar quando abrir vaga). Espectador voluntário
+        # (role:"spectator" explícito) fica False: assiste e NÃO é
+        # promovido sem pedir. Só quem está online é promovido;
+        # offline em graça é pulado (quem está online atrás passa).
+        self.wants_player = False
+        self.counted_ip: str | None = None  # IP contado no teto por IP
+        self._action_times: dict[str, deque[float]] = {}
+        # Entradas bem-sucedidas em sala (create/join) na janela:
+        # teto anti-churn por conexão (ver ROOM_ENTRY_*).
+        self.room_entry_times: deque[float] = deque()
         try:
             # Vale para recv (acorda p/ checar ociosidade) e sendall
             # (cliente que não lê é cortado em vez de travar a sala).
@@ -480,12 +715,17 @@ class _Client:
             self._shutdown_socket()
         return False
 
-    def send_error(self, text: str, code: str | None = None) -> bool:
+    def send_error(self, text: str, code: str | None = None,
+                   retry_after_seconds: float | None = None) -> bool:
         message = {"type": "error", "message": text}
         if code:
             # Código estável p/ o cliente decidir sem depender do
             # texto (ex.: parar de tentar retomar vs. aguardar).
             message["code"] = code
+        if retry_after_seconds is not None:
+            # Espera p/ o cliente agendar a retentativa sem adivinhar
+            # do texto falável (que também diz os segundos).
+            message["retry_after_seconds"] = retry_after_seconds
         return self.send(message)
 
     def send_and_close(self, message: dict) -> bool:
@@ -570,25 +810,43 @@ class _Client:
 class _Room:
     """Sala de espera/corrida. ``lock`` protege todos os campos mutáveis."""
 
-    __slots__ = ("code", "track_index", "difficulty", "laps", "state",
-                 "players", "host_id", "race", "lock", "tick_thread",
-                 "closed", "finish_times", "finish_deadline", "dnf_ids",
+    __slots__ = ("code", "name", "private", "track_index", "track_name",
+                 "difficulty", "laps", "state", "players", "spectators",
+                 "host_id", "race", "lock", "tick_thread", "closed",
+                 "created_at", "finish_times", "finish_deadline", "dnf_ids",
                  "finished_entries", "dnf_entries", "snapshot_seq",
-                 "last_results", "last_snapshot", "last_dnf")
+                 "last_results", "last_snapshot", "last_dnf",
+                 "creator_ip", "creator_id", "last_activity_at",
+                 "idle_timer", "race_started_at", "race_generation",
+                 "last_room_broadcast_at", "room_broadcast_timer",
+                 "reserved")
 
     def __init__(self, code: str, track_index: int, difficulty: str,
-                 laps: int) -> None:
+                 laps: int, name: str = "", private: bool = False,
+                 track_name: str = "", creator_ip: str = "") -> None:
         self.code = code
+        self.name = name
+        self.private = bool(private)
         self.track_index = track_index
+        self.track_name = track_name
         self.difficulty = difficulty
         self.laps = laps
         self.state = "lobby"  # lobby -> racing -> finished (-> racing...)
-        self.players: list[_Client] = []  # ordem de entrada
-        self.host_id: str | None = None
+        self.players: list[_Client] = []      # ordem de entrada
+        self.spectators: list[_Client] = []   # ordem de entrada
+        self.host_id: str | None = None       # admin/dono da sala
         self.race: OnlineRace | None = None
         self.lock = threading.Lock()
         self.tick_thread: threading.Thread | None = None
         self.closed = False
+        # True só entre a reserva atômica da criação (já em _rooms,
+        # ainda closed p/ lista/join não verem sala vazia) e o
+        # criador entrar: sala reservada CONTA na cota por IP, senão
+        # creates concorrentes do mesmo IP furavam o teto enquanto
+        # as reservas ainda estavam "closed". Sala fechada de
+        # verdade (morta) não é reservada e não conta.
+        self.reserved = False
+        self.created_at = time.time()
         # player_id -> tempo de chegada (o snapshot não traz esse dado).
         self.finish_times: dict[str, float] = {}
         # Prazo (monotonic) p/ os restantes terminarem após o 1º chegar.
@@ -610,27 +868,173 @@ class _Room:
         self.last_results: list[dict] | None = None
         self.last_snapshot: dict | None = None
         self.last_dnf: list[str] = []
+        # Teto de salas por IP (não exposto): a sala conta contra o
+        # IP do responsável atual (creator_id). Quem cria é o
+        # responsável enquanto estiver na sala; se sair/expirar, a
+        # responsabilidade passa p/ o admin atual (ou participante
+        # mais antigo que ficou) -- o criador não fica punido por
+        # uma sala que não é mais dele, e quem ficou com a sala
+        # (mesmo IP ou não) é quem passa a contar no teto.
+        self.creator_ip = creator_ip
+        self.creator_id: str | None = None
+        self.last_activity_at = time.monotonic()  # TTL de sala ociosa
+        self.idle_timer: threading.Timer | None = None
+        self.race_started_at: float | None = None  # teto de duração
+        # Geração da corrida: tick de uma corrida abandonada não
+        # pode acordar e simular a corrida seguinte da mesma sala
+        # (duplicaria a taxa de tick/broadcast).
+        self.race_generation = 0
+        # Coalescência de room_update (anti-amplificação por churn).
+        self.last_room_broadcast_at = 0.0
+        self.room_broadcast_timer: threading.Timer | None = None
+
+    def participants(self) -> list[_Client]:
+        """Jogadores + espectadores (chamar com ``lock`` adquirido)."""
+        return [*self.players, *self.spectators]
+
+    def queued_spectators(self) -> list[_Client]:
+        """Fila de promoção, em ordem de entrada (com ``lock``)."""
+        return [s for s in self.spectators if s.wants_player]
+
+    def queue_position(self, client: _Client) -> int | None:
+        """Posição 1-based HONESTA na fila, ou None fora dela.
+
+        Só conta quem está ONLINE à frente: espectador offline em
+        graça é pulado na promoção, então dizer "posição 2" p/ quem
+        na prática é o próximo a promover (atrás só de offline) é
+        posição falada errada. Se o offline retomar antes da vaga,
+        ele volta a contar (senioridade de entrada) e as posições
+        seguintes sobem no próximo aviso. ``queue_count`` continua
+        contando a fila inteira.
+        """
+        if not client.wants_player:
+            return None
+        position = 1
+        for spectator in self.spectators:
+            if spectator is client:
+                return position
+            if (spectator.wants_player and spectator.connected
+                    and spectator.alive and not spectator._closed):
+                position += 1
+        return None
+
+    def joinable_as(self) -> str | None:
+        """Papel de quem entrar agora, ou None se não couber.
+
+        Corrida em andamento: espectador (na fila de promoção).
+        Espera/revanche com vaga de jogador livre E sem espectador
+        online na fila à frente: jogador. Jogadores lotados (ou fila
+        online esperando a vaga): espectador na fila, se houver lugar
+        de espectador — ninguém fura a fila entrando direto.
+        Espectador offline em graça não segura vaga de quem está
+        online: ele é pulado na promoção e não bloqueia a entrada.
+        """
+        if self.closed:
+            return None
+        if self.state == "racing":
+            return ("spectator" if len(self.spectators) < MAX_SPECTATORS
+                    else None)
+        online_queued = sum(
+            1 for s in self.spectators
+            if s.wants_player and s.connected and s.alive)
+        if len(self.players) + online_queued < MAX_PLAYERS:
+            return "player"
+        return ("spectator" if len(self.spectators) < MAX_SPECTATORS
+                else None)
 
     def info(self) -> dict:
         """Dicionário público da sala (chamar com ``lock`` adquirido)."""
+        host = next((p for p in self.players
+                     if p.player_id == self.host_id), None)
+        joinable = self.joinable_as()
         return {
             "code": self.code,
+            "name": self.name,
+            "private": self.private,
             "track_index": self.track_index,
+            "track_name": self.track_name,
             "difficulty": self.difficulty,
             "laps": self.laps,
             "state": self.state,
+            "status": self.state,
             "host_id": self.host_id,
+            "admin_id": self.host_id,
+            "host_name": host.name if host else None,
+            "admin_name": host.name if host else None,
+            "admin_connected": bool(host and host.connected
+                                    and host.alive),
+            "player_count": len(self.players),
+            "max_players": MAX_PLAYERS,
+            "spectator_count": len(self.spectators),
+            "max_spectators": MAX_SPECTATORS,
+            "queue_count": len(self.queued_spectators()),
+            "joinable_as": joinable,
+            "can_join": joinable is not None,
             "players": [
                 {
                     "id": p.player_id,
                     "name": p.name,
+                    "role": "player",
                     "ready": p.ready,
                     "connected": p.connected,
                     "is_host": p.player_id == self.host_id,
+                    "is_admin": p.player_id == self.host_id,
                 }
                 for p in self.players
             ],
+            "spectators": [
+                {
+                    "id": p.player_id,
+                    "name": p.name,
+                    "role": "spectator",
+                    "connected": p.connected,
+                    "spectating_id": p.spectating_id,
+                    "wants_player": p.wants_player,
+                    "queue_position": self.queue_position(p),
+                }
+                for p in self.spectators
+            ],
         }
+
+    def summary(self) -> dict:
+        """Resumo p/ ``list_rooms`` (chamar com ``lock`` adquirido).
+
+        Inclui ``label`` pronto para leitura em voz alta pelo cliente
+        futuro (Prism/leitor de tela): estado, pista, voltas, lotação
+        e o que acontece ao entrar, sem o jogador precisar ver a tela
+        nem digitar código.
+        """
+        info = self.info()
+        state_text = {
+            "lobby": "aguardando o admin iniciar",
+            "racing": "corrida em andamento, entra como espectador",
+            "finished": "corrida encerrada, aguardando revanche no lobby",
+        }.get(self.state, self.state)
+        track = self.track_name or f"pista {self.track_index + 1}"
+        label = (
+            f"{self.name}, {state_text}. Pista {track}, "
+            f"{self.laps} {'volta' if self.laps == 1 else 'voltas'}. "
+            f"{len(self.players)} de {MAX_PLAYERS} jogadores"
+        )
+        if self.spectators:
+            label += f", {len(self.spectators)} assistindo"
+        queue = len(self.queued_spectators())
+        if queue:
+            label += (f", {queue} na fila para jogar"
+                      if queue > 1 else ", 1 na fila para jogar")
+        label += "."
+        if info["joinable_as"] is None:
+            label += " Sala cheia."
+        elif (self.state != "racing"
+                and info["joinable_as"] == "spectator"):
+            label += (" Jogadores lotados: você entra assistindo, "
+                      "na fila para jogar quando abrir vaga.")
+        if self.host_id is not None and not info["admin_connected"]:
+            label += " Admin reconectando."
+        info["label"] = label
+        info["announcement"] = label
+        info["created_at"] = round(self.created_at, 3)
+        return info
 
 
 class KartServer:
@@ -650,7 +1054,11 @@ class KartServer:
     comando virar neutro), ``idle_timeout`` (segundos sem nenhuma mensagem
     até desconectar; ``None``/0 desliga), ``send_timeout`` (segundos para
     enviar a um cliente antes de cortá-lo), ``max_connections``,
-    ``max_rooms``, ``max_messages_per_second`` (por conexão),
+    ``max_connections_per_ip``/``max_rooms_per_ip`` (um IP não ocupa o
+    servidor inteiro; ``None`` desliga), ``max_rooms``,
+    ``room_idle_timeout`` (TTL de sala sem atividade no lobby/finished;
+    ``None``/0 desliga), ``race_timeout`` (duração máxima da corrida;
+    ``None``/0 desliga), ``max_messages_per_second`` (por conexão),
     ``join_failure_limit``/``join_ip_failure_limit`` (tentativas de entrar
     com código errado por conexão/IP) e ``join_failure_window`` (janela,
     em segundos, dessas tentativas; estourado o limite, é preciso esperar
@@ -664,7 +1072,13 @@ class KartServer:
                  idle_timeout: float | None = DEFAULT_IDLE_TIMEOUT,
                  send_timeout: float = DEFAULT_SEND_TIMEOUT,
                  max_connections: int = MAX_CONNECTIONS,
+                 max_connections_per_ip: int | None = (
+                     MAX_CONNECTIONS_PER_IP),
                  max_rooms: int = MAX_ROOMS,
+                 max_rooms_per_ip: int | None = MAX_ROOMS_PER_IP,
+                 room_idle_timeout: float | None = (
+                     DEFAULT_ROOM_IDLE_TIMEOUT),
+                 race_timeout: float | None = DEFAULT_RACE_TIMEOUT,
                  max_messages_per_second: int = MAX_MESSAGES_PER_SECOND,
                  join_failure_limit: int = JOIN_FAILURE_LIMIT,
                  join_ip_failure_limit: int = JOIN_IP_FAILURE_LIMIT,
@@ -681,11 +1095,25 @@ class KartServer:
         self.idle_timeout = _finite_positive(idle_timeout)
         self.send_timeout = max(
             0.1, _finite_positive(send_timeout) or DEFAULT_SEND_TIMEOUT)
-        self.max_connections = max(1, int(max_connections))
-        self.max_rooms = max(1, int(max_rooms))
-        self.max_messages_per_second = max(1, int(max_messages_per_second))
-        self.join_failure_limit = max(1, int(join_failure_limit))
-        self.join_ip_failure_limit = max(1, int(join_ip_failure_limit))
+        self.max_connections = _positive_int(
+            max_connections, MAX_CONNECTIONS) or MAX_CONNECTIONS
+        self.max_connections_per_ip = _positive_int(
+            max_connections_per_ip, MAX_CONNECTIONS_PER_IP,
+            allow_none=True)
+        self.max_rooms = _positive_int(
+            max_rooms, MAX_ROOMS) or MAX_ROOMS
+        self.max_rooms_per_ip = _positive_int(
+            max_rooms_per_ip, MAX_ROOMS_PER_IP, allow_none=True)
+        self.room_idle_timeout = _finite_positive(room_idle_timeout)
+        self.race_timeout = _finite_positive(race_timeout)
+        self.max_messages_per_second = _positive_int(
+            max_messages_per_second, MAX_MESSAGES_PER_SECOND) \
+            or MAX_MESSAGES_PER_SECOND
+        self.join_failure_limit = _positive_int(
+            join_failure_limit, JOIN_FAILURE_LIMIT) or JOIN_FAILURE_LIMIT
+        self.join_ip_failure_limit = _positive_int(
+            join_ip_failure_limit, JOIN_IP_FAILURE_LIMIT) \
+            or JOIN_IP_FAILURE_LIMIT
         self.join_failure_window = max(
             0.1, _finite_positive(join_failure_window)
             or JOIN_FAILURE_WINDOW)
@@ -697,7 +1125,20 @@ class KartServer:
         self._lock = threading.Lock()  # protege _rooms/_clients/falhas IP
         self._rooms: dict[str, _Room] = {}
         self._clients: set[_Client] = set()
+        self._connections_by_ip: dict[str, int] = {}
         self._join_failures_by_ip: dict[str, deque[float]] = {}
+        # Entradas bem-sucedidas em sala por IP (anti-churn).
+        self._room_entries_by_ip: dict[str, deque[float]] = {}
+        # list_rooms aceitos por IP (janela deslizante, anti-
+        # amplificação por reconexão/paralelismo do mesmo IP).
+        self._list_rooms_by_ip: dict[str, deque[float]] = {}
+        # Cache curto do room_list serializado (ver
+        # ROOM_LIST_CACHE_TTL): (expira_em, geração, bytes).
+        # Geração sobe a cada mudança de sala (broadcast), então
+        # lista velha não sobrevive a criar/entrar/sair/ready.
+        self._room_list_cache_lock = threading.Lock()
+        self._room_list_cache: tuple[float, int, bytes] | None = None
+        self._room_list_generation = 0
         # Vagas abandonadas de propósito (abandon_resume): hashes dos
         # tokens + prazo. Um resume em voo que chegue depois do
         # abandono não ressuscita a vaga liberada pelo close().
@@ -791,11 +1232,21 @@ class KartServer:
             rooms = list(self._rooms.values())
             self._rooms.clear()
             self._join_failures_by_ip.clear()
+            self._connections_by_ip.clear()
+            self._room_entries_by_ip.clear()
+            self._list_rooms_by_ip.clear()
             self._abandoned.clear()
+        self._invalidate_room_list_cache()
         for room in rooms:
             with room.lock:
                 room.closed = True
-                for player in room.players:
+                if room.idle_timer is not None:
+                    room.idle_timer.cancel()
+                    room.idle_timer = None
+                if room.room_broadcast_timer is not None:
+                    room.room_broadcast_timer.cancel()
+                    room.room_broadcast_timer = None
+                for player in room.participants():
                     if player.resume_timer is not None:
                         player.resume_timer.cancel()
                         player.resume_timer = None
@@ -849,31 +1300,46 @@ class KartServer:
                 continue
             except OSError:
                 break  # socket fechado pelo stop()
+            ip = str(addr[0]) if isinstance(addr, tuple) and addr \
+                else str(addr)
             with self._lock:
                 # stop() no meio do accept: não reserva nem serve
                 # conexão nova depois do encerramento.
                 stopping = self._stopping.is_set()
                 full = len(self._clients) >= self.max_connections
-                if not full and not stopping:
+                ip_full = (
+                    self.max_connections_per_ip is not None
+                    and self._connections_by_ip.get(ip, 0)
+                    >= self.max_connections_per_ip)
+                if not full and not ip_full and not stopping:
                     # Reserva a vaga já sob o lock: conferir e só
                     # adicionar depois deixava uma rajada de conexões
-                    # passar do limite.
+                    # passar do limite (total e por IP).
                     self._clients.add(sock)  # placeholder, trocado abaixo
+                    self._connections_by_ip[ip] = (
+                        self._connections_by_ip.get(ip, 0) + 1)
             if stopping:
                 try:
                     sock.close()
                 except OSError:
                     pass
                 break
-            if full:
+            if full or ip_full:
                 # Recusa com explicação, sem criar thread nem sala.
+                # Um IP só não ocupa todas as conexões do servidor.
+                message = (
+                    "Muitas conexões deste endereço ao mesmo tempo. "
+                    "Feche alguma e tente de novo."
+                    if ip_full and not full else
+                    "Servidor lotado: número máximo de conexões "
+                    "atingido. Tente de novo em alguns instantes.")
                 try:
                     sock.settimeout(1.0)
                     sock.sendall((json.dumps(
                         {"type": "error",
-                         "message": "Servidor lotado: número máximo de "
-                                    "conexões atingido. Tente de novo "
-                                    "em alguns instantes."},
+                         "code": ("too_many_connections" if ip_full
+                                  and not full else "server_full"),
+                         "message": message},
                         ensure_ascii=False) + "\n").encode("utf-8"))
                 except OSError:
                     pass
@@ -887,12 +1353,41 @@ class KartServer:
             except OSError:
                 pass
             _enable_keepalive(sock)
-            client = _Client(sock, addr, send_timeout=self.send_timeout)
+            try:
+                client = _Client(sock, addr,
+                                 send_timeout=self.send_timeout)
+            except Exception:
+                log.exception("Erro ao criar cliente de %s", addr)
+                with self._lock:
+                    self._clients.discard(sock)
+                    self._release_ip_locked(ip)
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                continue
+            client.counted_ip = ip
             with self._lock:
                 self._clients.discard(sock)
                 self._clients.add(client)
             threading.Thread(target=self._client_loop, args=(client,),
                              name=f"kart-client-{addr}", daemon=True).start()
+
+    def _release_ip_locked(self, ip: str | None) -> None:
+        """Devolve uma vaga do teto por IP (chamar com ``_lock``)."""
+        if not ip:
+            return
+        remaining = self._connections_by_ip.get(ip, 0) - 1
+        if remaining > 0:
+            self._connections_by_ip[ip] = remaining
+        else:
+            self._connections_by_ip.pop(ip, None)
+
+    def _release_client_ip(self, client: _Client) -> None:
+        ip, client.counted_ip = client.counted_ip, None
+        if ip:
+            with self._lock:
+                self._release_ip_locked(ip)
 
     def _client_loop(self, client: _Client) -> None:
         buffer = b""
@@ -976,6 +1471,25 @@ class KartServer:
         times.append(now)
         return True
 
+    @staticmethod
+    def _action_ok(client: _Client, action: str,
+                   limit: int = 20, window: float = 1.0) -> bool:
+        """Teto por ação com broadcast/snapshot (ready, spectate...).
+
+        O limite geral de mensagens (120/s) ainda permitiria 120
+        broadcasts de sala ou snapshots de espectador por segundo de
+        uma conexão só; aqui cada ação cara tem teto próprio, com
+        folga para apertar a tecla rápido de verdade.
+        """
+        now = time.monotonic()
+        times = client._action_times.setdefault(action, deque())
+        while times and times[0] <= now - window:
+            times.popleft()
+        if len(times) >= limit:
+            return False
+        times.append(now)
+        return True
+
     def _handle_line(self, client: _Client, line: bytes) -> None:
         line = line.strip()
         if not line:
@@ -993,8 +1507,8 @@ class KartServer:
         # Handshake de versão: quem informa a versão precisa estar na
         # mesma do servidor; quem não informa é cliente antigo da mesma
         # versão 1 e continua aceito.
-        if message["type"] in ("create_room", "join_room", "resume",
-                               "abandon_resume") \
+        if message["type"] in ("list_rooms", "create_room", "join_room",
+                               "spectate", "resume", "abandon_resume") \
                 and "version" in message \
                 and not _version_ok(message.get("version")):
             client.send_and_close(
@@ -1003,8 +1517,10 @@ class KartServer:
             return
         handler = {
             "hello": self._on_hello,
+            "list_rooms": self._on_list_rooms,
             "create_room": self._on_create_room,
             "join_room": self._on_join_room,
+            "spectate": self._on_spectate,
             "ready": self._on_ready,
             "start": self._on_start,
             "input": self._on_input,
@@ -1030,21 +1546,155 @@ class KartServer:
                  "message": _version_error(message.get("version"))})
             return
         client.protocol_version = PROTOCOL_VERSION
-        client.send({"type": "hello_ack", "version": PROTOCOL_VERSION})
+        client.send({
+            "type": "hello_ack",
+            "version": PROTOCOL_VERSION,
+            "capabilities": list(SERVER_CAPABILITIES),
+            "public_server_placeholder": PUBLIC_SERVER_PLACEHOLDER,
+            "max_players": MAX_PLAYERS,
+            "max_spectators": MAX_SPECTATORS,
+            "room_idle_timeout": self.room_idle_timeout,
+            "race_timeout": self.race_timeout,
+        })
+
+    def _invalidate_room_list_cache(self) -> None:
+        """Mudança de sala: o próximo list_rooms reconstrói o resumo."""
+        with self._room_list_cache_lock:
+            self._room_list_generation += 1
+            self._room_list_cache = None
+
+    def _reserve_list_rooms(self, client: _Client) -> float:
+        """Reserva um list_rooms no teto por IP; 0 = aceito.
+
+        Janela deslizante como a de entradas em sala, atômica sob
+        ``_lock``: reconexão em paralelo do mesmo IP (cada conexão
+        nova zerava o limite de 0,2 s por conexão) e 24 conexões
+        listando juntas esbarram no mesmo teto. Só lista aceita
+        consome a janela — tentativa barrada devolve a espera
+        (segundos até a aceita mais antiga sair da janela) sem
+        prorrogá-la.
+        """
+        now = time.monotonic()
+        cutoff = now - LIST_ROOMS_WINDOW
+        ip = self._client_ip(client)
+        with self._lock:
+            if len(self._list_rooms_by_ip) > 1024:
+                for key in list(self._list_rooms_by_ip):
+                    queue = self._list_rooms_by_ip[key]
+                    while queue and queue[0] <= cutoff:
+                        queue.popleft()
+                    if not queue:
+                        del self._list_rooms_by_ip[key]
+            queue = self._list_rooms_by_ip.setdefault(ip, deque())
+            while queue and queue[0] <= cutoff:
+                queue.popleft()
+            if len(queue) >= LIST_ROOMS_LIMIT_PER_IP:
+                return queue[0] + LIST_ROOMS_WINDOW - now
+            queue.append(now)
+            return 0.0
+
+    def _on_list_rooms(self, client: _Client, message: dict) -> None:
+        """Lista as salas públicas p/ o cliente mostrar/falar as opções.
+
+        O ``code`` de cada sala é só o identificador interno que o
+        cliente devolve em ``join_room`` ao escolher um item da lista;
+        o jogador não digita IP nem código. Salas privadas
+        (``private: true`` na criação) ficam fora da lista. Ordem:
+        lobby (para jogar), finished (revanche), racing (assistir);
+        dentro de cada grupo, a mais antiga primeiro.
+
+        Anti-amplificação: além do respiro de 0,2 s por conexão, há
+        teto por IP em janela deslizante (``LIST_ROOMS_*``) — sem
+        ele, reconectar em paralelo do mesmo IP rendia ~150
+        listas/s (~2,9 MiB/s com 8 salas densas), cada uma
+        reconstruindo o resumo de todas as salas. O resumo
+        serializado ainda fica em cache curto
+        (``ROOM_LIST_CACHE_TTL``), invalidado a cada mudança de
+        sala, p/ rajada de IPs distintos também não reconstruir
+        tudo a cada pedido. Uso legítimo (abrir "Jogar online",
+        atualizar de vez em quando) fica muito abaixo do teto.
+        """
+        now = time.monotonic()
+        if now - client._last_list_at < 0.2:
+            client.send_error("Lista de partidas pedida rápido demais; "
+                              "aguarde um instante e atualize de novo.",
+                              code="rate_limited")
+            return
+        wait = self._reserve_list_rooms(client)
+        if wait > 0:
+            wait_seconds = max(1, math.ceil(wait))
+            client.send_error(
+                "Lista de partidas pedida muitas vezes neste "
+                f"endereço; aguarde {wait_seconds} "
+                f"{'segundo' if wait_seconds == 1 else 'segundos'} "
+                "e atualize de novo.", code="rate_limited",
+                retry_after_seconds=wait_seconds)
+            return
+        client._last_list_at = now
+        with self._room_list_cache_lock:
+            cache = self._room_list_cache
+            generation = self._room_list_generation
+            cached = (cache[2] if cache is not None
+                      and cache[1] == generation and now < cache[0]
+                      else None)
+        if cached is not None:
+            client.send_bytes(cached)
+            return
+        with self._lock:
+            rooms = list(self._rooms.values())
+        summaries = []
+        for room in rooms:
+            with room.lock:
+                # Privada nunca entra na lista (checagem sob o lock
+                # da sala, junto do resumo que seria exposto).
+                if not room.closed and not room.private:
+                    summaries.append(room.summary())
+        order = {"lobby": 0, "finished": 1, "racing": 2}
+        # Dentro do estado: quem dá para entrar como jogador primeiro,
+        # depois fila/espectador, por último a cheia; antiga primeiro.
+        join_order = {"player": 0, "spectator": 1, None: 2}
+        summaries.sort(key=lambda r: (
+            order.get(r["state"], 3),
+            join_order.get(r["joinable_as"], 2),
+            r["created_at"], r["code"]))
+        data = _dumps({
+            "type": "room_list",
+            "rooms": summaries,
+            "count": len(summaries),
+            "server_time_ms": round(time.time() * 1000),
+            "public_server_placeholder": PUBLIC_SERVER_PLACEHOLDER,
+            "capabilities": list(SERVER_CAPABILITIES),
+            "version": PROTOCOL_VERSION,
+        })
+        with self._room_list_cache_lock:
+            # Só guarda se nenhuma sala mudou durante a construção;
+            # senão o cache nasceria velho (a próxima lista, com a
+            # geração nova, reconstrói).
+            if generation == self._room_list_generation:
+                self._room_list_cache = (
+                    time.monotonic() + ROOM_LIST_CACHE_TTL,
+                    generation, data)
+        client.send_bytes(data)
 
     # -- salas -------------------------------------------------------------
 
-    def _new_code_locked(self) -> str:
-        """Código único de 4 letras maiúsculas (chamar com ``_lock``)."""
+    def _new_code_locked(self, length: int = 4) -> str:
+        """Código único de letras maiúsculas (chamar com ``_lock``).
+
+        Pública: 4 letras (identificador interno da lista). Privada:
+        6 letras — é a única credencial de entrada, então tem mais
+        entropia contra força bruta distribuída.
+        """
         alphabet = string.ascii_uppercase
         while True:
-            code = "".join(self._rng.choice(alphabet) for _ in range(4))
+            code = "".join(self._rng.choice(alphabet)
+                           for _ in range(length))
             if code not in self._rooms:
                 return code
 
     @staticmethod
     def _new_player_id(room: _Room) -> str:
-        taken = {p.player_id for p in room.players}
+        taken = {p.player_id for p in room.participants()}
         while True:
             player_id = uuid.uuid4().hex[:8]
             if player_id not in taken:
@@ -1053,10 +1703,10 @@ class KartServer:
     @staticmethod
     def _unique_name(room: _Room, name: str) -> str:
         """Nome único na sala (dois "Ana" confundem a narração por voz)."""
-        taken = {p.name.casefold() for p in room.players}
+        taken = {p.name.casefold() for p in room.participants()}
         if name.casefold() not in taken:
             return name
-        for suffix in range(2, MAX_PLAYERS + 2):
+        for suffix in range(2, MAX_PLAYERS + MAX_SPECTATORS + 2):
             candidate = f"{name[:MAX_NAME_LEN - 4]} ({suffix})"
             if candidate.casefold() not in taken:
                 return candidate
@@ -1095,18 +1745,340 @@ class KartServer:
         return time.monotonic() + min(window,
                                       RESUME_IDEMPOTENCY_WINDOW)
 
-    def _broadcast_room(self, room: _Room) -> None:
+    def _broadcast_room(self, room: _Room, force: bool = False) -> None:
+        """``room_update`` p/ a sala, coalescido contra churn.
+
+        Entrar/sair/ready/retomar em loop gerava um broadcast p/
+        todos os participantes (até 24) por ação de uma conexão só
+        -- amplificação clássica. Agora a mesma sala emite no
+        máximo um ``room_update`` a cada
+        ``ROOM_UPDATE_MIN_INTERVAL``: pedidos dentro do intervalo
+        são fundidos num único envio ao fim dele, já com o estado
+        final (nada se perde, só atrasa até 0,5 s). ``force`` fura
+        a coalescência no início/fim de corrida, onde a ordem em
+        relação a ``race_started``/``race_finished`` importa.
+        """
+        # Toda mudança de sala que gera room_update também muda o
+        # resumo da lista: invalida o cache já, mesmo se o
+        # room_update em si for coalescido p/ daqui a 0,5 s.
+        self._invalidate_room_list_cache()
         with room.lock:
+            if room.closed:
+                if room.room_broadcast_timer is not None:
+                    room.room_broadcast_timer.cancel()
+                    room.room_broadcast_timer = None
+                return
+            now = time.monotonic()
+            elapsed = now - room.last_room_broadcast_at
+            if not force and elapsed < ROOM_UPDATE_MIN_INTERVAL:
+                if room.room_broadcast_timer is None:
+                    timer = threading.Timer(
+                        ROOM_UPDATE_MIN_INTERVAL - elapsed,
+                        self._flush_room_broadcast, args=(room,))
+                    timer.daemon = True
+                    room.room_broadcast_timer = timer
+                    timer.start()
+                return
+            if room.room_broadcast_timer is not None:
+                room.room_broadcast_timer.cancel()
+                room.room_broadcast_timer = None
+            room.last_room_broadcast_at = now
             message = {"type": "room_update", "room": room.info()}
-            players = list(room.players)
+            players = room.participants()
         data = _dumps(message)  # serializa uma vez para todos
         for player in players:
             player.send_bytes(data)
 
+    def _flush_room_broadcast(self, room: _Room) -> None:
+        """Envio final da coalescência (estado mais recente)."""
+        with room.lock:
+            room.room_broadcast_timer = None
+        if not self._stopping.is_set():
+            self._broadcast_room(room)
+
+    # -- teto de entradas em sala (anti-churn) ---------------------------
+
+    def _reserve_room_entry(self, client: _Client) -> float | None:
+        """Reserva uma entrada em sala; devolve o carimbo ou None.
+
+        ``None`` = teto estourado (por conexão ou por IP) e a
+        entrada deve ser recusada com ``rate_limited``. A reserva é
+        feita antes de processar p/ rajada concorrente do mesmo IP
+        não passar toda pelo teto; quem falhar por motivo legítimo
+        (sala cheia, servidor lotado, código errado) devolve a
+        reserva com :meth:`_refund_room_entry` -- só entrada
+        bem-sucedida consome o teto.
+        """
+        now = time.monotonic()
+        cutoff = now - ROOM_ENTRY_WINDOW
+        times = client.room_entry_times
+        while times and times[0] <= cutoff:
+            times.popleft()
+        if len(times) >= ROOM_ENTRY_LIMIT_PER_CONNECTION:
+            return None
+        ip = self._client_ip(client)
+        with self._lock:
+            if len(self._room_entries_by_ip) > 1024:
+                for key in list(self._room_entries_by_ip):
+                    queue = self._room_entries_by_ip[key]
+                    while queue and queue[0] <= cutoff:
+                        queue.popleft()
+                    if not queue:
+                        del self._room_entries_by_ip[key]
+            queue = self._room_entries_by_ip.setdefault(ip, deque())
+            while queue and queue[0] <= cutoff:
+                queue.popleft()
+            if len(queue) >= ROOM_ENTRY_LIMIT_PER_IP:
+                if not queue:
+                    del self._room_entries_by_ip[ip]
+                return None
+            queue.append(now)
+        times.append(now)
+        return now
+
+    def _refund_room_entry(self, client: _Client,
+                           stamp: float | None) -> None:
+        """Devolve a reserva de uma entrada que não aconteceu."""
+        if stamp is None:
+            return
+        try:
+            client.room_entry_times.remove(stamp)
+        except ValueError:
+            pass
+        ip = self._client_ip(client)
+        with self._lock:
+            queue = self._room_entries_by_ip.get(ip)
+            if queue is not None:
+                try:
+                    queue.remove(stamp)
+                except ValueError:
+                    pass
+                if not queue:
+                    del self._room_entries_by_ip[ip]
+
+    def _room_entry_error(self, client: _Client) -> None:
+        now = time.monotonic()
+        waits = []
+        times = client.room_entry_times
+        if len(times) >= ROOM_ENTRY_LIMIT_PER_CONNECTION and times:
+            waits.append(times[0] + ROOM_ENTRY_WINDOW - now)
+        with self._lock:
+            queue = self._room_entries_by_ip.get(self._client_ip(client))
+            if (queue is not None and queue
+                    and len(queue) >= ROOM_ENTRY_LIMIT_PER_IP):
+                waits.append(queue[0] + ROOM_ENTRY_WINDOW - now)
+        wait = max(1, math.ceil(max(waits))) if waits else 1
+        client.send_error(
+            "Entradas em sala rápidas demais; aguarde "
+            f"{wait} {'segundo' if wait == 1 else 'segundos'} "
+            "e tente de novo.", code="rate_limited")
+
+    # -- fila de promoção / admin / TTL da sala ---------------------------
+
+    @staticmethod
+    def _is_online(client: _Client) -> bool:
+        return client.connected and client.alive and not client._closed
+
+    def _promote_queued_locked(self, room: _Room) -> list[_Client]:
+        """Promove a fila p/ jogador (chamar com ``room.lock``).
+
+        Vale sempre que há vaga fora de corrida (fim da corrida,
+        saída/expiração de jogador, retomada, entrada de outro,
+        início): a fila é atendida ANTES de qualquer recém-chegado,
+        então ninguém fura a fila. Ordem de entrada entre quem está
+        online; espectador offline em graça é PULADO (quem está
+        online atrás dele promove na frente) e continua na fila —
+        se retomar com vaga livre, promove na retomada. Espectador
+        voluntário (``wants_player`` falso) nunca é promovido.
+        Durante ``racing`` ninguém entra de kart no meio.
+        """
+        promoted: list[_Client] = []
+        if room.closed or room.state == "racing":
+            return promoted
+        while len(room.players) < MAX_PLAYERS:
+            candidate = next(
+                (s for s in room.spectators
+                 if s.wants_player and self._is_online(s)), None)
+            if candidate is None:
+                break
+            room.spectators.remove(candidate)
+            candidate.role = "player"
+            candidate.wants_player = False
+            candidate.ready = False
+            candidate.spectating_id = None
+            candidate.input = dict(_NEUTRAL_INPUT)
+            candidate.last_input_at = time.monotonic()
+            room.players.append(candidate)
+            promoted.append(candidate)
+        return promoted
+
+    def _ensure_admin_locked(self, room: _Room,
+                             migrate_offline: bool = False) -> None:
+        """Admin é sempre um jogador ONLINE (com ``room.lock``).
+
+        Sem admin (saiu/expirou) ou admin inválido: assume o jogador
+        online mais antigo — nunca um offline em graça, senão a sala
+        fica sem quem inicie. Admin que só caiu (graça) mantém o
+        cargo até retomar/expirar, EXCETO com ``migrate_offline``
+        (fim da corrida: a revanche não fica refém de admin offline;
+        se ele retomar depois, volta como jogador comum). Sem nenhum
+        jogador online, ``host_id`` fica ``None`` e o próximo jogador
+        online a entrar/retomar/promover assume.
+        """
+        current = next((p for p in room.players
+                        if p.player_id == room.host_id), None)
+        if current is not None and (self._is_online(current)
+                                    or not migrate_offline):
+            return
+        candidate = next((p for p in room.players
+                          if self._is_online(p)), None)
+        room.host_id = candidate.player_id if candidate else None
+
+    def _announce_promotions(self, room: _Room,
+                             promoted: list[_Client],
+                             broadcast: bool = True) -> None:
+        """Avisa promovidos (``role_changed`` falável) e a sala."""
+        for spectator in promoted:
+            spectator.send({
+                "type": "role_changed", "code": room.code,
+                "role": "player", "is_spectator": False,
+                "is_host": spectator.player_id == room.host_id,
+                "is_admin": spectator.player_id == room.host_id,
+                "queue_position": None,
+                "message": ("Abriu vaga e você saiu da fila: agora "
+                            "você está no lobby como jogador. "
+                            "Aguarde o admin iniciar.")})
+        if promoted and broadcast:
+            self._broadcast_room(room)
+
+    def _promote_and_announce(self, room: _Room) -> list[_Client]:
+        """Atende a fila agora e avisa (fora de ``room.lock``)."""
+        with room.lock:
+            promoted = self._promote_queued_locked(room)
+            if promoted:
+                self._ensure_admin_locked(room)
+                self._touch_room_locked(room)
+        self._announce_promotions(room, promoted)
+        return promoted
+
+    def _touch_room(self, room: _Room) -> None:
+        """Atividade da sala: renova o TTL de ociosidade."""
+        with room.lock:
+            self._touch_room_locked(room)
+
+    def _grace_remaining_locked(self, room: _Room,
+                                now: float) -> float:
+        """Segundos até a maior graça de retomada da sala acabar.
+
+        0 se ninguém está offline em graça (com ``room.lock``).
+        """
+        if self.reconnect_grace is None:
+            return 0.0
+        remaining = 0.0
+        for participant in room.participants():
+            if not participant.connected:
+                since = participant.offline_since
+                left = (self.reconnect_grace if since is None
+                        else since + self.reconnect_grace - now)
+                remaining = max(remaining, left)
+        return remaining
+
+    def _touch_room_locked(self, room: _Room) -> None:
+        """Idem, com ``room.lock`` já adquirido (sem janela p/ o TTL
+        fechar a sala entre a atividade e a renovação).
+
+        Só atividade de sala conta (entrar/sair/ready/retomar/
+        promover/fim de corrida); ping de manutenção não renova.
+        Em corrida o timer é cancelado (vale o teto de duração).
+        Piso = graça: com vaga offline em graça na sala, o TTL
+        nunca dispara antes de a graça acabar — ``room_idle_timeout``
+        menor que ``reconnect_grace`` não expira a sala preservada
+        antes de o jogador poder retomar.
+        """
+        now = time.monotonic()
+        room.last_activity_at = now
+        if room.idle_timer is not None:
+            room.idle_timer.cancel()
+            room.idle_timer = None
+        if (self.room_idle_timeout is None or room.closed
+                or room.state == "racing"
+                or self._stopping.is_set()):
+            return
+        grace_left = self._grace_remaining_locked(room, now)
+        # +0,25 s: a expiração da graça (remover/tocar/apagar a
+        # sala) vence o TTL no mesmo instante, sem corrida.
+        delay = max(self.room_idle_timeout,
+                    grace_left + 0.25 if grace_left > 0 else 0.0)
+        timer = threading.Timer(delay, self._expire_idle_room,
+                                args=(room,))
+        timer.daemon = True
+        room.idle_timer = timer
+        timer.start()
+
+    def _expire_idle_room(self, room: _Room) -> None:
+        """TTL estourou: encerra sala ociosa e avisa todo mundo."""
+        if self._stopping.is_set() or self.room_idle_timeout is None:
+            return
+        with room.lock:
+            if room.closed or room.state == "racing":
+                return
+            now = time.monotonic()
+            # Quem caiu DEPOIS do último touch não renovou o TTL:
+            # mesmo assim a sala preservada não expira antes da
+            # graça dele acabar (piso = graça). Adia p/ depois do
+            # fim da graça; a expiração da graça/retomada toca ou
+            # apaga a sala antes disso.
+            grace_left = self._grace_remaining_locked(room, now)
+            idle_for = now - room.last_activity_at
+            if grace_left > 0 or idle_for < self.room_idle_timeout:
+                remaining = max(self.room_idle_timeout - idle_for,
+                                grace_left + 0.25)
+                timer = threading.Timer(remaining,
+                                        self._expire_idle_room,
+                                        args=(room,))
+                timer.daemon = True
+                room.idle_timer = timer
+                timer.start()
+                return
+            room.closed = True
+            room.idle_timer = None
+            if room.room_broadcast_timer is not None:
+                room.room_broadcast_timer.cancel()
+                room.room_broadcast_timer = None
+            participants = room.participants()
+            room.players.clear()
+            room.spectators.clear()
+            room.host_id = None
+        with self._lock:
+            if self._rooms.get(room.code) is room:
+                del self._rooms[room.code]
+        self._invalidate_room_list_cache()
+        for participant in participants:
+            if participant.resume_timer is not None:
+                participant.resume_timer.cancel()
+                participant.resume_timer = None
+            participant.room = None
+            participant.player_id = None
+            participant.ready = False
+            participant.role = None
+            participant.wants_player = False
+            participant.spectating_id = None
+            participant.resume_token_hash = None
+            participant.prev_resume_token_hash = None
+            participant.prev_resume_id = None
+            participant.prev_resume_until = 0.0
+            participant.send({
+                "type": "room_closed", "code": room.code,
+                "reason": "idle_timeout",
+                "message": ("A sala ficou muito tempo sem atividade "
+                            "e foi encerrada. Volte à lista de "
+                            "partidas ou crie outra sala.")})
+        log.info("Sala %s encerrada por ociosidade (TTL)", room.code)
+
     def _on_create_room(self, client: _Client, message: dict) -> None:
         if client.room is not None:
             client.send_error("Você já está em uma sala; saia dela antes "
-                              "de criar outra.")
+                              "de criar outra.", code="already_in_room")
             return
         tracks = get_tracks()
         track_index = message.get("track_index", 0)
@@ -1129,37 +2101,111 @@ class KartServer:
             client.send_error("laps deve ser um número inteiro de voltas.")
             return
         laps = max(MIN_LAPS, min(MAX_LAPS, laps))
+        private = _parse_private(message)
+        if private is None:
+            # Fail-closed: privacidade ilegível/conflitante NÃO vira
+            # sala pública; nenhuma sala é criada.
+            client.send_error(
+                "Não entendi se a sala é privada. Use "
+                '"private": true para sala privada (fora da lista) '
+                "ou false para pública, e tente de novo.",
+                code="invalid_private")
+            return
+        host_name = _clean_name(message.get("name"))
+        room_name = _clean_room_name(message.get("room_name"), host_name)
+        creator_ip = self._client_ip(client)
+        entry_stamp = self._reserve_room_entry(client)
+        if entry_stamp is None:
+            self._room_entry_error(client)
+            return
 
+        error = None
         with self._lock:
             if len(self._rooms) >= self.max_rooms:
                 room = None
                 code = ""
+                error = ("Servidor lotado: número máximo de salas "
+                         "atingido. Tente de novo em alguns instantes.",
+                         "server_full")
+            elif (self.max_rooms_per_ip is not None
+                    and sum(1 for r in self._rooms.values()
+                            if r.creator_ip == creator_ip
+                            and (not r.closed or r.reserved))
+                    >= self.max_rooms_per_ip):
+                # Reservada conta: a reserva nasce closed=True (p/
+                # lista/join não verem sala vazia) e ignorar closed
+                # furava a cota sob creates concorrentes do mesmo
+                # IP — rajada de 24 criava 5 salas com teto 4,
+                # porque as reservas em voo não contavam. Contagem
+                # e reserva são atômicas sob o mesmo _lock.
+                # Um IP não cria/ocupa todas as salas do servidor.
+                # creator_ip é o IP do responsável ATUAL da sala:
+                # se o criador já saiu, a sala conta contra quem
+                # ficou de admin, não contra ele (ver _Room).
+                room = None
+                code = ""
+                error = ("Você já tem o máximo de salas abertas neste "
+                         "endereço. Encerre uma delas e tente de novo.",
+                         "too_many_rooms")
             else:
-                code = self._new_code_locked()
-                room = _Room(code, track_index, difficulty, laps)
+                code = self._new_code_locked(6 if private else 4)
+                room = _Room(code, track_index, difficulty, laps,
+                             name=room_name, private=private,
+                             track_name=tracks[track_index].name,
+                             creator_ip=creator_ip)
+                # Reservada mas fechada até o criador entrar: lista/
+                # join concorrente não vê sala vazia nem entra antes
+                # do admin. reserved=True faz a reserva contar na
+                # cota por IP já neste instante (ver acima).
+                room.closed = True
+                room.reserved = True
                 self._rooms[code] = room
         if room is None:
-            client.send_error("Servidor lotado: número máximo de salas "
-                              "atingido. Tente de novo em alguns instantes.")
+            self._refund_room_entry(client, entry_stamp)
+            client.send_error(error[0], code=error[1])
             return
-        with room.lock:
-            client.player_id = self._new_player_id(room)
-            client.name = self._unique_name(
-                room, _clean_name(message.get("name")))
-            client.ready = False
-            client.input = dict(_NEUTRAL_INPUT)
-            client.last_input_at = time.monotonic()
-            client.room = room
-            room.players.append(client)
-            room.host_id = client.player_id
-            token = self._issue_resume_token(client)
-            info = room.info()
+        try:
+            with room.lock:
+                client.player_id = self._new_player_id(room)
+                room.creator_id = client.player_id
+                client.name = self._unique_name(room, host_name)
+                client.ready = False
+                client.role = "player"
+                client.wants_player = False
+                client.spectating_id = None
+                client.input = dict(_NEUTRAL_INPUT)
+                client.last_input_at = time.monotonic()
+                client.room = room
+                room.players.append(client)
+                room.host_id = client.player_id
+                room.closed = False
+                room.reserved = False
+                token = self._issue_resume_token(client)
+                info = room.info()
+                self._touch_room_locked(room)
+        except Exception:
+            # Reserva não pode vazar contando na cota p/ sempre se
+            # a entrada do criador falhar no meio.
+            with room.lock:
+                room.closed = True
+                room.reserved = False
+                if client in room.players:
+                    room.players.remove(client)
+                client.room = None
+            with self._lock:
+                if self._rooms.get(code) is room:
+                    del self._rooms[code]
+            self._refund_room_entry(client, entry_stamp)
+            raise
         log.info("Sala %s criada por %s", code, client.name)
         client.send({"type": "room_created", "code": code,
                      "player_id": client.player_id, "is_host": True,
+                     "is_admin": True, "role": "player",
+                     "is_spectator": False, "private": private,
                      "name": client.name, "resume_token": token,
                      "reconnect_grace": self.reconnect_grace,
                      "reconnect_window": self.reconnect_window,
+                     "room_idle_timeout": self.room_idle_timeout,
                      "version": PROTOCOL_VERSION, "room": info})
         self._broadcast_room(room)
 
@@ -1201,10 +2247,23 @@ class KartServer:
         return max(0.0, max(waits)) if waits else 0.0
 
     def _record_join_failure(self, client: _Client) -> None:
+        """Registra falha de ADIVINHAÇÃO (código/token errado).
+
+        Falha legítima de estado (sala cheia, corrida em andamento,
+        papel inválido, sala encerrada) NÃO passa por aqui: quem
+        tentou entrar numa sala lotada da lista não é força bruta e
+        não pode ficar travado fora das outras salas. As filas são
+        podadas pela janela e têm teto no limite: rajada concorrente
+        de um IP só não faz a fila crescer sem fim na memória.
+        """
         now = time.monotonic()
-        client.join_failures.append(now)
-        ip = self._client_ip(client)
         cutoff = now - self.join_failure_window
+        failures = client.join_failures
+        while failures and failures[0] <= cutoff:
+            failures.popleft()
+        if len(failures) < self.join_failure_limit:
+            failures.append(now)
+        ip = self._client_ip(client)
         with self._lock:
             if len(self._join_failures_by_ip) > 1024:
                 # Faxina ocasional para o dicionário não crescer sem fim.
@@ -1214,80 +2273,435 @@ class KartServer:
                         queue.popleft()
                     if not queue:
                         del self._join_failures_by_ip[key]
-            self._join_failures_by_ip.setdefault(ip, deque()).append(now)
+            queue = self._join_failures_by_ip.setdefault(ip, deque())
+            while queue and queue[0] <= cutoff:
+                queue.popleft()
+            if len(queue) < self.join_ip_failure_limit:
+                queue.append(now)
+            if not queue:
+                del self._join_failures_by_ip[ip]
 
     def _on_join_room(self, client: _Client, message: dict) -> None:
+        """Entra numa sala escolhida da lista (``code`` interno).
+
+        O papel é decidido pelo estado da sala, sem o jogador digitar
+        nada: ``lobby``/``finished`` com vaga -> jogador aguardando o
+        admin iniciar (ou a revanche); ``racing`` ou jogadores
+        lotados -> espectador NA FILA de promoção (ordem de entrada,
+        promovido quando abrir vaga/fim da corrida, sem fura-fila de
+        recém-chegado). ``role: "spectator"`` explícito é espectador
+        voluntário: assiste e não entra na fila, salvo
+        ``wants_player: true`` — e, com vaga de jogador aberta fora
+        de corrida, ``wants_player: true`` entra direto como jogador
+        (não fica na fila com vaga livre esperando um evento futuro
+        promover). ``role: "player"`` durante a corrida
+        é recusado com ``race_in_progress`` e com jogadores lotados
+        com ``room_full`` — erro legítimo de estado NÃO conta como
+        força bruta. Só código inexistente conta; e o lockout só
+        barra sala privada/inexistente: código de sala pública vem
+        da lista, então quem errou código antes (ou divide o IP com
+        quem errou) ainda entra na pública.
+        """
         if client.room is not None:
             client.send_error("Você já está em uma sala; saia dela antes "
-                              "de entrar em outra.")
+                              "de entrar em outra.", code="already_in_room")
             return
-        wait = self._join_lockout_wait(client)
-        if wait > 0:
-            client.send_error(
-                "Muitas tentativas de entrar em sala com código errado. "
-                f"Aguarde {math.ceil(wait)} segundos e tente de novo.")
+        requested = message.get("role")
+        if requested is not None and requested not in ("player",
+                                                        "spectator"):
+            client.send_error('Papel inválido: use "player" ou '
+                              '"spectator".', code="invalid_role")
+            return
+        if "as_spectator" in message:
+            as_spectator = _parse_bool(message.get("as_spectator"))
+            if as_spectator is None or (as_spectator
+                                        and requested == "player"):
+                client.send_error('Papel inválido: use "player" ou '
+                                  '"spectator".', code="invalid_role")
+                return
+            if as_spectator:
+                requested = "spectator"
+        wants_player = None
+        for key in ("wants_player", "queue_for_player"):
+            if key in message:
+                parsed = _parse_bool(message.get(key))
+                if parsed is None or (wants_player is not None
+                                      and parsed != wants_player):
+                    client.send_error(
+                        'wants_player inválido: use true ou false.',
+                        code="invalid_role")
+                    return
+                wants_player = parsed
+        if requested == "player" and wants_player is False:
+            client.send_error('Papel inválido: jogador não pode '
+                              'recusar a vaga de jogador.',
+                              code="invalid_role")
+            return
+        # Teto anti-churn de entradas (join/leave em loop): reserva
+        # agora, devolve se a entrada não acontecer por qualquer
+        # motivo legítimo/errado abaixo.
+        entry_stamp = self._reserve_room_entry(client)
+        if entry_stamp is None:
+            self._room_entry_error(client)
             return
         code_raw = message.get("code")
         code = code_raw.strip().upper() if isinstance(code_raw, str) else ""
         with self._lock:
             room = self._rooms.get(code)
+        if room is None or room.private:
+            # Lockout anti-adivinhação: mesma resposta p/ privada e
+            # inexistente (sem oráculo de existência da privada).
+            wait = self._join_lockout_wait(client)
+            if wait > 0:
+                self._refund_room_entry(client, entry_stamp)
+                client.send_error(
+                    "Muitas tentativas de entrar em sala com código "
+                    f"errado. Aguarde {math.ceil(wait)} segundos e "
+                    "tente de novo.", code="rate_limited")
+                return
         if room is None:
+            self._refund_room_entry(client, entry_stamp)
             self._record_join_failure(client)
-            client.send_error(f"Sala {code or '?'} não encontrada. "
-                              "Confira o código e tente de novo.")
+            client.send_error("Sala não encontrada. Atualize a lista de "
+                              "partidas e tente de novo.",
+                              code="room_not_found")
             return
+        error = None
+        error_code = None
+        snapshot = None
+        promoted: list[_Client] = []
         with room.lock:
             if room.closed:
-                error = "Esta sala já foi encerrada."
-            elif room.state == "racing":
-                # Durante a corrida não entra ninguém; mas em "finished"
-                # (corrida encerrada, aguardando revanche) entrar é
-                # permitido: o novo jogador já participa da revanche que
-                # o anfitrião iniciar, como numa sala de espera comum.
-                error = ("A corrida desta sala já começou; não é possível "
-                         "entrar agora. Peça um novo código ou aguarde a "
-                         "próxima sala.")
-            elif len(room.players) >= MAX_PLAYERS:
-                error = (f"A sala está cheia (máximo de {MAX_PLAYERS} "
-                         "jogadores).")
+                error, error_code = ("Esta sala já foi encerrada.",
+                                     "room_closed")
+            elif requested == "player" and room.state == "racing":
+                error, error_code = (
+                    "A corrida já começou; você pode entrar como "
+                    "espectador e assistir.", "race_in_progress")
             else:
-                error = None
+                # A fila online é atendida antes do recém-chegado:
+                # vaga livre vai para quem já esperava, nunca para
+                # quem acabou de chegar furando a fila.
+                promoted = self._promote_queued_locked(room)
+                if promoted:
+                    self._ensure_admin_locked(room)
+                    self._touch_room_locked(room)
+                if requested == "player":
+                    role = ("player" if len(room.players) < MAX_PLAYERS
+                            else None)
+                    if role is None:
+                        error, error_code = (
+                            f"A sala está cheia (máximo de "
+                            f"{MAX_PLAYERS} jogadores). Entre como "
+                            "espectador para ficar na fila, ou escolha "
+                            "outra partida na lista.", "room_full")
+                elif requested == "spectator":
+                    if (wants_player is True
+                            and room.state != "racing"
+                            and len(room.players) < MAX_PLAYERS):
+                        # Quer jogar e há vaga aberta: entra como
+                        # jogador já. Antes ele ficava espectador na
+                        # fila com vaga livre até algum evento futuro
+                        # (outro join/leave/start) promover -- e nem
+                        # cabia se os espectadores estivessem lotados.
+                        # A fila online já foi atendida acima, então
+                        # ninguém é furado.
+                        role = "player"
+                    else:
+                        role = ("spectator"
+                                if len(room.spectators) < MAX_SPECTATORS
+                                else None)
+                    if role is None:
+                        error, error_code = (
+                            "Esta sala já tem o máximo de "
+                            f"espectadores ({MAX_SPECTATORS}). "
+                            "Escolha outra partida.",
+                            "spectator_full")
+                else:
+                    role = room.joinable_as()
+                    if role is None:
+                        if len(room.spectators) >= MAX_SPECTATORS:
+                            error, error_code = (
+                                "Esta sala já tem o máximo de "
+                                f"espectadores ({MAX_SPECTATORS}). "
+                                "Escolha outra partida.",
+                                "spectator_full")
+                        else:
+                            error, error_code = (
+                                "Esta sala está cheia. Escolha outra "
+                                "partida na lista.", "room_full")
+            if error is None:
                 client.player_id = self._new_player_id(room)
                 client.name = self._unique_name(
                     room, _clean_name(message.get("name")))
                 client.ready = False
+                client.role = role
+                # Fila: quem caiu de espectador por estado/lotação
+                # quer jogar; voluntário explícito só se pedir.
+                client.wants_player = bool(
+                    role == "spectator" and (
+                        wants_player if wants_player is not None
+                        else requested is None))
+                client.spectating_id = None
                 client.input = dict(_NEUTRAL_INPUT)
                 client.last_input_at = time.monotonic()
                 client.room = room
-                room.players.append(client)
-                if room.host_id is None:
-                    room.host_id = client.player_id
-                token = self._issue_resume_token(client)
+                if role == "spectator":
+                    room.spectators.append(client)
+                    client.spectating_id = self._default_target_locked(room)
+                    if room.state == "racing" and room.race is not None:
+                        try:
+                            snapshot = self._enrich_snapshot(
+                                room, room.race.snapshot())
+                        except Exception:
+                            log.exception("Snapshot do espectador falhou")
+                            snapshot = None
+                else:
+                    room.players.append(client)
+                    # Sem admin online (todos offline/saíram): quem
+                    # entra online assume, nunca um offline.
+                    self._ensure_admin_locked(room)
+                token = self._issue_resume_token(client, code=code)
                 info = room.info()
                 is_host = client.player_id == room.host_id
+                spectating_id = client.spectating_id
+                queue_position = room.queue_position(client)
+                self._touch_room_locked(room)
+        # Promovidos da fila são avisados mesmo se este join falhar
+        # depois da promoção (a vaga era deles de qualquer jeito).
+        self._announce_promotions(room, promoted, broadcast=False)
         if error is not None:
-            self._record_join_failure(client)
-            client.send_error(error)
+            # Erro legítimo de estado: NÃO conta como força bruta
+            # nem consome o teto anti-churn de entradas.
+            self._refund_room_entry(client, entry_stamp)
+            if promoted:
+                self._broadcast_room(room)
+            client.send_error(error, code=error_code)
             return
         client.join_failures.clear()  # entrou: zera o contador da conexão.
-        log.info("%s entrou na sala %s", client.name, code)
+        log.info("%s entrou na sala %s como %s", client.name, code, role)
+        joined_message = None
+        if role == "spectator" and queue_position is not None:
+            joined_message = (
+                f"Você entrou assistindo e está na posição "
+                f"{queue_position} da fila para jogar. Quando abrir "
+                "vaga, você entra no lobby como jogador.")
+        elif role == "spectator":
+            joined_message = "Você entrou assistindo à partida."
         client.send({"type": "joined", "code": code,
                      "player_id": client.player_id, "is_host": is_host,
+                     "is_admin": is_host, "role": role,
+                     "is_spectator": role == "spectator",
+                     "wants_player": client.wants_player,
+                     "queue_position": queue_position,
+                     "message": joined_message,
+                     "spectating_id": spectating_id,
+                     "snapshot": snapshot,
                      "name": client.name, "resume_token": token,
                      "reconnect_grace": self.reconnect_grace,
                      "reconnect_window": self.reconnect_window,
+                     "room_idle_timeout": self.room_idle_timeout,
                      "version": PROTOCOL_VERSION, "room": info})
+        if role == "spectator":
+            self._send_spectating(client, room, reason="joined")
         self._broadcast_room(room)
+
+    # -- espectador ---------------------------------------------------------
+
+    @staticmethod
+    def _ordered_targets_locked(room: _Room) -> list[_Client]:
+        """Pilotos na ordem da corrida (posição) ou de entrada no lobby."""
+        players = list(room.players)
+        if room.state == "racing" and room.race is not None:
+            try:
+                snap = room.race.snapshot()
+                position = {
+                    e.get("id"): e.get("position")
+                    for e in snap.get("players") or []
+                    if isinstance(e, dict)}
+                players.sort(key=lambda p: (
+                    position.get(p.player_id) is None,
+                    position.get(p.player_id) or 0))
+            except Exception:
+                pass
+        return players
+
+    def _default_target_locked(self, room: _Room) -> str | None:
+        targets = self._ordered_targets_locked(room)
+        return targets[0].player_id if targets else None
+
+    def _spectating_message_locked(self, client: _Client, room: _Room,
+                                   reason: str) -> dict | None:
+        """Mensagem ``spectating`` (chamar com ``room.lock`` adquirido)."""
+        targets = self._ordered_targets_locked(room)
+        if not targets:
+            return None
+        ids = [p.player_id for p in targets]
+        if client.spectating_id not in ids:
+            client.spectating_id = ids[0]
+        index = ids.index(client.spectating_id)
+        target_client = targets[index]
+        snapshot = None
+        entry = None
+        if room.state == "racing" and room.race is not None:
+            try:
+                snapshot = self._enrich_snapshot(room, room.race.snapshot())
+                entry = next((e for e in snapshot.get("players") or []
+                              if isinstance(e, dict)
+                              and e.get("id") == client.spectating_id), None)
+            except Exception:
+                log.exception("Snapshot do espectador falhou")
+                snapshot = None
+        target = {
+            "id": target_client.player_id,
+            "name": target_client.name,
+            "position": entry.get("position") if entry else index + 1,
+            "lap": entry.get("lap") if entry else None,
+            "speed": entry.get("speed") if entry else None,
+            "distance": entry.get("distance") if entry else None,
+            "finished": bool(entry.get("finished")) if entry else False,
+            "connected": target_client.connected,
+        }
+        message_text = f"Assistindo {target['name']}"
+        if target["position"] is not None:
+            message_text += f", posição {target['position']} de {len(targets)}"
+        if target["lap"] is not None:
+            message_text += f", volta {target['lap']} de {room.laps}"
+        message_text += "."
+        queue_position = room.queue_position(client)
+        if queue_position is not None:
+            message_text += (f" Você está na posição {queue_position} "
+                             "da fila para jogar.")
+        return {
+            "type": "spectating",
+            "code": room.code,
+            "role": "spectator",
+            "wants_player": client.wants_player,
+            "queue_position": queue_position,
+            "spectating_id": client.spectating_id,
+            "target": target,
+            "target_index": index,
+            "target_number": index + 1,
+            "target_count": len(targets),
+            "snapshot": snapshot,
+            "reason": reason,
+            "message": message_text,
+            "label": message_text,
+        }
+
+    def _send_spectating(self, client: _Client, room: _Room,
+                         reason: str) -> bool:
+        with room.lock:
+            message = self._spectating_message_locked(client, room, reason)
+        if message is None:
+            return False
+        client.send(message)
+        return True
+
+    def _on_spectate(self, client: _Client, message: dict) -> None:
+        """Alterna o piloto assistido: ``direction`` ou ``target_id``.
+
+        Sem campos, só confirma quem está sendo assistido. A resposta
+        ``spectating`` traz alvo, posição/volta, snapshot atual e um
+        texto pronto para falar (acessibilidade no cliente futuro).
+        """
+        room = client.room
+        if room is None or client.role != "spectator":
+            client.send_error("Você não está assistindo a uma corrida.",
+                              code="not_spectator")
+            return
+        direction = message.get("direction", message.get("action"))
+        target_id = message.get("target_id", message.get("player_id"))
+        if direction is not None and direction not in ("next", "previous",
+                                                       "prev"):
+            client.send_error('Direção inválida: use "next" ou '
+                              '"previous".', code="invalid_direction")
+            return
+        if not self._action_ok(client, "spectate", limit=10):
+            client.send_error("Troca de piloto rápida demais; aguarde "
+                              "um instante.", code="rate_limited")
+            return
+        previous_target = client.spectating_id
+        with room.lock:
+            targets = self._ordered_targets_locked(room)
+            if not targets:
+                error = ("Não há piloto para assistir nesta sala.",
+                         "no_players")
+                reply = None
+            elif target_id is not None:
+                ids = [p.player_id for p in targets]
+                if target_id not in ids:
+                    error = ("Esse piloto não está nesta corrida.",
+                             "target_not_found")
+                    reply = None
+                else:
+                    client.spectating_id = target_id
+                    error = None
+                    reply = self._spectating_message_locked(
+                        client, room, reason="selected")
+            else:
+                ids = [p.player_id for p in targets]
+                current = (ids.index(client.spectating_id)
+                           if client.spectating_id in ids else 0)
+                if direction == "next":
+                    current = (current + 1) % len(ids)
+                elif direction in ("previous", "prev"):
+                    current = (current - 1) % len(ids)
+                client.spectating_id = ids[current]
+                error = None
+                reply = self._spectating_message_locked(
+                    client, room, reason="switched" if direction
+                    else "current")
+        if error is not None:
+            client.send_error(error[0], code=error[1])
+            return
+        if client.spectating_id != previous_target:
+            self._touch_room(room)
+        client.send(reply)
 
     def _on_ready(self, client: _Client, message: dict) -> None:
         room = client.room
         if room is None:
-            client.send_error("Você não está em uma sala.")
+            client.send_error("Você não está em uma sala.",
+                              code="not_in_room")
             return
-        ready = message.get("ready", True)
+        if client.role == "spectator":
+            client.send_error(
+                "Espectador não marca pronto; "
+                + ("você está na fila e entra no lobby como jogador "
+                   "quando abrir vaga."
+                   if client.wants_player else
+                   "você entrou só para assistir e não está na fila "
+                   "para jogar."),
+                code="spectator_cannot_ready")
+            return
+        if "ready" in message:
+            ready = _parse_bool(message.get("ready"))
+            if ready is None:
+                client.send_error('ready inválido: use true ou false.',
+                                  code="invalid_ready")
+                return
+        else:
+            ready = True
+        # Alternar ready gera broadcast p/ a sala: 10 em 10 s é
+        # folga p/ apertar de verdade, sem churn de broadcast
+        # (que ainda é coalescido em _broadcast_room).
+        if not self._action_ok(client, "ready", limit=10, window=10.0):
+            client.send_error("Pronto alternado rápido demais; "
+                              "aguarde um instante.",
+                              code="rate_limited")
+            return
         with room.lock:
-            client.ready = _clean_bool(ready) if "ready" in message else True
-        self._broadcast_room(room)
+            changed = client.ready != ready
+            client.ready = ready
+            info = room.info() if not changed else None
+        if changed:
+            self._touch_room(room)
+            self._broadcast_room(room)
+        else:
+            # Sem mudança: confirma só para quem pediu, sem
+            # broadcast p/ a sala inteira a cada repetição.
+            client.send({"type": "room_update", "room": info})
 
     def _on_leave(self, client: _Client, message: dict) -> None:
         # Sem confirmação própria no protocolo: quem sai já sabe, e os
@@ -1308,8 +2722,8 @@ class KartServer:
 
     def _on_input(self, client: _Client, message: dict) -> None:
         room = client.room
-        if room is None:
-            return  # input fora de sala/corrida é ignorado, sem spam de erro
+        if room is None or client.role == "spectator":
+            return  # fora de sala/espectador: ignorado, sem spam de erro
         now = time.monotonic()
         times = client.input_times
         while times and times[0] <= now - 1.0:
@@ -1395,60 +2809,109 @@ class KartServer:
     def _on_start(self, client: _Client, message: dict) -> None:
         room = client.room
         if room is None:
-            client.send_error("Você não está em uma sala.")
+            client.send_error("Você não está em uma sala.",
+                              code="not_in_room")
             return
+        promoted: list[_Client] = []
         with room.lock:
-            if client.player_id != room.host_id:
-                error = "Somente o anfitrião pode iniciar a corrida."
+            # Fila online primeiro: se há vaga, quem esperava entra
+            # de jogador nesta corrida, não fica assistindo com vaga
+            # livre. Admin inválido/ausente é reparado p/ o jogador
+            # online mais antigo (nunca offline).
+            if room.state != "racing":
+                promoted = self._promote_queued_locked(room)
+                self._ensure_admin_locked(room)
+            if client.role == "spectator":
+                error = ("Espectador não inicia a corrida; só o admin "
+                         "da sala inicia.", "spectator_cannot_start")
+            elif client.player_id != room.host_id:
+                error = ("Somente o admin da sala pode iniciar a "
+                         "corrida.", "not_admin")
             elif room.state == "racing":
-                error = "A corrida já está em andamento."
+                error = ("A corrida já está em andamento.",
+                         "race_in_progress")
             elif not room.players:
-                error = "É preciso pelo menos 1 jogador para iniciar."
+                error = ("É preciso pelo menos 1 jogador para iniciar.",
+                         "no_players")
             else:
                 error = None
+            if error is None:
+                tracks = get_tracks()
+                if not 0 <= room.track_index < len(tracks):
+                    error = ("A pista desta sala não está mais "
+                             "disponível.", "track_unavailable")
             if error is not None:
-                client.send_error(error)
-                return
-            tracks = get_tracks()
-            if not 0 <= room.track_index < len(tracks):
-                client.send_error("A pista desta sala não está mais "
-                                  "disponível.")
-                return
-            race = OnlineRace(tracks[room.track_index], laps=room.laps)
-            now = time.monotonic()
-            for player in room.players:
-                race.add_player(player.player_id, player.name)
-                player.input = dict(_NEUTRAL_INPUT)
-                player.last_input_at = now
-            race.start()
-            room.race = race
-            room.state = "racing"
-            room.closed = False
-            room.finish_times = {}
-            room.finish_deadline = None
-            room.dnf_ids = set()
-            room.finished_entries = {}
-            room.dnf_entries = {}
-            room.last_results = None
-            room.last_snapshot = None
-            room.last_dnf = []
-            room.snapshot_seq = 0
-            snapshot = self._enrich_snapshot(
-                room, race.snapshot(), now=now)
-            players = list(room.players)
-            tick = threading.Thread(target=self._tick_loop, args=(room,),
-                                    name=f"kart-tick-{room.code}",
-                                    daemon=True)
-            room.tick_thread = tick
+                tick = None
+                players = spectators = []
+                queue_positions = {}
+                snapshot = None
+            else:
+                race = OnlineRace(tracks[room.track_index],
+                                  laps=room.laps)
+                now = time.monotonic()
+                for player in room.players:
+                    race.add_player(player.player_id, player.name)
+                    player.input = dict(_NEUTRAL_INPUT)
+                    player.last_input_at = now
+                race.start()
+                room.race = race
+                room.state = "racing"
+                room.closed = False
+                room.race_started_at = now
+                room.finish_times = {}
+                room.finish_deadline = None
+                room.dnf_ids = set()
+                room.finished_entries = {}
+                room.dnf_entries = {}
+                room.last_results = None
+                room.last_snapshot = None
+                room.last_dnf = []
+                room.snapshot_seq = 0
+                snapshot = self._enrich_snapshot(
+                    room, race.snapshot(), now=now)
+                players = list(room.players)
+                spectators = list(room.spectators)
+                queue_positions = {
+                    id(s): room.queue_position(s) for s in spectators}
+                for spectator in spectators:
+                    if spectator.spectating_id not in {
+                            p.player_id for p in players}:
+                        spectator.spectating_id = (
+                            self._default_target_locked(room))
+                room.race_generation += 1
+                tick = threading.Thread(
+                    target=self._tick_loop,
+                    args=(room, room.race_generation),
+                    name=f"kart-tick-{room.code}", daemon=True)
+                room.tick_thread = tick
+                self._touch_room_locked(room)  # racing: cancela o TTL
+            if promoted and error is not None:
+                self._touch_room_locked(room)
+        self._announce_promotions(room, promoted, broadcast=False)
+        if error is not None:
+            if promoted:
+                self._broadcast_room(room)
+            client.send_error(error[0], code=error[1])
+            return
         log.info("Corrida iniciada na sala %s com %d jogador(es)",
                  room.code, len(players))
-        self._broadcast_room(room)
+        # Imediato (sem coalescer): room_update racing vem antes do
+        # race_started, como o protocolo anuncia.
+        self._broadcast_room(room, force=True)
         started = _dumps({"type": "race_started", "snapshot": snapshot})
         for player in players:
             player.send_bytes(started)
+        for spectator in spectators:
+            spectator.send({
+                "type": "race_started", "snapshot": snapshot,
+                "role": "spectator",
+                "wants_player": spectator.wants_player,
+                "queue_position": queue_positions.get(id(spectator)),
+                "spectating_id": spectator.spectating_id})
+            self._send_spectating(spectator, room, reason="race_started")
         tick.start()
 
-    def _tick_loop(self, room: _Room) -> None:
+    def _tick_loop(self, room: _Room, generation: int) -> None:
         """Tick a 20 Hz com passo fixo e recuperação de atraso.
 
         O tempo decorrido entra num acumulador e cada tick consome um
@@ -1471,8 +2934,8 @@ class KartServer:
             last = now
             steps = 0
             while accumulator >= period and steps < MAX_CATCHUP_TICKS:
-                if not self._tick_once(room, period):
-                    return  # corrida terminou ou sala foi fechada
+                if not self._tick_once(room, period, generation):
+                    return  # corrida terminou/abandonada ou sala fechada
                 accumulator -= period
                 steps += 1
             if accumulator >= period:
@@ -1481,17 +2944,70 @@ class KartServer:
             if wait > 0:
                 time.sleep(wait)
 
-    def _tick_once(self, room: _Room, dt: float) -> bool:
+    def _tick_once(self, room: _Room, dt: float,
+                   generation: int) -> bool:
         """Um passo da simulação + broadcast. False = parar a thread."""
         deadline_event = False
         dnf_forced = False
+        race_timed_out = False
+        # Sala sem jogadores com fila offline em graça (o tick
+        # enxergou antes de _remove_from_room tratar): reabre o
+        # lobby preservando a vaga offline E promovendo/mantendo
+        # quem está online na fila — ninguém é ejetado perdendo o
+        # lugar. Tratado fora do lock principal p/ poder anunciar.
+        empty_promoted: list[_Client] | None = None
+        empty_retargeted: list[_Client] = []
         with room.lock:
-            if room.closed or room.state != "racing" or room.race is None:
+            if (not room.closed and room.state == "racing"
+                    and room.race is not None
+                    and generation == room.race_generation
+                    and not room.players
+                    and any(s.wants_player and not self._is_online(s)
+                            for s in room.spectators)):
+                self._abandon_race_locked(room)
+                empty_promoted = self._promote_queued_locked(room)
+                self._ensure_admin_locked(room)
+                valid_ids = {p.player_id for p in room.players}
+                for spectator in room.spectators:
+                    if spectator.spectating_id not in valid_ids:
+                        spectator.spectating_id = (
+                            self._default_target_locked(room))
+                        if (spectator.spectating_id is not None
+                                and self._is_online(spectator)):
+                            empty_retargeted.append(spectator)
+                self._transfer_room_quota_locked(room)
+                self._touch_room_locked(room)
+        if empty_promoted is not None:
+            self._announce_promotions(room, empty_promoted,
+                                      broadcast=False)
+            self._broadcast_room(room)
+            for spectator in empty_retargeted:
+                self._send_spectating(spectator, room,
+                                      reason="target_left")
+            return False
+        with room.lock:
+            if (room.closed or room.state != "racing"
+                    or room.race is None
+                    or generation != room.race_generation):
                 return False
             race = room.race
             players = list(room.players)
+            spectators = list(room.spectators)
+            promoted: list[_Client] = []
+            queue_positions: dict[int, int | None] = {
+                id(s): room.queue_position(s) for s in spectators}
+            retargeted: list[_Client] = []
             if not players:
-                room.closed = True
+                # Normalmente _remove_from_room já tratou a saída do
+                # último jogador; se o tick enxergar a sala vazia,
+                # fila offline em graça preserva a sala no lobby
+                # (nunca fecha por baixo da vaga offline).
+                if any(s.wants_player and not self._is_online(s)
+                       for s in spectators):
+                    self._abandon_race_locked(room)
+                    self._touch_room_locked(room)
+                else:
+                    room.closed = True
                 return False
             now = time.monotonic()
             inputs = {}
@@ -1547,6 +3063,15 @@ class KartServer:
                     # Vale mesmo se quem terminou já desconectou: o
                     # prazo não depende de ele continuar na corrida.
                     dnf_forced = True
+            if (not finished_all and not dnf_forced
+                    and self.race_timeout is not None
+                    and room.race_started_at is not None
+                    and now - room.race_started_at
+                    >= self.race_timeout):
+                # Duração máxima: corrida que ninguém termina (AFK,
+                # kart parado) não segura sala/tick para sempre.
+                dnf_forced = True
+                race_timed_out = True
             if dnf_forced:
                 room.dnf_ids = {p.get("id") for p in snap_players
                                 if isinstance(p, dict)
@@ -1556,8 +3081,28 @@ class KartServer:
             finished = finished_all or dnf_forced
             if finished:
                 room.state = "finished"
+                room.race_started_at = None
                 for player in players:
                     player.ready = False  # revanche pede ready de novo.
+                # Fila de promoção: online em ordem de entrada,
+                # offline pulado, voluntário fica assistindo. Quem
+                # não couber segue na fila da próxima vaga/corrida.
+                promoted = self._promote_queued_locked(room)
+                # Revanche não fica refém de admin offline: migra
+                # para o jogador online mais antigo (promovido pode
+                # assumir se for o único online).
+                self._ensure_admin_locked(room, migrate_offline=True)
+                queue_positions = {
+                    id(s): room.queue_position(s) for s in spectators}
+                self._touch_room_locked(room)  # finished: TTL volta
+            else:
+                # Alvo saiu da corrida: troca p/ o líder e avisa.
+                valid_ids = {p.player_id for p in players}
+                for spectator in spectators:
+                    if spectator.spectating_id not in valid_ids:
+                        spectator.spectating_id = (
+                            self._default_target_locked(room))
+                        retargeted.append(spectator)
             snapshot = self._enrich_snapshot(room, snapshot, now=now,
                                              finished=finished)
             finish_times = dict(room.finish_times)
@@ -1576,6 +3121,11 @@ class KartServer:
                 room.last_snapshot = snapshot
                 room.last_dnf = sorted(
                     {r["id"] for r in results if r.get("dnf")})
+        if generation != room.race_generation:
+            # Corrida abandonada (último jogador saiu com fila
+            # offline) enquanto este tick enviava: não entrega
+            # state obsoleto nem simula a corrida seguinte.
+            return False
         if not isinstance(events_by_player, dict):
             events_by_player = {}
         global_events = events_by_player.get("_global") or []
@@ -1588,7 +3138,12 @@ class KartServer:
         if dnf_forced:
             global_events.append(
                 ["dnf_timeout", {"dnf": sorted(dnf_ids),
-                                 "seconds": self.dnf_timeout}])
+                                 "seconds": (self.race_timeout
+                                             if race_timed_out
+                                             else self.dnf_timeout),
+                                 "reason": ("race_timeout"
+                                            if race_timed_out
+                                            else "finish_deadline")}])
         positions = {p.get("id"): p.get("position")
                      for p in snapshot.get("players") or []
                      if isinstance(p, dict)}
@@ -1604,18 +3159,38 @@ class KartServer:
             if dnf_forced and player.player_id in dnf_ids:
                 own.append(["dnf", {
                     "position": positions.get(player.player_id),
-                    "reason": "timeout"}])
+                    "reason": ("race_timeout" if race_timed_out
+                               else "timeout")}])
             events_json = _dumps(own + global_events)[:-1]
             player.send_bytes(
                 b'{"type": "state", "snapshot": ' + snapshot_json
                 + b', "events": ' + events_json + b"}\n")
+        for spectator in spectators:
+            # Eventos do piloto assistido + globais: é o que o cliente
+            # futuro narra (curva/item/posição daquele piloto).
+            own = events_by_player.get(spectator.spectating_id) or []
+            if not isinstance(own, list):
+                own = [own]
+            events_json = _dumps(list(own) + global_events)[:-1]
+            spectator.send_bytes(
+                b'{"type": "state", "role": "spectator", '
+                b'"wants_player": '
+                + _dumps(spectator.wants_player)[:-1]
+                + b', "queue_position": '
+                + _dumps(queue_positions.get(id(spectator)))[:-1]
+                + b', "spectating_id": '
+                + _dumps(spectator.spectating_id)[:-1]
+                + b', "snapshot": ' + snapshot_json
+                + b', "events": ' + events_json + b"}\n")
+        for spectator in retargeted:
+            self._send_spectating(spectator, room, reason="target_left")
         if not finished:
             # Watchdog half-open na corrida: quem some sem fechar o
             # socket para de mandar input/ping; 15 s de silêncio
             # derruba a conexão e a vaga entra na graça (retomada
             # com token), sem esperar o idle_timeout com o
             # kart neutro segurando a corrida/sala.
-            for player in players:
+            for player in players + spectators:
                 if (player.connected
                         and now - player.last_seen
                         > RACE_SILENCE_TIMEOUT):
@@ -1628,7 +3203,7 @@ class KartServer:
             # ~0,25 s), sem esperar o send_timeout do envio bloqueado;
             # a remoção da sala e o room_update acontecem na thread de
             # leitura dele, como numa desconexão comum.
-            for player in players:
+            for player in players + spectators:
                 if _peer_window_closed(player.sock):
                     player._closed_window_ticks += 1
                     if player._closed_window_ticks >= 5:
@@ -1649,7 +3224,28 @@ class KartServer:
                                         if r.get("dnf")})})
             for player in players:
                 player.send_bytes(finished_msg)
-            self._broadcast_room(room)
+            for spectator in spectators:
+                spectator.send({
+                    "type": "race_finished", "results": results,
+                    "snapshot": snapshot,
+                    "dnf": sorted({r["id"] for r in results
+                                   if r.get("dnf")}),
+                    "wants_player": spectator.wants_player,
+                    "queue_position": queue_positions.get(id(spectator)),
+                    "role": ("player" if spectator in promoted
+                             else "spectator")})
+            for spectator in promoted:
+                spectator.send({
+                    "type": "role_changed", "code": room.code,
+                    "role": "player", "is_spectator": False,
+                    "is_host": spectator.player_id == room.host_id,
+                    "is_admin": spectator.player_id == room.host_id,
+                    "queue_position": None,
+                    "message": ("A corrida acabou e você entrou no "
+                                "lobby como jogador. Aguarde o admin "
+                                "iniciar a revanche.")})
+            # Imediato: lobby da revanche logo após race_finished.
+            self._broadcast_room(room, force=True)
             return False
         return True
 
@@ -1770,80 +3366,244 @@ class KartServer:
 
     # -- saída / desconexão ------------------------------------------------
 
+    @staticmethod
+    def _abandon_race_locked(room: _Room) -> None:
+        """Corrida sem jogadores volta p/ o lobby (com ``room.lock``).
+
+        Usado quando o último jogador sai no meio da corrida mas a
+        fila offline em graça preserva a sala: não há corrida p/
+        assistir nem resultado p/ entregar a quem estava na fila,
+        então a sala reabre como lobby limpo e quem retomar promove
+        a jogador/admin. A thread de tick percebe ``state`` fora de
+        ``racing`` e para sozinha.
+        """
+        room.state = "lobby"
+        room.race = None
+        room.race_started_at = None
+        room.finish_deadline = None
+        room.finish_times = {}
+        room.dnf_ids = set()
+        room.finished_entries = {}
+        room.dnf_entries = {}
+        room.last_results = None
+        room.last_snapshot = None
+        room.last_dnf = []
+        room.host_id = None
+        room.race_generation += 1  # invalida o tick da corrida morta
+
+    def _transfer_room_quota_locked(self, room: _Room) -> None:
+        """Cota ``max_rooms_per_ip`` segue quem ficou (com o lock).
+
+        Se o responsável atual (criador ou herdeiro anterior) não
+        está mais na sala, a sala passa a contar contra o admin
+        atual — ou, sem admin, o jogador/espectador mais antigo que
+        restou. Sem isto, o criador que saiu continuava bloqueado
+        por uma sala dos outros; só limpar a cota, por outro lado,
+        abriria brecha p/ um IP criar salas, entregar p/ uma
+        segunda conexão e criar mais.
+        """
+        participants = room.participants()
+        if not participants:
+            return
+        if any(p.player_id == room.creator_id for p in participants):
+            return  # responsável continua na sala: cota é dele
+        target = next(
+            (p for p in room.players if p.player_id == room.host_id),
+            None)
+        if target is None:
+            target = (room.players or room.spectators)[0]
+        room.creator_id = target.player_id
+        room.creator_ip = self._client_ip(target)
+
     def _remove_from_room(self, client: _Client) -> None:
+        """Remove da sala (leave, graça expirada, corte, abandono).
+
+        Depois da remoção, fora de corrida, a fila de promoção é
+        atendida na hora (online em ordem, offline pulado) — vaga
+        aberta não fica esperando recém-chegado furar a fila — e o
+        admin, se saiu, migra para o jogador ONLINE mais antigo
+        (nunca offline; sem online, fica vago p/ próximo online).
+        Sem jogadores: se a fila online promove alguém (lobby/
+        finished), a sala sobrevive com o promovido de admin; se
+        resta fila offline em graça, a sala espera a graça
+        (retomada ainda pode promover) — inclusive no meio da
+        corrida, que é abandonada de volta ao lobby em vez de a
+        vaga offline perder a sala sem aviso, e a fila online
+        promove/mantém o lugar no lobby reaberto; senão fecha e avisa
+        quem assistia (room_closed falável). Se quem saiu era o
+        responsável pela cota de salas por IP, ela passa p/ quem
+        ficou de admin/participante mais antigo.
+        """
         room = client.room
         if room is None:
             return
         client.room = None
         delete_room = False
+        orphaned_spectators: list[_Client] = []
+        retargeted: list[_Client] = []
+        promoted: list[_Client] = []
+        remaining: list[_Client] = []
         with room.lock:
-            if client not in room.players:
+            was_spectator = client in room.spectators
+            was_player = client in room.players
+            if was_spectator:
+                room.spectators.remove(client)
+            elif was_player:
+                room.players.remove(client)
+                if (room.race is not None and room.state == "racing"
+                        and client.player_id is not None):
+                    # Retém o resultado de quem sai no meio: terminou ->
+                    # posição/tempo; não terminou (graça expirada, leave,
+                    # corte) -> DNF com a distância alcançada. Sem isto
+                    # ele simplesmente sumia dos resultados finais.
+                    try:
+                        snap = room.race.snapshot()
+                        mine = next(
+                            (e for e in snap.get("players") or []
+                             if isinstance(e, dict)
+                             and e.get("id") == client.player_id), None)
+                    except Exception:
+                        mine = None
+                    if mine is not None and mine.get("finished"):
+                        room.finished_entries.setdefault(client.player_id, {
+                            "id": client.player_id, "name": client.name,
+                            "position": mine.get("position"),
+                            "time": room.finish_times.get(
+                                client.player_id,
+                                getattr(room.race, "time", None)),
+                            "dnf": False})
+                    elif mine is not None:
+                        room.dnf_entries.setdefault(client.player_id, {
+                            "id": client.player_id, "name": client.name,
+                            "position": mine.get("position"),
+                            "time": None, "dnf": True,
+                            "distance": mine.get("distance")})
+                    try:
+                        room.race.remove_player(client.player_id)
+                    except Exception:
+                        log.exception("Erro ao remover jogador da corrida")
+                if room.host_id == client.player_id:
+                    room.host_id = None  # _ensure_admin escolhe online
+            else:
                 # Conexão antiga já substituída por uma retomada (ou
-                # remoção repetida): não mexe em kart/anfitrião da
-                # vaga atual. Sem esta guarda, o timer de graça
-                # disparando logo após um resume removia o kart de
-                # quem acabou de reconectar e migrava o anfitrião.
+                # remoção repetida): não mexe em kart/admin da vaga
+                # atual. Sem esta guarda, o timer de graça disparando
+                # logo após um resume removia o kart de quem acabou
+                # de reconectar e migrava o admin.
                 return
-            room.players.remove(client)
-            if (room.race is not None and room.state == "racing"
-                    and client.player_id is not None):
-                # Retém o resultado de quem sai no meio: terminou ->
-                # posição/tempo; não terminou (graça expirada, leave,
-                # corte) -> DNF com a distância alcançada. Sem isto
-                # ele simplesmente sumia dos resultados finais.
-                try:
-                    snap = room.race.snapshot()
-                    mine = next(
-                        (e for e in snap.get("players") or []
-                         if isinstance(e, dict)
-                         and e.get("id") == client.player_id), None)
-                except Exception:
-                    mine = None
-                if mine is not None and mine.get("finished"):
-                    room.finished_entries.setdefault(client.player_id, {
-                        "id": client.player_id, "name": client.name,
-                        "position": mine.get("position"),
-                        "time": room.finish_times.get(
-                            client.player_id,
-                            getattr(room.race, "time", None)),
-                        "dnf": False})
-                elif mine is not None:
-                    room.dnf_entries.setdefault(client.player_id, {
-                        "id": client.player_id, "name": client.name,
-                        "position": mine.get("position"),
-                        "time": None, "dnf": True,
-                        "distance": mine.get("distance")})
-                try:
-                    room.race.remove_player(client.player_id)
-                except Exception:
-                    log.exception("Erro ao remover jogador da corrida")
-            if room.host_id == client.player_id:
-                # Anfitrião saiu: o jogador mais antigo assume e todos
-                # recebem room_update (o cliente atualiza is_host dele).
-                room.host_id = (room.players[0].player_id
-                                if room.players else None)
-            if not room.players:
+            # Fila primeiro (fora de corrida), depois admin online.
+            promoted = self._promote_queued_locked(room)
+            self._ensure_admin_locked(room)
+            # Quem assistia quem saiu (ou alvo que virou inválido)
+            # passa a assistir o líder/promovido.
+            valid_ids = {p.player_id for p in room.players}
+            for spectator in room.spectators:
+                if spectator.spectating_id not in valid_ids:
+                    spectator.spectating_id = (
+                        self._default_target_locked(room))
+                    if spectator.spectating_id is not None:
+                        retargeted.append(spectator)
+            remaining = room.participants()
+            if not room.players and not room.spectators:
                 room.closed = True
                 delete_room = True
-            remaining = list(room.players)
+                remaining = []
+            elif not room.players:
+                if any(s.wants_player and not self._is_online(s)
+                       for s in room.spectators):
+                    # Fila offline em graça: sala espera a graça/TTL
+                    # (quem retomar promove). Vale também no meio
+                    # da corrida: a corrida abandonada volta p/ o
+                    # lobby e a vaga offline é preservada. Quem
+                    # está ONLINE na fila não é mais ejetado com
+                    # room_closed perdendo o lugar: no lobby
+                    # reaberto ele promove a jogador/admin na ordem
+                    # da fila (offline pulado, como sempre) e quem
+                    # não couber — ou é espectador voluntário —
+                    # fica na sala assistindo/na fila, sem perder
+                    # a vez p/ recém-chegado.
+                    if room.state == "racing":
+                        self._abandon_race_locked(room)
+                    promoted.extend(self._promote_queued_locked(room))
+                    self._ensure_admin_locked(room)
+                    valid_ids = {p.player_id for p in room.players}
+                    for spectator in room.spectators:
+                        if spectator.spectating_id not in valid_ids:
+                            spectator.spectating_id = (
+                                self._default_target_locked(room))
+                            if (spectator.spectating_id is not None
+                                    and self._is_online(spectator)
+                                    and spectator not in retargeted):
+                                retargeted.append(spectator)
+                    remaining = room.participants()
+                else:
+                    # Sem jogador e sem fila offline p/ preservar
+                    # (só espectador online/voluntário): fecha e
+                    # devolve quem assistia para a lista.
+                    room.closed = True
+                    delete_room = True
+                    orphaned_spectators = list(room.spectators)
+                    room.spectators.clear()
+                    room.host_id = None
+                    remaining = []
+            if delete_room:
+                if room.idle_timer is not None:
+                    room.idle_timer.cancel()
+                    room.idle_timer = None
+                if room.room_broadcast_timer is not None:
+                    room.room_broadcast_timer.cancel()
+                    room.room_broadcast_timer = None
+            else:
+                # Criador/responsável saiu: cota passa p/ quem ficou.
+                self._transfer_room_quota_locked(room)
+                self._touch_room_locked(room)
         if client.resume_timer is not None:
             client.resume_timer.cancel()
             client.resume_timer = None
         client.player_id = None
         client.ready = False
+        client.role = None
+        client.wants_player = False
+        client.spectating_id = None
         client.resume_token_hash = None
         client.prev_resume_token_hash = None
         client.prev_resume_id = None
         client.prev_resume_until = 0.0
         client.last_input_seq = None
         client.input = dict(_NEUTRAL_INPUT)
+        for spectator in orphaned_spectators:
+            if spectator.resume_timer is not None:
+                spectator.resume_timer.cancel()
+                spectator.resume_timer = None
+            spectator.room = None
+            spectator.player_id = None
+            spectator.role = None
+            spectator.wants_player = False
+            spectator.spectating_id = None
+            spectator.resume_token_hash = None
+            spectator.prev_resume_token_hash = None
+            spectator.prev_resume_id = None
+            spectator.prev_resume_until = 0.0
+            if self._is_online(spectator):
+                spectator.send({
+                    "type": "room_closed", "code": room.code,
+                    "reason": "players_left",
+                    "message": ("Todos os jogadores saíram e a sala "
+                                "foi encerrada. Volte à lista de "
+                                "partidas.")})
         if delete_room:
             with self._lock:
                 if self._rooms.get(room.code) is room:
                     del self._rooms[room.code]
-            log.info("Sala %s apagada (ficou vazia)", room.code)
-        elif remaining:
-            self._broadcast_room(room)
+            self._invalidate_room_list_cache()
+            log.info("Sala %s apagada (ficou sem jogadores)", room.code)
+        else:
+            self._announce_promotions(room, promoted, broadcast=False)
+            if remaining:
+                self._broadcast_room(room)
+                for spectator in retargeted:
+                    self._send_spectating(spectator, room,
+                                          reason="target_left")
 
     def _on_resume(self, client: _Client, message: dict) -> None:
         # Atômico contra abandon_resume (ver _resume_lock).
@@ -1886,6 +3646,8 @@ class KartServer:
         old = None
         matched_prev = False
         duplicate_live = False
+        promoted: list[_Client] = []
+        queue_position = None
         if room is not None and isinstance(player_id, str) \
                 and isinstance(token_raw, str) and token_raw:
             digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
@@ -1893,7 +3655,7 @@ class KartServer:
                 room = None  # vaga liberada de propósito: não ressuscita
             else:
                 with room.lock:
-                    for player in room.players:
+                    for player in room.participants():
                         if player.player_id != player_id:
                             continue
                         kind = _token_match(player, digest, resume_id)
@@ -1918,6 +3680,9 @@ class KartServer:
                         client.player_id = old.player_id
                         client.name = old.name
                         client.ready = old.ready
+                        client.role = old.role
+                        client.wants_player = old.wants_player
+                        client.spectating_id = old.spectating_id
                         # Sessão nova autenticada pelo token: zera o
                         # anti-replay, senão um cliente reiniciado (seq
                         # recomeçando do 1) teria os inputs ignorados até
@@ -1926,7 +3691,14 @@ class KartServer:
                         client.input = dict(_NEUTRAL_INPUT)
                         client.last_input_at = time.monotonic()
                         client.room = room
-                        room.players[room.players.index(old)] = client
+                        slot_list = (room.spectators
+                                     if old.role == "spectator"
+                                     else room.players)
+                        slot_list[slot_list.index(old)] = client
+                        if room.creator_id == client.player_id:
+                            # Responsável retomou de outro IP: a cota
+                            # de salas acompanha o endereço atual.
+                            room.creator_ip = self._client_ip(client)
                         # Conexão antiga perde a vaga na hora: o
                         # _disconnect dela vira no-op (guarda de
                         # pertinência em _remove_from_room) e ela é
@@ -1948,7 +3720,16 @@ class KartServer:
                         client.prev_resume_until = (
                             old.prev_resume_until if matched_prev else
                             self._idempotency_deadline())
+                        # Retomou online: fila é atendida (ele mesmo
+                        # pode promover se era o próximo e há vaga;
+                        # quem estava online à frente, antes dele) e
+                        # admin vago vai p/ jogador online, nunca
+                        # fica com offline.
+                        promoted = self._promote_queued_locked(room)
+                        self._ensure_admin_locked(room)
+                        queue_position = room.queue_position(client)
                         info = room.info()
+                        self._touch_room_locked(room)
                         is_host = client.player_id == room.host_id
                         snapshot = None
                         results = None
@@ -2004,12 +3785,25 @@ class KartServer:
         log.info("%s reconectou na sala %s", client.name, code)
         client.send({"type": "resumed", "code": code,
                      "player_id": client.player_id, "is_host": is_host,
+                     "is_admin": is_host, "role": client.role,
+                     "is_spectator": client.role == "spectator",
+                     "wants_player": client.wants_player,
+                     "queue_position": queue_position,
+                     "promoted": client in promoted,
+                     "spectating_id": client.spectating_id,
                      "name": client.name, "resume_token": new_token,
                      "reconnect_grace": self.reconnect_grace,
                      "reconnect_window": self.reconnect_window,
                      "version": PROTOCOL_VERSION, "room": info,
                      "state": state, "snapshot": snapshot,
                      "results": results, "dnf": dnf_list})
+        # Outros promovidos na retomada dele recebem role_changed;
+        # ele mesmo já sabe pelo resumed (role/promoted).
+        self._announce_promotions(
+            room, [p for p in promoted if p is not client],
+            broadcast=False)
+        if client.role == "spectator" and state == "racing":
+            self._send_spectating(client, room, reason="resumed")
         self._broadcast_room(room)
 
     def _is_abandoned(self, code: str, player_id: str,
@@ -2059,7 +3853,7 @@ class KartServer:
                 and isinstance(token_raw, str) and token_raw:
             digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
             with room.lock:
-                for player in room.players:
+                for player in room.participants():
                     if player.player_id != player_id:
                         continue
                     if _token_match(player, digest, resume_id) is not None:
@@ -2098,7 +3892,8 @@ class KartServer:
     def _expire_resume(self, room: _Room, client: _Client) -> None:
         """Graça acabou sem reconexão: remove de verdade (e migra host)."""
         with room.lock:
-            still = (client in room.players and not client.connected
+            still = (client in room.participants()
+                     and not client.connected
                      and client.room is room)
         if still and not self._stopping.is_set():
             log.info("Vaga de %s na sala %s expirou sem reconexão",
@@ -2114,7 +3909,7 @@ class KartServer:
             # Queda (não saída proposital: "leave" já removeu da sala):
             # guarda vaga, kart e anfitrião pelo período de graça.
             with room.lock:
-                held = client in room.players
+                held = client in room.participants()
                 if held:
                     client.connected = False
                     client.offline_since = time.monotonic()
@@ -2128,14 +3923,19 @@ class KartServer:
             if held:
                 with self._lock:
                     self._clients.discard(client)
+                self._release_client_ip(client)
                 client.close()
                 log.info("%s caiu da sala %s; vaga guardada por %.0fs",
                          client.name, room.code, self.reconnect_grace)
                 self._broadcast_room(room)
+                # Se quem caiu era da fila e há vaga, o próximo
+                # online promove já (offline não segura a vez).
+                self._promote_and_announce(room)
                 return
         self._remove_from_room(client)
         with self._lock:
             self._clients.discard(client)
+        self._release_client_ip(client)
         # Sem force: se há um erro final a caminho (versão/ociosidade),
         # a thread de envio entrega e fecha o socket em seguida.
         client.close()
