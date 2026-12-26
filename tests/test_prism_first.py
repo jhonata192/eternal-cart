@@ -183,6 +183,12 @@ class PrismFirstTest(unittest.TestCase):
             time.sleep(0.02)
         return predicate()
 
+    def fallback_spoke(self, log, tts, needle="espeak-ng"):
+        # Linux: comando falso grava no log. Windows: script .sh nao
+        # executa e o fallback que fala e o pyttsx3 falso (ordem
+        # prism -> accessible-output2 -> pyttsx3 -> espeak).
+        return needle in self.read(log) or bool(tts)
+
     def speak_opening(self, speech):
         # Primeira abertura: acessibilidade desligada, pergunta forçada.
         speech.set_enabled(False)
@@ -214,21 +220,23 @@ class PrismFirstTest(unittest.TestCase):
                         speech._backends.index("espeak"))
 
     def test_reader_prism_speaks_alone_no_fallback(self):
-        record = []
+        record, tts = [], []
         speech, log = self.make_speech(
             {"spd-say": 'echo "spd-say $@" >> @LOG@; sleep 2; exit 0',
              "espeak-ng": 'echo "espeak-ng $@" >> @LOG@; exit 0'},
-            prism=FakePrismModule([FakeBackend(record, name="Orca")]))
+            prism=FakePrismModule([FakeBackend(record, name="Orca")]),
+            pyttsx3_record=tts)
         self.speak_opening(speech)
         self.assertTrue(self.wait_for(lambda: bool(record)))
         time.sleep(0.4)
         self.assertEqual([k for k, _ in record], ["prism-output"])
         self.assertEqual(self.read(log), "")  # fallback nem acionado
+        self.assertEqual(tts, [])
         self.assertEqual(speech.backend_name, "prism")
         self.assertTrue(speech.prism_is_screen_reader)
 
     def test_engine_prism_speaking_confirmed_no_fallback(self):
-        record = []
+        record, tts = [], []
         backend = FakeBackend(
             record, name="Speech Dispatcher",
             features=FakeFeatures(reader=False, engine=True,
@@ -237,20 +245,23 @@ class PrismFirstTest(unittest.TestCase):
         speech, log = self.make_speech(
             {"spd-say": 'echo "spd-say $@" >> @LOG@; exit 0',
              "espeak-ng": 'echo "espeak-ng $@" >> @LOG@; exit 0'},
-            prism=FakePrismModule([backend]))
+            prism=FakePrismModule([backend]), pyttsx3_record=tts)
         self.speak_opening(speech)
         self.assertTrue(self.wait_for(lambda: speech._prism_verified))
         self.assertEqual(self.read(log), "")
+        self.assertEqual(tts, [])
         self.assertEqual(speech.backend_name, "prism")
 
     def test_unavailable_prism_falls_back_same_utterance(self):
+        tts = []
         speech, log = self.make_speech(
             {"spd-say": 'echo "spd-say $@" >> @LOG@; sleep 2; exit 0',
              "espeak-ng": 'echo "espeak-ng $@" >> @LOG@; exit 0'},
-            prism=FakePrismModule([ValueError("sem backend")]))
+            prism=FakePrismModule([ValueError("sem backend")]),
+            pyttsx3_record=tts)
         self.speak_opening(speech)
         self.assertTrue(self.wait_for(
-            lambda: "spd-say" in self.read(log)))
+            lambda: self.fallback_spoke(log, tts, "spd-say")))
         self.assertNotIn("espeak-ng", self.read(log))
 
     def test_mute_and_runtime_false_prism_fall_back(self):
@@ -260,28 +271,31 @@ class PrismFirstTest(unittest.TestCase):
                                                   engine=False)),
                 FakeBackend([], name="Orca",
                             features=FakeFeatures(runtime=False))):
+            tts = []
             speech, log = self.make_speech(
                 {"espeak-ng":
                  'echo "espeak-ng $@" >> @LOG@; exit 0'},
-                prism=FakePrismModule([backend]))
+                prism=FakePrismModule([backend]),
+                pyttsx3_record=tts)
             self.speak_opening(speech)
             self.assertTrue(self.wait_for(
-                lambda: "espeak-ng" in self.read(log)))
+                lambda: self.fallback_spoke(log, tts)))
             speech.shutdown()
 
     def test_prism_speak_failure_falls_back_and_is_dropped(self):
-        record = []
+        record, tts = [], []
         speech, log = self.make_speech(
             {"espeak-ng": 'echo "espeak-ng $@" >> @LOG@; exit 0'},
             prism=FakePrismModule(
-                [FakeBackend(record, fail=True)]))
+                [FakeBackend(record, fail=True)]),
+            pyttsx3_record=tts)
         self.speak_opening(speech)
         self.assertTrue(self.wait_for(
-            lambda: "espeak-ng" in self.read(log)))
+            lambda: self.fallback_spoke(log, tts)))
         self.assertNotIn("prism", speech._backends)
 
     def test_engine_volume_zero_is_detected_silence(self):
-        record = []
+        record, tts = [], []
 
         class ZeroVolumeBackend(FakeBackend):
             @property
@@ -299,22 +313,23 @@ class PrismFirstTest(unittest.TestCase):
             speaking=True)
         speech, log = self.make_speech(
             {"espeak-ng": 'echo "espeak-ng $@" >> @LOG@; exit 0'},
-            prism=FakePrismModule([backend]))
+            prism=FakePrismModule([backend]), pyttsx3_record=tts)
         self.speak_opening(speech)
         self.assertTrue(self.wait_for(
-            lambda: "espeak-ng" in self.read(log)))
+            lambda: self.fallback_spoke(log, tts)))
         self.assertEqual(record, [])  # nem tentou falar mudo
 
     def test_creation_failure_retries_prism_next_utterance(self):
-        record = []
+        record, tts = [], []
         speech, log = self.make_speech(
             {"espeak-ng": 'echo "espeak-ng $@" >> @LOG@; exit 0'},
             prism=FakePrismModule(
                 [ValueError("leitor fechado"),
-                 FakeBackend(record, name="NVDA")]))
+                 FakeBackend(record, name="NVDA")]),
+            pyttsx3_record=tts)
         self.speak_opening(speech)
         self.assertTrue(self.wait_for(
-            lambda: "espeak-ng" in self.read(log)))
+            lambda: self.fallback_spoke(log, tts)))
         self.assertIn("prism", speech._backends)  # não descartado
         speech.set_enabled(True)
         speech.speak(LONG_TEXT, priority="urgent", interrupt=True)
