@@ -150,6 +150,14 @@ class NetClient:
         self._input_seq = 0
         self._last_snapshot_seq: int | None = None
         self._resume_result: bool | None = None
+        # Graça de reconexão informada pelo servidor (room_created/
+        # joined/resumed). ``_grace_known`` distingue "servidor antigo
+        # não informou" de "servidor informou None = graça desligada":
+        # sem graça, tentar retomar por 25 s só atrasa o aviso de queda;
+        # com graça maior que 25 s, desistir aos 25 s é disconnected
+        # prematuro com a vaga ainda guardada no servidor.
+        self._reconnect_grace: float | None = None
+        self._grace_known = False
 
         self._socket: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -195,6 +203,8 @@ class NetClient:
             self._queue.clear()
         self._closing = False
         self._disconnect_notified = False
+        self._reconnect_grace = None
+        self._grace_known = False
         self.server_version = None
         self.resume_token = None
         self.latency_ms = None
@@ -259,6 +269,10 @@ class NetClient:
         Não enfileira mensagem de ``disconnected``: quem chamou já sabe
         que fechou.
         """
+        # Marca o fechamento ANTES do "leave": se esse envio falhar
+        # (socket já morto), a thread receptora não pode tratar a
+        # saída proposital como queda nem tentar reconectar.
+        self._closing = True
         # Saída proposital avisa o servidor ("leave") para liberar a
         # vaga na hora; só queda sem aviso entra no período de graça
         # de reconexão. Sem isso, fechar o jogo seguraria a sala.
@@ -267,7 +281,6 @@ class NetClient:
                 self._send({"type": "leave"})
             except NetError:
                 pass
-        self._closing = True
         self.connected = False
         self.reconnecting = False
         sock, self._socket = self._socket, None
@@ -510,10 +523,34 @@ class NetClient:
             try:
                 sock.sendall(data)
             except OSError:
-                self._mark_disconnected()
+                # NÃO enfileira "disconnected" aqui: quem decide entre
+                # reconectar (vaga em graça) e avisar a queda é só a
+                # thread receptora. Marcar disconnected num send que
+                # falhou fazia o jogo sair para o menu mesmo com a
+                # retomada automática prestes a funcionar (input a
+                # 20 Hz e ping de manutenção passam por aqui). Só
+                # derruba o transporte para acordar a receptora, que
+                # entra no fluxo reconnecting/reconnected/disconnected.
+                self._transport_dead(sock)
                 raise NetError(
                     "A conexão com o servidor caiu. "
                     "Tente conectar de novo.") from None
+
+    def _transport_dead(self, sock: socket.socket) -> None:
+        """Derruba um socket morto para a thread receptora acordar.
+
+        Não enfileira mensagem nenhuma e não mexe em ``connected``:
+        a receptora é a única dona da decisão reconnect/disconnected.
+        Socket que já não é o atual (troca de conexão/reconexão em
+        andamento) é ignorado, para um envio atrasado não derrubar a
+        conexão nova.
+        """
+        if sock is not self._socket:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
     def _receive_loop(self, sock: socket.socket) -> None:
         """Thread receptora: lê linhas JSON e enfileira cada mensagem.
@@ -564,10 +601,26 @@ class NetClient:
         if not (self._host and self.room_code and self.player_id
                 and self.resume_token):
             return None
+        if self._grace_known and not self._reconnect_grace:
+            return None  # servidor sem graça: retomada é impossível
+        # Qualquer "disconnected" já na fila é prematuro por definição
+        # (ainda vamos tentar retomar): descarta para o jogo não sair
+        # para o menu antes do "reconnected".
+        with self._condition:
+            self._queue = deque(
+                m for m in self._queue if m.get("type") != "disconnected")
+            self._disconnect_notified = False
         self.connected = False
         self.reconnecting = True
         self._enqueue({"type": "reconnecting"})
-        deadline = time.monotonic() + _RECONNECT_MAX_SECONDS
+        # Prazo segue a graça do servidor (+ folga p/ a detecção dele
+        # ser posterior à nossa); servidor antigo sem o campo mantém
+        # o teto histórico. Recusa explícita do servidor encerra antes.
+        if self._grace_known and self._reconnect_grace:
+            budget = self._reconnect_grace + 2.0
+        else:
+            budget = _RECONNECT_MAX_SECONDS
+        deadline = time.monotonic() + budget
         delay = 0.5
         try:
             while not self._closing and time.monotonic() < deadline:
@@ -609,6 +662,14 @@ class NetClient:
                             self._handle_line(line)
                     if self._resume_result:
                         self._last_ping_at = time.monotonic()
+                        # Retomada deu certo: uma queda futura tem de
+                        # avisar de novo, e nenhum "disconnected" velho
+                        # pode chegar ao jogo depois do "reconnected".
+                        with self._condition:
+                            self._queue = deque(
+                                m for m in self._queue
+                                if m.get("type") != "disconnected")
+                            self._disconnect_notified = False
                         self._enqueue({"type": "reconnected",
                                        "latency_ms": self.latency_ms})
                         return sock, buffer
@@ -725,6 +786,16 @@ class NetClient:
         self.snapshot = snapshot
         self._apply_track_fields(snapshot)
 
+    def _apply_grace(self, message: dict) -> None:
+        """Guarda a graça de reconexão informada pelo servidor."""
+        if "reconnect_grace" not in message:
+            return  # servidor antigo: mantém o comportamento histórico
+        grace = message.get("reconnect_grace")
+        self._grace_known = True
+        self._reconnect_grace = (
+            float(grace) if isinstance(grace, (int, float))
+            and not isinstance(grace, bool) and grace > 0 else None)
+
     def _update_state(self, message: dict) -> None:
         """Atualiza os atributos públicos a partir de uma mensagem."""
         kind = message.get("type")
@@ -768,6 +839,7 @@ class NetClient:
                 self.is_host = bool(message["is_host"])
             if isinstance(message.get("resume_token"), str):
                 self.resume_token = message["resume_token"]
+            self._apply_grace(message)
             if isinstance(message.get("room"), dict):
                 self._apply_room(message["room"])
             if isinstance(message.get("snapshot"), dict):
@@ -785,6 +857,7 @@ class NetClient:
                 self.server_version = version
             if isinstance(message.get("resume_token"), str):
                 self.resume_token = message["resume_token"]
+            self._apply_grace(message)
             if isinstance(message.get("room"), dict):
                 self._apply_room(message["room"])
         elif kind == "room_update":

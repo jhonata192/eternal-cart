@@ -226,6 +226,82 @@ class ResilienceTest(unittest.TestCase):
             self.assertTrue(server_side.input["accelerate"])
             self.assertFalse(server_side.input["brake"])
 
+    def test_send_failure_does_not_enqueue_disconnected(self):
+        # B1: input/ping que falham num socket morto não podem avisar
+        # "disconnected" antes de a thread receptora tentar retomar a
+        # vaga em graça -- era isso que jogava o jogador para o menu
+        # mesmo com a reconexão automática funcionando.
+        client = NetClient()
+        client.connected = True
+        client.room_code = "ABCD"
+        client.player_id = "abc"
+        client.resume_token = "token"
+
+        class DeadSock:
+            def __init__(self):
+                self.shutdown_called = False
+
+            def sendall(self, data):
+                raise BrokenPipeError
+
+            def shutdown(self, how):
+                self.shutdown_called = True
+
+        dead = DeadSock()
+        client._socket = dead
+        self.assertFalse(client.send_input(0.0, True, False, False))
+        self.assertTrue(dead.shutdown_called)  # acorda a receptora
+        self.assertEqual(list(client._queue), [])
+        self.assertFalse(client._disconnect_notified)
+
+    def test_no_disconnected_before_reconnected_while_sending(self):
+        # B1 integração: martelar input durante a queda/reconexão não
+        # gera disconnected antes (nem depois) do reconnected.
+        host, guest, _code = self.make_room()
+        host.poll()
+        guest.poll()
+        self.drop_connection(guest)
+        messages = []
+        def tick():
+            guest.send_input(0.0, True, False, False)
+            messages.extend(guest.poll())
+            host.poll()
+        ok = wait_until(
+            lambda: any(m.get("type") == "reconnected" for m in messages),
+            timeout=10.0, tick=tick)
+        self.assertTrue(ok, messages)
+        types = [m.get("type") for m in messages]
+        self.assertNotIn("disconnected", types)
+        self.assertLess(types.index("reconnecting"),
+                        types.index("reconnected"))
+
+    def test_server_without_grace_disconnects_promptly(self):
+        # Graça desligada no servidor: nada de tentar retomar por
+        # 25 s; o disconnected chega logo após a queda.
+        self.server.stop()
+        self.server = KartServer(host=HOST, port=0, reconnect_grace=None)
+        self.server.start()
+        host, guest, _code = self.make_room()
+        self.assertTrue(guest._grace_known)
+        self.assertIsNone(guest._reconnect_grace)
+        guest.poll()
+        self.drop_connection(guest)
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(guest.poll()),
+                     any(m.get("type") == "disconnected"
+                         for m in messages))[1],
+            timeout=4.0)
+        self.assertTrue(ok, messages)
+        self.assertFalse(any(m.get("type") == "reconnecting"
+                             for m in messages))
+
+    def test_grace_value_from_server_is_stored(self):
+        host, guest, _code = self.make_room()
+        self.assertTrue(host._grace_known)
+        self.assertEqual(host._reconnect_grace, 6.0)
+        self.assertEqual(guest._reconnect_grace, 6.0)
+
 
 if __name__ == "__main__":
     unittest.main()
