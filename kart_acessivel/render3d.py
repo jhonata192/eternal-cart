@@ -1065,28 +1065,42 @@ WHEEL_LAYOUT = (
 
 
 def build_item_box_mesh(detail=True):
-    """Caixa de item: cubo dourado com moldura e núcleo brilhante.
+    """Caixa de item legivel (v15): cubo marinho/dourado com "?".
 
-    ``detail=False`` é a versão de longe (sem as 12 vigas da moldura).
+    Antes era um dado amarelo ilegive a distancia. Agora: paineis
+    marinho com moldura dourada grossa, nucleo ciano emissivo e
+    "?" branco em quads nas faces traseira/dianteira; o overlay
+    2D reforca o "?" com disco escuro e halo.
     """
     b = _Builder("caixa-de-item")
-    b.box((0, 0, 0), (0.9, 0.9, 0.9), (255, 176, 0), "caixa")
+    b.box((0, 0, 0), (0.96, 0.96, 0.96), (14, 26, 64), "caixa")
     if not detail:
-        b.box((0, 0, 0), (0.7, 0.7, 0.7), (0, 186, 255), "nucleo",
+        b.box((0, 0, 0), (0.72, 0.72, 0.72), (0, 186, 255), "neon",
               yaw=math.radians(45), pitch=math.radians(20))
+        for zside in (-0.5, 0.5):
+            _quad_rear(b, 0, 0.14, zside, 0.4, 0.14, _WHITE, "placa")
+            _quad_rear(b, 0.14, -0.02, zside, 0.14, 0.3, _WHITE, "placa")
+            _quad_rear(b, 0, -0.3, zside, 0.15, 0.15, _GOLD, "neon")
         return b.mesh
-    frame = (255, 246, 214)
-    edge = 0.5
+    frame = (255, 196, 0)
+    edge = 0.52
     for sx in (-1, 1):
         for sy in (-1, 1):
-            b.box((sx * edge, sy * edge, 0), (0.16, 0.16, 1.1),
+            b.box((sx * edge, sy * edge, 0), (0.17, 0.17, 1.14),
                   frame, "moldura")
-            b.box((sx * edge, 0, sy * edge), (0.16, 1.1, 0.16),
+            b.box((sx * edge, 0, sy * edge), (0.17, 1.14, 0.17),
                   frame, "moldura")
-            b.box((0, sx * edge, sy * edge), (1.1, 0.16, 0.16),
+            b.box((0, sx * edge, sy * edge), (1.14, 0.17, 0.17),
                   frame, "moldura")
-    b.box((0, 0, 0), (0.8, 0.8, 0.8), (0, 170, 255), "nucleo",
+    b.box((0, 0, 0), (0.78, 0.78, 0.78), (0, 186, 255), "neon",
           yaw=math.radians(45), pitch=math.radians(20))
+    for zside in (-0.5, 0.5):
+        # "?" em tres tracos + ponto, branco sobre marinho.
+        _quad_rear(b, -0.02, 0.24, zside, 0.42, 0.15, _WHITE, "placa")
+        _quad_rear(b, 0.16, 0.08, zside, 0.15, 0.3, _WHITE, "placa")
+        _quad_rear(b, 0.02, -0.08, zside, 0.3, 0.14, _WHITE, "placa")
+        _quad_rear(b, 0.02, -0.2, zside, 0.14, 0.16, _WHITE, "placa")
+        _quad_rear(b, 0.02, -0.38, zside, 0.16, 0.16, _GOLD, "neon")
     return b.mesh
 
 
@@ -2924,13 +2938,23 @@ class Renderer3D:
                     bob = 0.0 if reduce_motion else \
                         math.sin(now * 2.4 + lateral * 3.0) * 0.13
                     origin = frame.point(lateral * ROAD_HALF_WIDTH,
-                                         1.18 + bob)
+                                         1.32 + bob)
+                    # Brilho no chao sob a caixa: marca o alvo a
+                    # distancia, mesmo com a caixa ainda pequena.
+                    glow = [frame.point(
+                        lateral * ROAD_HALF_WIDTH
+                        + math.cos(step / 10 * math.tau) * 1.15,
+                        0.035, math.sin(step / 10 * math.tau) * 1.15)
+                        for step in range(10)]
+                    batch.add_world_polygon(glow, (255, 196, 0),
+                                            depth_bias=-0.44,
+                                            emissive=True)
                     yaw = 0.6 if reduce_motion else now * 1.9 + lateral
                     pitch = 0.3 if reduce_motion else \
                         math.sin(now * 1.7 + lateral * 2.0) * 0.35
-                    # Caixa maior (1,3x): lê como item, não como dado.
+                    # Caixa maior (1,55x, v15): le como item de longe.
                     basis = _basis_from_rotation(frame, yaw=yaw,
-                                                 pitch=pitch, scale=1.32)
+                                                 pitch=pitch, scale=1.55)
                     matrix, translation = _instance_matrix(
                         batch.camera, *basis, origin)
                     box_detail = (quality or {}).get("box_detail", 95.0)
@@ -3121,15 +3145,20 @@ class Renderer3D:
             if projected is None:
                 continue
             x, y, depth = projected
-            size = int(_clamp(camera.focal * 1.3 / depth, 0, 92))
-            if size < 20 or not (-40 < x < width + 40 and -40 < y < height):
+            size = int(_clamp(camera.focal * 1.7 / depth, 0, 118))
+            if size < 16 or not (-40 < x < width + 40 and -40 < y < height):
                 continue
-            # Halo suave atrás da caixa (lê como brilho de item).
-            halo_r = int(size * 0.95)
+            # Halo + disco marinho atras do "?" (contraste sempre).
+            halo_r = int(size * 1.05)
             halo = pygame.Surface((halo_r * 2, halo_r * 2),
                                   pygame.SRCALPHA)
-            pygame.draw.circle(halo, (255, 210, 60, 46),
+            pygame.draw.circle(halo, (255, 210, 60, 58),
                                (halo_r, halo_r), halo_r)
+            pygame.draw.circle(halo, (8, 14, 38, 205),
+                               (halo_r, halo_r), int(size * 0.52))
+            pygame.draw.circle(halo, (255, 196, 0, 255),
+                               (halo_r, halo_r), int(size * 0.52),
+                               max(2, size // 22))
             surface.blit(halo, (x - halo_r, y - halo_r))
             font = self._font(pygame, size)
             if font is None:
