@@ -404,7 +404,7 @@ class _Builder:
 
     def cylinder(self, center, radius, height, color, material="cilindro",
                  axis=(0.0, 1.0, 0.0), segments=10, cap_color=None,
-                 radius_top=None, phase=0.0):
+                 radius_top=None, phase=0.0, caps=True):
         axis, u, v = self._basis(axis)
         r_top = radius if radius_top is None else radius_top
         half = height / 2
@@ -421,8 +421,10 @@ class _Builder:
             nxt = (i + 1) % segments
             faces.append(((i, nxt, segments + nxt, segments + i),
                           color, material))
-        faces.append((tuple(reversed(range(segments))), cap, material))
-        faces.append((tuple(range(segments, 2 * segments)), cap, material))
+        if caps:
+            faces.append((tuple(reversed(range(segments))), cap, material))
+            faces.append((tuple(range(segments, 2 * segments)), cap,
+                          material))
         self._push(points, faces)
         return self
 
@@ -593,6 +595,14 @@ def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True,
     b.cylinder((0, 0, 0), radius, width, _TIRE, "pneu",
                axis=(1, 0, 0), segments=segments, cap_color=(38, 38, 46),
                phase=phase)
+    if lod < 2:
+        # Faixa de borracha colorida no centro da banda (v13): de
+        # trás, o pneu era um bloco preto sem leitura; a faixa no
+        # acento do piloto (dourada no jogador) quebra o bloco e
+        # separa a roda do asfalto sem depender só de luminância.
+        b.cylinder((0, 0, 0), radius * 1.012, width * 0.30, accent,
+                   "pneu-faixa", axis=(1, 0, 0), segments=segments,
+                   phase=phase, caps=False)
     if lod >= 2:
         # Longe: só pneu + cubo em quad (a calota some no pixel).
         for side in (-1, 1):
@@ -795,10 +805,11 @@ def _paint_pattern(b, color_index, lod):
         decal()
 
 
-def _helmet_pattern(b, color_index, outline, lod):
+def _helmet_pattern(b, color_index, outline, lod, band_color=None):
     """Desenho do capacete: faixa(s) + banda traseira por piloto."""
     index = color_index % 10
-    band_color = _PATTERN_COLORS[index]
+    if band_color is None:
+        band_color = _PATTERN_COLORS[index]
     # Banda em volta da parte de trás do capacete (quads tangentes).
     count = (5, 4, 2)[lod]
     for i in range(count):
@@ -845,7 +856,24 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
     body = tuple(color[:3])
     body_dark = _shade(body, 0.62)
     accent = _GOLD if color_index % len(_kart_colors()) == 0 else _WHITE
-    suit = _blend(body, _WHITE, 0.25)
+    # Identidade v13 (print da corrida julgado sem aliviar): antes
+    # capacete, macacão e carroceria eram a MESMA cor do piloto e
+    # o kart lia como um bloco monocromático de trás. Agora, como
+    # na cena hero e no logo, o capacete é claro com banda/faixa
+    # na cor do piloto escurecida (legível até no kart amarelo) e
+    # o macacão é a cor do piloto levada ao azul-marinho — três
+    # massas separadas por luminância, não só por matiz. Kart de
+    # carroceria quase branca inverte: capacete marinho, banda
+    # branca, para não fundir com a carroceria.
+    body_lum = 0.299 * body[0] + 0.587 * body[1] + 0.114 * body[2]
+    if body_lum > 205:
+        helmet = (24, 32, 64)
+        band = _WHITE
+    else:
+        helmet = _WHITE
+        band = _shade(body, 0.72)
+    suit = _blend(body, (16, 20, 40), 0.62)
+    wing = (20, 24, 38)  # aerofólio carbono, não placa da cor do kart
     outline = tuple(outline[:3]) if outline else (16, 18, 28)
     if number is None:
         number = color_index % 10 + 1
@@ -860,16 +888,16 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         b.box((0, 0.44, -0.08), (1.64, 0.4, 1.25), body, "carroceria")
         b.tapered_box((0, 0.58, -1.05), (1.02, 0.5), (0.86, 0.42), 0.48,
                       body, "carroceria")
-        b.box((0, 1.18, -1.22), (1.5, 0.08, 0.44), body, "aerofolio",
+        b.box((0, 1.18, -1.22), (1.5, 0.08, 0.44), wing, "aerofolio",
               pitch=math.radians(-10))
         b.box((0, 0.96, -0.5), (0.56, 0.66, 0.36), suit, "macacao",
               pitch=math.radians(10))
-        b.sphere((0, 1.42, -0.56), 0.35, body, "capacete",
+        b.sphere((0, 1.42, -0.56), 0.35, helmet, "capacete",
                  segments=6, rings=3, scale=(0.94, 1.02, 1.05))
         _quad_rear(b, 0, 1.46, -0.2, 0.42, 0.18, (14, 22, 40), "viseira")
         _number_plate(b, number, outline, lod)
         _paint_pattern(b, color_index, lod)
-        _helmet_pattern(b, color_index, outline, lod)
+        _helmet_pattern(b, color_index, outline, lod, band_color=band)
     else:
         # Chassi e carroceria, com contorno nas arestas que a câmera vê.
         b.box((0, 0.26, 0), (1.12, 0.16, 2.25), _DARK, "chassi")
@@ -902,9 +930,13 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
             b.box((side * 0.4, 0.92, -1.2), (0.08, 0.42, 0.1),
                   _DARK, "suporte-aerofolio")
             b.box((side * 0.74, 1.1, -1.22), (0.06, 0.36, 0.52),
-                  outline, "contorno")
-        b.box((0, 1.18, -1.22), (1.5, 0.08, 0.44), body, "aerofolio",
+                  accent, "aerofolio-ponta")
+        b.box((0, 1.18, -1.22), (1.5, 0.08, 0.44), wing, "aerofolio",
               pitch=math.radians(-10))
+        # Filete do acento na borda traseira do aerofólio: a asa
+        # carbono ganha leitura de peça, não de placa solta.
+        b.box((0, 1.20, -1.42), (1.5, 0.05, 0.07), accent,
+              "aerofolio-filete", pitch=math.radians(-10))
 
         # Piloto: pernas, tronco, braços, capacete.
         for side in (-1, 1):
@@ -920,6 +952,10 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
                       suit, "macacao", pitch=math.radians(10))
         b.box((0, 1.02, -0.28), (0.4, 0.44, 0.05), accent, "faixa",
               pitch=math.radians(10))
+        # Faixa vertical nas costas (o que a câmera atrás vê):
+        # separa o tronco escuro do banco, também escuro.
+        b.box((0, 1.0, -0.71), (0.17, 0.52, 0.04), accent,
+              "faixa-costas", pitch=math.radians(10))
         if lod == 0:
             b.torus((0, 0.9, 0.12), 0.24, 0.04, _DARK, "volante",
                     axis=(0, 0.42, 0.91), segments=8, tube_segments=4)
@@ -927,23 +963,27 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
                        "coluna-direcao", axis=(0, 0.42, 0.91), segments=6)
         # Capacete (esfera com enrolamento corrigido) + viseira à
         # frente; o desenho do piloto entra por cima.
-        b.sphere((0, 1.42, -0.56), 0.35, body, "capacete",
+        b.sphere((0, 1.42, -0.56), 0.35, helmet, "capacete",
                  segments=9 if lod == 0 else 8,
                  rings=5 if lod == 0 else 4, scale=(0.94, 1.02, 1.05))
         b.box((0, 1.46, -0.2), (0.42, 0.18, 0.12), (14, 22, 40),
               "viseira", pitch=math.radians(-8))
         _paint_pattern(b, color_index, lod)
-        _helmet_pattern(b, color_index, outline, lod)
+        _helmet_pattern(b, color_index, outline, lod, band_color=band)
 
     if include_wheels:
         rear = build_wheel_mesh(0.42, 0.34, accent, lod=lod)
         front = build_wheel_mesh(0.34, 0.28, accent, lod=lod)
+        # A faixa do pneu (LOD<2) tem raio 1,012x: a roda sobe o
+        # excedente para a faixa tocar o chão sem afundar nele.
+        lift_r = 0.42 * 0.012 if lod < 2 else 0.0
+        lift_f = 0.34 * 0.012 if lod < 2 else 0.0
         return merge_meshes([
             (b.mesh, (0, 0, 0), 0.0),
-            (rear, (-0.8, 0.42, -0.84), 0.0),
-            (rear, (0.8, 0.42, -0.84), 0.0),
-            (front, (-0.74, 0.34, 0.84), 0.0),
-            (front, (0.74, 0.34, 0.84), 0.0),
+            (rear, (-0.8, 0.42 + lift_r, -0.84), 0.0),
+            (rear, (0.8, 0.42 + lift_r, -0.84), 0.0),
+            (front, (-0.74, 0.34 + lift_f, 0.84), 0.0),
+            (front, (0.74, 0.34 + lift_f, 0.84), 0.0),
         ], name="kart")
     return b.mesh
 
@@ -2805,13 +2845,18 @@ class Renderer3D:
         basis = _basis_from_rotation(frame, yaw=yaw, roll=roll)
         right, up, forward = basis
         # Sombra de contato sobre o chão local (asfalto ou escape).
-        shadow = []
-        for step in range(10):
-            angle = -step / 10 * math.tau
-            shadow.append(frame.point(
-                lateral_m + math.cos(angle) * 1.05,
-                ground + 0.03, math.sin(angle) * 1.5))
-        batch.add_world_polygon(shadow, (30, 32, 40), depth_bias=-0.75)
+        # v13: duas elipses aninhadas (halo + núcleo) bem mais
+        # escuras que o asfalto — a elipse única (30,32,40) tinha
+        # quase a luminância da pista e o kart flutuava no print.
+        for rx, rz, tone in ((1.18, 1.66, (34, 36, 46)),
+                             (0.98, 1.42, (14, 15, 22))):
+            shadow = []
+            for step in range(10):
+                angle = -step / 10 * math.tau
+                shadow.append(frame.point(
+                    lateral_m + math.cos(angle) * rx,
+                    ground + 0.03, math.sin(angle) * rz))
+            batch.add_world_polygon(shadow, tone, depth_bias=-0.75)
         mesh = self._kart_mesh(color_index, lod, colors, outline)
         matrix, translation = _instance_matrix(batch.camera, *basis, origin)
         # Viés: o kart desenha depois do quad de terreno vizinho, cuja
@@ -2822,6 +2867,8 @@ class Renderer3D:
         wheel_steer = _clamp(steer, -1.0, 1.0) * 0.42 \
             if kart["is_player"] else frame.curve * 0.3
         for wx, wy, wz, radius, width, is_front in WHEEL_LAYOUT:
+            if lod < 2:
+                wy += radius * 0.012  # faixa do pneu toca o chão
             wheel_origin = _add(origin, _add(_scale(right, wx),
                                              _add(_scale(up, wy),
                                                   _scale(forward, wz))))

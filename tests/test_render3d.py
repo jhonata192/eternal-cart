@@ -276,10 +276,18 @@ class TestRenderHeadless(unittest.TestCase):
 
     def test_player_kart_is_visible_in_foreground(self):
         surface, _stats = self.render(_view(self.tracks[0]))
+        # Identidade v13: o kart do jogador não é mais um bloco
+        # ciano (capacete claro, macacão escuro, aerofólio
+        # carbono); a prova de primeiro plano é ciano da
+        # carroceria + dourado do acento, mesmo limiar.
         cyan = self.count_color(
             surface, lambda c: c[2] > 150 and c[1] > 90 and c[0] < 90,
             region=(180, 250, 460, 450))
-        self.assertGreater(cyan, 120)
+        gold = self.count_color(
+            surface, lambda c: c[0] > 170 and 110 < c[1] < 220
+            and c[2] < 90,
+            region=(180, 250, 460, 450))
+        self.assertGreater(cyan + gold, 120)
 
     def test_opponent_shield_boost_spin_and_oil_change_image(self):
         base, _ = self.render(_view(self.tracks[0]))
