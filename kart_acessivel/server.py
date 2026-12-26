@@ -406,8 +406,13 @@ class _Client:
             self._shutdown_socket()
         return False
 
-    def send_error(self, text: str) -> bool:
-        return self.send({"type": "error", "message": text})
+    def send_error(self, text: str, code: str | None = None) -> bool:
+        message = {"type": "error", "message": text}
+        if code:
+            # Código estável p/ o cliente decidir sem depender do
+            # texto (ex.: parar de tentar retomar vs. aguardar).
+            message["code"] = code
+        return self.send(message)
 
     def send_and_close(self, message: dict) -> bool:
         """Envia uma última mensagem (ex.: erro de versão) e fecha depois.
@@ -717,6 +722,11 @@ class KartServer:
                 break  # socket fechado pelo stop()
             with self._lock:
                 full = len(self._clients) >= self.max_connections
+                if not full:
+                    # Reserva a vaga já sob o lock: conferir e só
+                    # adicionar depois deixava uma rajada de conexões
+                    # passar do limite.
+                    self._clients.add(sock)  # placeholder, trocado abaixo
             if full:
                 # Recusa com explicação, sem criar thread nem sala.
                 try:
@@ -741,6 +751,7 @@ class KartServer:
             _enable_keepalive(sock)
             client = _Client(sock, addr, send_timeout=self.send_timeout)
             with self._lock:
+                self._clients.discard(sock)
                 self._clients.add(client)
             threading.Thread(target=self._client_loop, args=(client,),
                              name=f"kart-client-{addr}", daemon=True).start()
@@ -844,11 +855,11 @@ class KartServer:
         # Handshake de versão: quem informa a versão precisa estar na
         # mesma do servidor; quem não informa é cliente antigo da mesma
         # versão 1 e continua aceito.
-        if message["type"] in ("create_room", "join_room") \
+        if message["type"] in ("create_room", "join_room", "resume") \
                 and "version" in message \
                 and not _version_ok(message.get("version")):
             client.send_and_close(
-                {"type": "error",
+                {"type": "error", "code": "version_mismatch",
                  "message": _version_error(message.get("version"))})
             return
         handler = {
@@ -875,7 +886,7 @@ class KartServer:
     def _on_hello(self, client: _Client, message: dict) -> None:
         if not _version_ok(message.get("version")):
             client.send_and_close(
-                {"type": "error",
+                {"type": "error", "code": "version_mismatch",
                  "message": _version_error(message.get("version"))})
             return
         client.protocol_version = PROTOCOL_VERSION
@@ -1625,7 +1636,9 @@ class KartServer:
                     room.finished_entries.setdefault(client.player_id, {
                         "id": client.player_id, "name": client.name,
                         "position": mine.get("position"),
-                        "time": room.finish_times.get(client.player_id),
+                        "time": room.finish_times.get(
+                            client.player_id,
+                            getattr(room.race, "time", None)),
                         "dnf": False})
                 elif mine is not None:
                     room.dnf_entries.setdefault(client.player_id, {
@@ -1678,12 +1691,6 @@ class KartServer:
         if client.room is not None:
             client.send_error("Você já está em uma sala.")
             return
-        wait = self._join_lockout_wait(client)
-        if wait > 0:
-            client.send_error(
-                "Muitas tentativas inválidas. "
-                f"Aguarde {math.ceil(wait)} segundos e tente de novo.")
-            return
         code_raw = message.get("code")
         code = code_raw.strip().upper() if isinstance(code_raw, str) else ""
         player_id = message.get("player_id")
@@ -1711,7 +1718,11 @@ class KartServer:
                     client.player_id = old.player_id
                     client.name = old.name
                     client.ready = old.ready
-                    client.last_input_seq = old.last_input_seq
+                    # Sessão nova autenticada pelo token: zera o
+                    # anti-replay, senão um cliente reiniciado (seq
+                    # recomeçando do 1) teria os inputs ignorados até
+                    # passar do seq antigo -- kart neutro por minutos.
+                    client.last_input_seq = None
                     client.input = dict(_NEUTRAL_INPUT)
                     client.last_input_at = time.monotonic()
                     client.room = room
@@ -1748,11 +1759,22 @@ class KartServer:
             with self._lock:
                 self._clients.discard(old)
         if old is None:
+            # Token correto nunca é bloqueado pelo lockout (um
+            # impostor no mesmo IP não pode travar o dono fora da
+            # própria vaga até a graça expirar); tentativa errada
+            # continua contando/limitada como no join.
+            wait = self._join_lockout_wait(client)
+            if wait > 0:
+                client.send_error(
+                    "Muitas tentativas inválidas. "
+                    f"Aguarde {math.ceil(wait)} segundos e tente "
+                    "de novo.", code="rate_limited")
+                return
             self._record_join_failure(client)
             client.send_error(
                 "Não foi possível retomar sua vaga: ela pode ter "
                 "expirado ou o código/token não conferem. Entre na "
-                "sala de novo com o código.")
+                "sala de novo com o código.", code="resume_expired")
             return
         client.join_failures.clear()
         log.info("%s reconectou na sala %s", client.name, code)

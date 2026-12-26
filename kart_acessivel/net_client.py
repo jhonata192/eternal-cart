@@ -807,7 +807,8 @@ class NetClient:
                     self._socket = None
             return None
         finally:
-            self.reconnecting = False
+            if generation == self._generation:
+                self.reconnecting = False
 
     def _enqueue(self, message: dict) -> None:
         """Enfileira com teto: descarta os ``state`` mais antigos."""
@@ -1022,8 +1023,14 @@ class NetClient:
                     self._apply_snapshot(message["snapshot"])
         elif kind == "error":
             self.last_error = str(message.get("message") or "")
-            if self.reconnecting and "retomar" in self.last_error:
-                self._resume_result = False
+            if self.reconnecting:
+                # Código estável do servidor; texto só como reserva
+                # para servidor antigo. rate_limited NÃO encerra a
+                # retomada: continua tentando dentro da graça.
+                code = message.get("code")
+                if code in ("resume_expired", "version_mismatch") or (
+                        code is None and "retomar" in self.last_error):
+                    self._resume_result = False
 
     def _mark_disconnected(self) -> None:
         """Marca a queda e enfileira ``disconnected`` uma única vez."""

@@ -657,6 +657,74 @@ class ResilienceTest(unittest.TestCase):
         names = [p["name"] for p in host.room["players"]]
         self.assertEqual(sorted(names), ["Ana", "Calado"])
 
+    def test_resume_wrong_version_is_rejected_with_code(self):
+        host, guest, code = self.make_room()
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest.player_id,
+                    "resume_token": guest.resume_token, "version": 999})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "error", reply)
+        self.assertEqual(reply.get("code"), "version_mismatch")
+
+    def test_correct_token_resume_bypasses_join_lockout(self):
+        # Impostor erra o token e estoura o limite do IP; o dono, com
+        # o token correto, ainda retoma (senão o lockout de 60 s
+        # trancava o dono fora até a graça de 30 s expirar).
+        self.server.stop()
+        self.server = KartServer(host=HOST, port=0, reconnect_grace=20.0,
+                                 join_failure_limit=1,
+                                 join_ip_failure_limit=1)
+        self.server.start()
+        host, guest, code = self.make_room()
+        token, guest_id = guest.resume_token, guest.player_id
+        guest.resume_token = None
+        self.drop_connection(guest)
+        time.sleep(0.3)
+        impostor = self.connect()
+        impostor._send({"type": "resume", "code": code,
+                        "player_id": guest_id,
+                        "resume_token": "errado", "version": 1})
+        reply = impostor.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply.get("code"), "resume_expired", reply)
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "version": 1})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        self.assertEqual(back.player_id, guest_id)
+
+    def test_input_seq_resets_on_resume(self):
+        # Cliente reiniciado retoma com seq do 1: input não pode ser
+        # ignorado pelo anti-replay da sessão antiga.
+        host, guest, code = self.make_room()
+        token, guest_id = guest.resume_token, guest.player_id
+        guest._send({"type": "input", "seq": 1000, "steer": 0.0,
+                     "accelerate": False, "brake": True,
+                     "use_item": False})
+        time.sleep(0.2)
+        guest.resume_token = None
+        self.drop_connection(guest)
+        time.sleep(0.3)
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "version": 1})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        back._send({"type": "input", "seq": 1, "steer": 0.0,
+                    "accelerate": True, "brake": False,
+                    "use_item": False})
+        time.sleep(0.2)
+        with self.server._lock:
+            room = next(iter(self.server._rooms.values()))
+        with room.lock:
+            server_side = next(p for p in room.players
+                               if p.player_id == guest_id)
+            self.assertTrue(server_side.input["accelerate"])
+            self.assertFalse(server_side.input["brake"])
+
 
 if __name__ == "__main__":
     unittest.main()
