@@ -735,7 +735,7 @@ class MusicAndDuckingTest(unittest.TestCase):
         self.assertLess(MUSIC_GAIN["menu"], MUSIC_GAIN["intro"])
         # RMS real dos arquivos: título -15,6, corrida ~-20,0,
         # resultado -17,8 dB; ganhos recolocam abertura ~-19,5,
-        # menu ~-23,6, corrida ~-25,2 e resultado ~-20,5 dB RMS no
+        # menu ~-23,6, corrida ~-28 LUFS e resultado ~-20,5 dB RMS no
         # canal -- audível sem competir com a voz/orientação.
         self.assertGreaterEqual(MUSIC_GAIN["menu"], 0.25)
         self.assertLess(MUSIC_GAIN["race"], MUSIC_GAIN["intro"])
@@ -1568,8 +1568,12 @@ class StudioRejudgment65Test(unittest.TestCase):
             _ENGINE_CHANNEL_LEVEL, _ENGINE_KART_LAYER_GAIN,
             SOUND_TARGET_RMS_DB as T)
 
-        self.assertLessEqual(_ENGINE_CHANNEL_LEVEL, 0.45)
-        self.assertAlmostEqual(_ENGINE_KART_LAYER_GAIN, 0.70)
+        # Canal medido: composto normalizado a -14,5 dB RMS x
+        # nível 0,50 = -20,5 dB RMS na máxima, abaixo da
+        # orientação e acima da música de corrida (~-28 LUFS).
+        self.assertLessEqual(_ENGINE_CHANNEL_LEVEL, 0.55)
+        # Camada de kart recuada: era dominante com swell de loop.
+        self.assertLessEqual(_ENGINE_KART_LAYER_GAIN, 0.30)
         self.assertGreater(T["curve"], T["brake_warning"] - 2.0)
         self.assertGreaterEqual(T["brake_warning"], -16.0)
 
@@ -1825,11 +1829,13 @@ class StudioRejudgment75Test(unittest.TestCase):
 
     def test_music_gain_recalibrated_to_real_rms(self):
         from kart_acessivel.audio import MUSIC_GAIN
-        # Corrida: arquivo -20,0 dB RMS -> canal ~-25 dB (antes
-        # -29 dB, quase subliminar), abaixo do motor (~-23 dB).
-        race_channel = -20.0 + 20 * math.log10(MUSIC_GAIN["race"])
-        self.assertGreater(race_channel, -26.0)
-        self.assertLess(race_channel, -24.0)
+        # Hierarquia medida em LUFS no canal (juiz 7,8/6,8):
+        # corrida media -21,8 LUFS com ganho 0,55, acima do motor
+        # (~-28). Ganho novo derruba ~6,2 dB para ~-28 LUFS,
+        # abaixo do motor normalizado (~-20,5 dB RMS no canal).
+        race_lufs = -21.8 + 20 * math.log10(MUSIC_GAIN["race"] / 0.55)
+        self.assertGreater(race_lufs, -29.5)
+        self.assertLess(race_lufs, -26.5)
 
 
 class StudioRejudgment80Test(unittest.TestCase):

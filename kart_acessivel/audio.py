@@ -58,8 +58,11 @@ posicionais, loops e efeitos (orientação com compensação mais leve
 baixos para motor/música -- o pygame não tem limitador de soma,
 então a soma plausível (Monte Carlo p95 <= -3 dBFS) é mantida
 abaixo do clip por headroom + tetos de vozes por evento/categoria.
-O motor contínuo fica em ~-22 dB RMS na velocidade máxima, abaixo
-da orientação (curva/ping), que é o canal principal do jogador.
+O motor contínuo fica em ~-20,5 dB RMS medidos no canal na
+velocidade máxima (composto normalizado por RMS medido, não
+presumido do arquivo), acima da música de corrida (~-28 LUFS
+após o recalibre de MUSIC_GAIN) e abaixo da orientação
+(curva/ping), que é o canal principal do jogador.
 
 Fila de fala: ``Speech.speak`` aceita ``priority``, ``expires``/``ttl`` e
 ``key``; a fila é limitada, anúncios vencidos são descartados sem falar,
@@ -399,21 +402,24 @@ MUSIC_FILES = {
 MUSIC_RACE_FILES = ("music_race_1.ogg", "music_race_2.ogg",
                     "music_race_3.ogg")
 
-#: Ganho de cada música sobre o volume mestre, calculado do RMS real
-#: medido dos arquivos decodificados (título -15,6 dB, fases de
-#: corrida -20,2/-19,8/-20,1 dB, encerramento -17,8 dB; os valores
-#: antigos citados aqui estavam errados e a corrida saía a -29 dB RMS
-#: no canal, quase subliminar). Alvos no canal: abertura ~-19,5 dB
-#: RMS, menu ~-23,5 dB, corrida ~-25,2 dB (presente sob o motor
-#: ~-23 dB, sem competir com orientação/voz) e resultado ~-20,5 dB.
+#: Ganho de cada música sobre o volume mestre. A hierarquia é
+#: medida NO CANAL, em loudness (LUFS), não pelo RMS do arquivo:
+#: o juiz de estúdio (26/12/2026, 7,8 geral/motor 6,8) mediu a
+#: música de corrida a -21,8 LUFS no canal com ganho 0,55 e o
+#: motor a ~-28 -- hierarquia invertida, porque RMS dBFS do
+#: arquivo chiptune (brilhante, estéreo) subestima o LUFS e o RMS
+#: presumido do composto do motor superestimava o canal real.
+#: Corrida a 0,27 cai ~6,2 dB para ~-28 LUFS, ~7 LU abaixo do
+#: motor normalizado (ver ``_ENGINE_TARGET_RMS_DB``); abertura/
+#: menu/resultado não competem com o motor e ficam como estavam.
 #: Sob a voz, o ducking derruba mais ~10,5 dB.
-MUSIC_GAIN = {"intro": 0.64, "menu": 0.40, "race": 0.55, "results": 0.73}
+MUSIC_GAIN = {"intro": 0.64, "menu": 0.40, "race": 0.27, "results": 0.73}
 
 #: RMS alvo (dBFS, volume 1, pan no centro) de cada efeito depois da
 #: masterização de estúdio de 25/12/2026 (compressão suave + limitador
 #: nos arquivos; pico <= ~-1 dB). Hierarquia: alertas críticos
 #: (colisão/largada) no topo, orientação (curva/item) acima do motor
-#: (~-16 dB RMS contínuo), menu move/select nivelados (antes diferiam
+#: (~-20,5 dB RMS no canal), menu move/select nivelados (antes diferiam
 #: 8,8 dB) e música por baixo de tudo na corrida.
 SOUND_TARGET_RMS_DB = {
     "menu_move": -19.8, "menu_select": -19.5, "menu_back": -20.9,
@@ -431,7 +437,7 @@ SOUND_TARGET_RMS_DB = {
 #: resíduo medido de cada arquivo em relação ao alvo acima; teto de
 #: pico ``_PEAK_LIMIT`` continua valendo).
 _SOUND_GAIN = {name: 1.0 for name in SOUND_FILES}
-# Orientação/largada acima do motor contínuo (~-22 dB RMS no canal):
+# Orientação/largada acima do motor contínuo (~-20,5 dB RMS no canal):
 # ganho sobre o arquivo masterizado, pico ainda <= -6 dBFS pelo teto.
 _SOUND_GAIN.update({"curve": 1.30, "item_near": 1.35, "go": 1.25,
                     "countdown": 1.12, "brake_warning": 1.10})
@@ -1143,6 +1149,183 @@ def _mix_pcm(base_pcm, layer_pcm, layer_gain=0.5, tile=True,
             base[2 * i + channel] = int(ratio * ceiling)
     return _limit_peak(_array_to_pcm(base))
 
+def _pcm_rms_db(pcm_bytes):
+    """RMS medido do PCM real (dBFS, média dos dois canais).
+
+    É a medição que faltava: o nível do motor era presumido do RMS
+    dos arquivos-fonte, mas pesos de banda normalizados linearmente,
+    passa-baixas do corpo, joelho suave e ganho de canal derrubavam
+    o canal real para ~-28, sob a música (-21,8 LUFS medidos pelo
+    juiz). Quem normaliza mede o PCM composto, não o arquivo.
+    """
+    if not pcm_bytes:
+        return -120.0
+    if _audioop is not None:
+        rms = _audioop.rms(pcm_bytes[:len(pcm_bytes) % 2 * -1 or None], 2)
+    else:
+        samples = _pcm_to_array(pcm_bytes)
+        rms = math.sqrt(
+            sum(v * v for v in samples) / max(1, len(samples)))
+    if rms <= 0:
+        return -120.0
+    return 20.0 * math.log10(rms / _MAX_SAMPLE)
+
+
+def _normalize_pcm_rms(pcm_bytes, target_db, peak=_PEAK_LIMIT):
+    """Leva o PCM ao RMS alvo medido, com limitador de pico.
+
+    Duas passadas ganho -> joelho suave -> ganho: a primeira põe o
+    RMS no alvo, o joelho segura os picos que passariam do teto e a
+    segunda repõe o RMS que o joelho tirou. Se o fator de crista da
+    gravação não deixa atingir o alvo sem passar do teto, vale o
+    teto (headroom do barramento manda) e o RMS fica o mais perto
+    que o limitador permite -- nunca clip.
+    """
+    if not pcm_bytes:
+        return pcm_bytes
+    out = pcm_bytes
+    for _ in range(2):
+        current = _pcm_rms_db(out)
+        if current <= -119.0:
+            return out
+        gain = 10.0 ** ((float(target_db) - current) / 20.0)
+        if abs(gain - 1.0) < 0.01:
+            break
+        if _audioop is not None:
+            out = _soft_knee_pcm(_audioop.mul(out, 2, gain))
+        else:
+            out = _gain_pcm(out, gain)
+    return _limit_peak(out, peak)
+
+
+def _flatten_envelope_pcm(pcm_bytes, window_frames=2048,
+                          smooth_windows=9, max_correction_db=7.0):
+    """Achata o envelope lento do loop (sem swell de repetição).
+
+    A camada de kart repetida (tile) no loop de 1,6 s impunha o
+    envelope da gravação a ~0,67 Hz -- o loop "respirava" e a
+    camada dominava. Aqui o RMS de janelas de ~46 ms é medido, a
+    correção (alvo/janela, limitada a +-7 dB) é suavizada numa
+    média móvel circular de ~0,42 s -- só o envelope lento é
+    corrigido, a pulsação de combustão (período 3-10 ms) fica --
+    e aplicada com interpolação linear entre janelas. Circular:
+    a correção também fecha na emenda do loop. É ganho variável
+    sobre a gravação real, não síntese.
+    """
+    frames = len(pcm_bytes) // 4
+    if frames < window_frames * 4:
+        return pcm_bytes
+    windows = frames // window_frames
+    usable = windows * window_frames
+    data = pcm_bytes[:usable * 4]
+    levels = []
+    for i in range(windows):
+        chunk = data[i * window_frames * 4:(i + 1) * window_frames * 4]
+        levels.append(max(1.0, 10.0 ** (_pcm_rms_db(chunk) / 20.0)))
+    target = math.exp(
+        sum(math.log(v) for v in levels) / len(levels))
+    limit = 10.0 ** (max_correction_db / 20.0)
+    raw_gains = [_clamp(target / v, 1.0 / limit, limit)
+                 for v in levels]
+    half = smooth_windows // 2
+    gains = []
+    for i in range(windows):
+        total = 0.0
+        for k in range(-half, half + 1):
+            total += raw_gains[(i + k) % windows]
+        gains.append(total / smooth_windows)
+    pieces = []
+    block = 256
+    for start in range(0, usable, block):
+        end = min(usable, start + block)
+        # Ganho interpolado entre os centros das janelas vizinhas.
+        pos = (start + end) / 2.0 / window_frames - 0.5
+        index = int(math.floor(pos)) % windows
+        frac = pos - math.floor(pos)
+        gain = gains[index] * (1.0 - frac) \
+            + gains[(index + 1) % windows] * frac
+        chunk = data[start * 4:end * 4]
+        if _audioop is not None:
+            pieces.append(_audioop.mul(chunk, 2, gain))
+        else:
+            samples = _pcm_to_array(chunk)
+            for j in range(len(samples)):
+                samples[j] = int(_clamp(samples[j] * gain,
+                                        -_MAX_SAMPLE, _MAX_SAMPLE))
+            pieces.append(_array_to_pcm(samples))
+    return _limit_peak(b"".join(pieces) + pcm_bytes[usable * 4:])
+
+
+def _stereo_widen_pcm(pcm_bytes, side_gain=0.85, delay_frames=17):
+    """Desfaz o mono duplicado: lado decorrelacionado da gravação.
+
+    As bandas/kart são gravações mono que o mixer duplica L=R
+    (correlação 1,0, imagem colapsada no centro -- bloqueante do
+    juiz). O lado (side) é derivado da própria gravação: mid
+    atrasado de ~0,4 ms e passa-altas (mid - passa-baixas 500 Hz),
+    somado num canal e subtraído no outro (L=mid+side, R=mid-side).
+    A soma mono volta exatamente ao mid original (compatibilidade
+    mono perfeita, sem comb), a correlação cai para a faixa de
+    estéreo de verdade e nenhum som novo é sintetizado. Se o PCM
+    já é estéreo decorrelacionado (correlação < 0,92), volta
+    intacto.
+    """
+    samples = _pcm_to_array(pcm_bytes)
+    frames = len(samples) // 2
+    if frames < 4096:
+        return pcm_bytes
+    del samples[2 * frames:]
+    left = samples[0::2]
+    right = samples[1::2]
+    if left == right:
+        correlation = 1.0
+    else:
+        step = max(1, frames // 8192)
+        dot = sum(left[i] * right[i] for i in range(0, frames, step))
+        energy_l = sum(left[i] * left[i]
+                       for i in range(0, frames, step))
+        energy_r = sum(right[i] * right[i]
+                       for i in range(0, frames, step))
+        denom = math.sqrt(max(1.0, energy_l * energy_r))
+        correlation = dot / denom
+    if correlation < 0.92:
+        return pcm_bytes
+    if _audioop is None:
+        return pcm_bytes
+    mid = _audioop.add(
+        _audioop.mul(_array_to_pcm(left), 2, 0.5),
+        _audioop.mul(_array_to_pcm(right), 2, 0.5), 2)
+    delay = max(1, int(delay_frames))
+    delayed = mid[-2 * delay:] + mid[:-2 * delay]
+    low = _lowpass_channel_bytes(delayed, 500.0)
+    side = _audioop.mul(
+        _audioop.add(delayed, _audioop.mul(low, 2, -1.0), 2),
+        2, float(side_gain))
+    new_left = _audioop.add(mid, side, 2)
+    new_right = _audioop.add(mid, _audioop.mul(side, 2, -1.0), 2)
+    out = array.array("h", bytes(4 * frames))
+    out[0::2] = _pcm_to_array(new_left)
+    out[1::2] = _pcm_to_array(new_right)
+    return _limit_peak(_array_to_pcm(out))
+
+
+def _rotate_pcm(pcm_bytes, offset_frames):
+    """Rotaciona o loop: começa em ``offset_frames`` e fecha a volta.
+
+    Usado no reinício do motor para o loop novo entrar na mesma
+    fase do antigo (ver ``SoundBank._engine_phase_offset``), em vez
+    de reiniciar sempre na fase zero e criar chorus/comb durante o
+    crossfade.
+    """
+    frames = len(pcm_bytes) // 4
+    if frames < 2:
+        return pcm_bytes
+    offset = int(offset_frames) % frames
+    if offset == 0:
+        return pcm_bytes[:frames * 4]
+    return pcm_bytes[offset * 4:frames * 4] + pcm_bytes[:offset * 4]
+
+
 #: Distância (metros) a partir da qual um som posicional fica inaudível.
 #: Precisa cobrir a maior distância de disparo do jogo: o ping de caixa
 #: de item (``item_near``) dispara até 90 m à frente; com o teto antigo
@@ -1339,18 +1522,27 @@ ENGINE_REVERSE_FILE = "engine_reverse.ogg"
 #: raspado de escape do kart, reamostrada na escala da rotação
 #: (assobio ~390 Hz na gravação; em jogo sobe com a velocidade).
 ENGINE_KART_LAYER_FILE = "engine_kart_loop.ogg"
-_ENGINE_KART_LAYER_GAIN = 0.70
+#: A camada de kart era dominante (ganho 0,70 sobre bandas já
+#: normalizadas linearmente, com o envelope da gravação repetindo
+#: a ~0,67 Hz no loop -- bloqueante do juiz 7,8/6,8). Recua para
+#: tempero de presença (0,24) e o envelope do composto é achatado
+#: em :func:`_flatten_envelope_pcm`.
+_ENGINE_KART_LAYER_GAIN = 0.24
 
-#: Ganho do motor composto e nível de canal. O motor contínuo NÃO
-#: pode enterrar a orientação: com _ENGINE_CHANNEL_LEVEL o RMS no
-#: canal fica ~-23 dB na velocidade máxima e ~-27 dB em marcha
-#: lenta (composto masterizado a ~-16 dB RMS no PCM, pico limitado).
-_ENGINE_GAIN = 0.62
-_ENGINE_CHANNEL_LEVEL = 0.42
+#: Nível do motor medido no PCM composto e no canal -- nunca
+#: presumido do arquivo-fonte. O composto de cada chave é
+#: normalizado ao RMS alvo medido (``_normalize_pcm_rms``) e o
+#: canal aplica ``_ENGINE_CHANNEL_LEVEL`` x curva de velocidade
+#: (0,60 lenta -> 1,0 máxima): canal ~-24,9 dB RMS na lenta e
+#: ~-20,5 dB RMS na máxima, acima da música de corrida
+#: (~-28 LUFS) e abaixo da orientação, que ainda ganha o
+#: sidechain. Antes, sem normalização medida, o canal real
+#: media ~-28 sob a música a -21,8 LUFS (hierarquia invertida).
+_ENGINE_TARGET_RMS_DB = -14.5
+_ENGINE_CHANNEL_LEVEL = 0.50
 
-#: Ganho do loop de ré (mais baixo: não mascara o TTS; o bip duplo
-#: próprio é quem a identifica).
-_REVERSE_ENGINE_GAIN = 0.62
+#: A ré normaliza 2 dB abaixo do alvo (não mascara o TTS; o bip
+#: duplo próprio é quem a identifica) -- ver _generate_engine_pcm.
 
 
 def _engine_target_hz(ratio):
@@ -4152,8 +4344,10 @@ class SoundBank:
                         frames = int(1.7 * _SAMPLE_RATE)
                         tiled = (base * (frames * 4
                                          // max(1, len(base)) + 1))
-                        pcm = _gain_pcm(tiled[:frames * 4],
-                                        _REVERSE_ENGINE_GAIN)
+                        pcm = _normalize_pcm_rms(
+                            _stereo_widen_pcm(_flatten_envelope_pcm(
+                                tiled[:frames * 4])),
+                            _ENGINE_TARGET_RMS_DB - 2.0)
                         pcm = _circular_crossfade_pcm(pcm,
                                                       fade_frames=2048)
                         beep = self._effect_pcm("reverse_beep")
@@ -4220,7 +4414,15 @@ class SoundBank:
                                 pcm,
                                 _resample_pcm(kart, target_hz / 260.0),
                                 layer_gain=_ENGINE_KART_LAYER_GAIN)
-                        pcm = _gain_pcm(pcm, _ENGINE_GAIN)
+                        # Envelope achatado (sem swell do tile),
+                        # estéreo decorrelacionado (sem mono
+                        # duplicado) e RMS normalizado MEDIDO no
+                        # composto: é o que garante a hierarquia
+                        # motor > música de corrida no canal.
+                        pcm = _normalize_pcm_rms(
+                            _stereo_widen_pcm(
+                                _flatten_envelope_pcm(pcm)),
+                            _ENGINE_TARGET_RMS_DB)
                     if factor in self._POSITIONAL_ENGINE_FACTORS:
                         self._engine_composite_cache[key[:2]] = pcm
                 # Motor posicional distante perde agudos (ar/oclusão):
