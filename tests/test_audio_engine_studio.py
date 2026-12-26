@@ -1881,8 +1881,16 @@ class Judge93_94Test(AdversarialBusTest):
                 _pcm_rms_db(pcm), -14.5, delta=0.35, msg=str(key))
             self.assertLessEqual(peak_linear(pcm), 0.445, key)
         times.sort()
-        self.assertLess(times[len(times) // 2], 16.0)
-        self.assertLess(max(times), 35.0)
+        # Tetos calibrados p/ o CI: mediana local ~14 ms, mas
+        # o process_time do Windows quantiza em ticks de
+        # 15,625 ms e o runner é mais lento (mediana medida
+        # 31,25 e pico 46,875 no CI, com o mesmo PCM) -- teto
+        # de 16/35 reprovava por granularidade, não por CPU
+        # real. 47/78 (3/5 ticks, 2º pior robusto como em
+        # test_fine_pitch_step_generation_is_fast) segue bem
+        # abaixo dos 145-254 ms do composto inteiro.
+        self.assertLess(times[len(times) // 2], 47.0)
+        self.assertLess(times[-2], 78.0)
 
     def test_far_derivation_from_pinned_anchor(self):
         # Exato longe a 0,15 da âncora fixada deriva do mesmo
@@ -1902,7 +1910,10 @@ class Judge93_94Test(AdversarialBusTest):
             cpu_ms = (time.process_time() - started) * 1000.0
             derived[key] = pcm
             self.assertTrue(pcm, key)
-            self.assertLess(cpu_ms, 35.0, key)
+            # Mesmo tick de 15,625 ms do process_time no
+            # Windows/CI (ver teste de carga acima): amostra
+            # única de poucos ms reais pode ler 46,875.
+            self.assertLess(cpu_ms, 78.0, key)
             left, right = stereo(pcm)
             seam = max(abs(left[0] - left[-1]),
                        abs(right[0] - right[-1])) / 32768.0

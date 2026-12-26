@@ -1085,8 +1085,12 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual(big.reconnect_grace, 80.0)
         self.assertEqual(big.detection_timeout, 30.0)
         self.assertEqual(big.reconnect_window, 110.0)
+        # Epsilon de float: (t + 115) - t pode ler
+        # 115.00000000000006 conforme a magnitude do
+        # monotonic (flake no CI Windows), sem a janela
+        # passar de 115 s de verdade.
         self.assertLessEqual(
-            big._idempotency_deadline() - time.monotonic(), 115.0)
+            big._idempotency_deadline() - time.monotonic(), 115.001)
         self.assertGreaterEqual(
             big._idempotency_deadline() - time.monotonic(), 110.0)
         # Sem prova (legado), token anterior só cobre a retentativa.
