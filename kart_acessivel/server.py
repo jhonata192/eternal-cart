@@ -139,6 +139,11 @@ JOIN_IP_FAILURE_LIMIT = 20   # ...e por IP (somando as conexões dele)...
 JOIN_FAILURE_WINDOW = 60.0   # ...nesta janela, em segundos; depois, espera.
 MAX_OUTBOX_MESSAGES = 64     # fila de saída por cliente (cliente lento cai:
                              # 64 mensagens ≈ 3,2 s de estados a 20 Hz).
+RACE_SILENCE_TIMEOUT = 15.0  # s sem nenhuma mensagem durante a
+                             # corrida (input vai a 20 Hz, ping a
+                             # cada ~2 s) = par half-open/morto:
+                             # derruba e entra a graça de retomada,
+                             # sem esperar o idle_timeout de 180 s.
 SEND_BUFFER_BYTES = 16 * 1024  # SO_SNDBUF por cliente: buffer de kernel
                              # pequeno faz o cliente que não lê travar o
                              # envio em ~1 s (e cair pelo send_timeout/fila),
@@ -246,6 +251,49 @@ def _peer_window_closed(sock: socket.socket) -> bool:
     return snd_wnd == 0 and notsent > 0
 
 
+def _peer_silent(sock: socket.socket) -> bool:
+    """``True`` se o par parou de confirmar (ACK) dados enviados.
+
+    Distingue half-open/morto (rede caiu, sem RST: nada é confirmado)
+    de leitor lento (kernel do par confirma tudo, só a janela fecha).
+    O primeiro merece graça de reconexão; o segundo é corte sem graça.
+    Só no Linux (``TCP_INFO``); fora dele devolve ``False`` e vale o
+    comportamento anterior (timeout de envio = corte).
+    """
+    tcp_info = getattr(socket, "TCP_INFO", None)
+    if tcp_info is None:
+        return False
+    try:
+        data = sock.getsockopt(socket.IPPROTO_TCP, tcp_info, 256)
+    except OSError:
+        return False
+    if len(data) < 60:
+        return False
+    # tcpi_unacked em 24, tcpi_last_ack_recv (ms) em 56.
+    unacked = int.from_bytes(data[24:28], "little")
+    last_ack_recv = int.from_bytes(data[56:60], "little")
+    return unacked > 0 and last_ack_recv > 1500
+
+
+def _enable_keepalive(sock: socket.socket) -> None:
+    """TCP keepalive: par que some sem FIN/RST é percebido pelo SO
+    em ~20 s (lobby inclusive), em vez de segurar vaga/anfitrião
+    até o idle_timeout. Nunca fatal."""
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    except OSError:
+        return
+    for name, value in (("TCP_KEEPIDLE", 10), ("TCP_KEEPINTVL", 3),
+                        ("TCP_KEEPCNT", 3)):
+        opt = getattr(socket, name, None)
+        if opt is None:
+            continue
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, opt, value)
+        except OSError:
+            pass
+
+
 def _version_error(raw: object) -> str:
     return (f"Versão do protocolo incompatível: este servidor usa a "
             f"versão {PROTOCOL_VERSION} e o cliente informou {raw!r}. "
@@ -340,8 +388,10 @@ class _Client:
                 return False
             if len(self._outbox) >= MAX_OUTBOX_MESSAGES:
                 # Cliente lento demais: corta ele, não a sala inteira.
-                # Sem período de graça: retomar repetiria o problema.
-                self.cut_by_server = True
+                # Sem graça se ele confirma mas não lê (janela
+                # fechada); se parou de confirmar (half-open/rede
+                # caiu), é queda e a vaga entra na graça de retomada.
+                self.cut_by_server = not _peer_silent(self.sock)
                 self._closed = True
                 self.alive = False
                 self._out_cond.notify_all()
@@ -398,9 +448,13 @@ class _Client:
                 try:
                     self.sock.sendall(item)
                 except (socket.timeout, TimeoutError):
-                    # Não lê os estados (caminho do Windows, sem
-                    # TCP_INFO): corte por lentidão, sem graça.
-                    self.cut_by_server = True
+                    # Timeout de envio: leitor lento (confirma, janela
+                    # fechada; caminho do Windows sem TCP_INFO) é
+                    # corte sem graça. Par que parou de confirmar é
+                    # half-open/queda de rede: graça de retomada,
+                    # senão a reconexão do cliente encontra a vaga
+                    # já removida e o disconnected vira definitivo.
+                    self.cut_by_server = not _peer_silent(self.sock)
                     return
                 except OSError:
                     return  # queda: corta só este cliente.
@@ -684,6 +738,7 @@ class KartServer:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass
+            _enable_keepalive(sock)
             client = _Client(sock, addr, send_timeout=self.send_timeout)
             with self._lock:
                 self._clients.add(client)
@@ -1377,6 +1432,19 @@ class KartServer:
                 b'{"type": "state", "snapshot": ' + snapshot_json
                 + b', "events": ' + events_json + b"}\n")
         if not finished:
+            # Watchdog half-open na corrida: quem some sem fechar o
+            # socket para de mandar input/ping; 15 s de silêncio
+            # derruba a conexão e a vaga entra na graça (retomada
+            # com token), sem esperar o idle_timeout de 180 s com o
+            # kart neutro segurando a corrida/sala.
+            for player in players:
+                if (player.connected
+                        and now - player.last_seen
+                        > RACE_SILENCE_TIMEOUT):
+                    log.info("Cliente %s derrubado: silêncio de %.0fs "
+                             "durante a corrida (half-open?).",
+                             player.addr, now - player.last_seen)
+                    player.close(force=True)
             # Cliente que parou de ler: a janela TCP dele fecha e os
             # estados param de sair. Corta logo (janela fechada por
             # ~0,25 s), sem esperar o send_timeout do envio bloqueado;
@@ -1531,8 +1599,14 @@ class KartServer:
         client.room = None
         delete_room = False
         with room.lock:
-            if client in room.players:
-                room.players.remove(client)
+            if client not in room.players:
+                # Conexão antiga já substituída por uma retomada (ou
+                # remoção repetida): não mexe em kart/anfitrião da
+                # vaga atual. Sem esta guarda, o timer de graça
+                # disparando logo após um resume removia o kart de
+                # quem acabou de reconectar e migrava o anfitrião.
+                return
+            room.players.remove(client)
             if (room.race is not None and room.state == "racing"
                     and client.player_id is not None):
                 # Retém o resultado de quem sai no meio: terminou ->
@@ -1592,10 +1666,14 @@ class KartServer:
         """Retoma a vaga após uma queda, com o token emitido na entrada.
 
         Exige código da sala + player_id + token (comparado pelo hash,
-        em tempo constante). Só retoma vaga de quem está desconectado
-        dentro do período de graça; o token roda a cada retomada, então
-        um token vazado/usado não serve de novo. Falhas contam no mesmo
-        limite anti-força-bruta do join.
+        em tempo constante). Retoma a vaga em graça e também faz
+        *takeover* de uma conexão antiga ainda "conectada" no servidor
+        (half-open: o cliente detectou o stall pelo watchdog e
+        reconectou antes de o servidor perceber a queda) — o token é
+        a prova de posse da vaga, e a conexão antiga é derrubada. O
+        token roda a cada retomada, então um token vazado/usado não
+        serve de novo. Falhas contam no mesmo limite anti-força-bruta
+        do join.
         """
         if client.room is not None:
             client.send_error("Você já está em uma sala.")
@@ -1619,7 +1697,6 @@ class KartServer:
             with room.lock:
                 for player in room.players:
                     if (player.player_id == player_id
-                            and not player.connected
                             and player.resume_token_hash is not None
                             and hmac.compare_digest(
                                 digest, player.resume_token_hash)):
@@ -1639,6 +1716,12 @@ class KartServer:
                     client.last_input_at = time.monotonic()
                     client.room = room
                     room.players[room.players.index(old)] = client
+                    # Conexão antiga perde a vaga na hora: o
+                    # _disconnect dela vira no-op (guarda de
+                    # pertinência em _remove_from_room) e ela é
+                    # derrubada fora do lock, logo abaixo.
+                    old.room = None
+                    old.connected = False
                     new_token = self._issue_resume_token(client)
                     info = room.info()
                     is_host = client.player_id == room.host_id
@@ -1660,6 +1743,10 @@ class KartServer:
                             log.exception("Snapshot da retomada falhou")
                             snapshot = None
                     state = room.state
+        if old is not None:
+            old.close(force=True)  # derruba a conexão substituída
+            with self._lock:
+                self._clients.discard(old)
         if old is None:
             self._record_join_failure(client)
             client.send_error(

@@ -14,10 +14,14 @@ o que entrou na retomada de 26/12/2026:
   e nomes duplicados na sala ganham sufixo para a narração por voz.
 """
 
+import json
 import socket
+import threading
 import time
 import unittest
 
+from kart_acessivel import net_client as net_client_module
+from kart_acessivel import server as server_module
 from kart_acessivel.net_client import NetClient
 from kart_acessivel.server import KartServer
 
@@ -395,6 +399,263 @@ class ResilienceTest(unittest.TestCase):
         self.assertIsNone(by_name["Bruno"]["time"])
         self.assertEqual(by_name["Bruno"]["position"], 2)
         self.assertIn(by_name["Bruno"]["id"], finished["dnf"])
+
+    # -- B3: half-open / stall / watchdog / close ----------------------
+
+    def _fake_server(self, handler):
+        """Servidor TCP falso: handler(conn, index) por conexão."""
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind((HOST, 0))
+        listener.listen(5)
+        listener.settimeout(0.2)
+        self.addCleanup(listener.close)
+        state = {"index": 0, "stop": False}
+        def accept_loop():
+            while not state["stop"]:
+                try:
+                    conn, _addr = listener.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                state["index"] += 1
+                threading.Thread(target=handler,
+                                 args=(conn, state["index"]),
+                                 daemon=True).start()
+        threading.Thread(target=accept_loop, daemon=True).start()
+        self.addCleanup(state.__setitem__, "stop", True)
+        return listener.getsockname()[1]
+
+    @staticmethod
+    def _fake_readline(conn, buffer):
+        while b"\n" not in buffer:
+            chunk = conn.recv(65536)
+            if not chunk:
+                raise ConnectionError
+            buffer += chunk
+        line, buffer = buffer.split(b"\n", 1)
+        return json.loads(line.decode("utf-8")), buffer
+
+    def _patch_watchdog_fast(self):
+        old = (net_client_module._STALL_TIMEOUT_SECONDS,
+               net_client_module._SILENCE_PROBE_SECONDS,
+               net_client_module._PROBE_INTERVAL_SECONDS)
+        net_client_module._STALL_TIMEOUT_SECONDS = 2.0
+        net_client_module._SILENCE_PROBE_SECONDS = 0.4
+        net_client_module._PROBE_INTERVAL_SECONDS = 0.4
+        def restore():
+            (net_client_module._STALL_TIMEOUT_SECONDS,
+             net_client_module._SILENCE_PROBE_SECONDS,
+             net_client_module._PROBE_INTERVAL_SECONDS) = old
+        self.addCleanup(restore)
+
+    def test_half_open_silent_server_triggers_reconnect(self):
+        # Servidor aceita, cria a sala e depois some SEM fechar o
+        # socket (half-open): o watchdog tem de declarar a conexão
+        # morta e entrar em reconnecting, não esperar para sempre.
+        self._patch_watchdog_fast()
+        def handler(conn, index):
+            conn.settimeout(5.0)
+            buffer = b""
+            try:
+                while True:
+                    message, buffer = self._fake_readline(conn, buffer)
+                    if message.get("type") == "hello":
+                        conn.sendall(b'{"type": "hello_ack",'
+                                     b' "version": 1}\n')
+                    elif message.get("type") == "create_room":
+                        conn.sendall(json.dumps({
+                            "type": "room_created", "code": "ABCD",
+                            "player_id": "p1", "is_host": True,
+                            "resume_token": "tok",
+                            "reconnect_grace": 6.0, "version": 1,
+                            "room": {"code": "ABCD", "players": []},
+                        }).encode("utf-8") + b"\n")
+                    # ping/resume/etc.: silêncio total, socket aberto.
+            except (OSError, ConnectionError, ValueError):
+                pass
+            finally:
+                conn.close()
+        port = self._fake_server(handler)
+        client = NetClient()
+        self.clients.append(client)
+        client.connect(HOST, port, timeout=2.0)
+        client.create_room("Ana")
+        created = client.wait_for(["room_created", "error"], timeout=3.0)
+        self.assertEqual(created["type"], "room_created", created)
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(client.poll()),
+                     any(m.get("type") == "reconnecting"
+                         for m in messages))[1],
+            timeout=8.0)
+        self.assertTrue(ok, messages)
+
+    def test_state_stall_with_pong_triggers_reconnect(self):
+        # Servidor responde pong (silêncio/ping ok) mas os estados da
+        # corrida param: stall de estado também derruba p/ reconectar.
+        self._patch_watchdog_fast()
+        def handler(conn, index):
+            conn.settimeout(5.0)
+            buffer = b""
+            try:
+                while True:
+                    message, buffer = self._fake_readline(conn, buffer)
+                    kind = message.get("type")
+                    if kind == "hello":
+                        conn.sendall(b'{"type": "hello_ack",'
+                                     b' "version": 1}\n')
+                    elif kind == "create_room":
+                        conn.sendall(json.dumps({
+                            "type": "room_created", "code": "ABCD",
+                            "player_id": "p1", "is_host": True,
+                            "resume_token": "tok",
+                            "reconnect_grace": 6.0, "version": 1,
+                            "room": {"code": "ABCD", "players": []},
+                        }).encode("utf-8") + b"\n")
+                        conn.sendall(json.dumps({
+                            "type": "race_started",
+                            "snapshot": {"state": "racing", "seq": 1,
+                                         "players": []},
+                        }).encode("utf-8") + b"\n")
+                    elif kind == "ping":
+                        conn.sendall(json.dumps(
+                            {"type": "pong",
+                             "t": message.get("t")}).encode("utf-8")
+                            + b"\n")
+                    # resume: silêncio (a retomada vai falhar depois;
+                    # o que importa é o reconnecting do watchdog).
+            except (OSError, ConnectionError, ValueError):
+                pass
+            finally:
+                conn.close()
+        port = self._fake_server(handler)
+        client = NetClient()
+        self.clients.append(client)
+        client.connect(HOST, port, timeout=2.0)
+        client.create_room("Ana")
+        created = client.wait_for(["room_created", "error"], timeout=3.0)
+        self.assertEqual(created["type"], "room_created", created)
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(client.poll()),
+                     any(m.get("type") == "reconnecting"
+                         for m in messages))[1],
+            timeout=8.0)
+        self.assertTrue(ok, messages)
+
+    def test_resume_takeover_of_still_connected_slot(self):
+        # Half-open do outro lado: cliente reconecta com o token
+        # antes de o servidor perceber a queda da conexão antiga.
+        # A retomada assume a vaga e derruba a conexão substituída.
+        host, guest, code = self.make_room()
+        guest_id, token = guest.player_id, guest.resume_token
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "version": 1})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        self.assertEqual(back.player_id, guest_id)
+        with self.server._lock:
+            room = next(iter(self.server._rooms.values()))
+        with room.lock:
+            self.assertEqual(len(room.players), 2)
+            self.assertIn(back.player_id,
+                          [p.player_id for p in room.players])
+        # A conexão antiga cai e não retoma com o token já rodado.
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(guest.poll()),
+                     any(m.get("type") == "disconnected"
+                         for m in messages))[1],
+            timeout=8.0, tick=host.poll)
+        self.assertTrue(ok, messages)
+        self.assertTrue(back.connected)
+
+    def test_close_during_reconnect_does_not_resurrect(self):
+        host, guest, _code = self.make_room()
+        guest.poll()
+        self.server.stop()  # reconexões vão falhar (backoff cresce)
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(guest.poll()),
+                     any(m.get("type") == "reconnecting"
+                         for m in messages))[1],
+            timeout=5.0)
+        self.assertTrue(ok, messages)
+        time.sleep(1.2)  # dentro do backoff entre tentativas
+        started = time.monotonic()
+        guest.close()
+        self.assertLess(time.monotonic() - started, 2.0)
+        self.clients.remove(guest)
+        time.sleep(2.5)
+        later = guest.poll()
+        self.assertFalse(any(m.get("type") in ("reconnected",
+                                               "disconnected")
+                             for m in later), later)
+        self.assertFalse(guest.connected)
+
+    def test_close_with_stalled_send_lock_returns(self):
+        host, guest, _code = self.make_room()
+        guest._send_lock.acquire()  # simula envio travado segurando
+        try:
+            started = time.monotonic()
+            guest.close()
+            self.assertLess(time.monotonic() - started, 2.5)
+        finally:
+            guest._send_lock.release()
+        self.clients.remove(guest)
+
+    def test_race_silence_watchdog_holds_slot_in_grace(self):
+        # Cliente cru que entra, lê os estados mas nunca manda nada:
+        # o watchdog do servidor derruba por silêncio na corrida e a
+        # vaga fica em graça (connected=false), sem remoção imediata.
+        old = server_module.RACE_SILENCE_TIMEOUT
+        server_module.RACE_SILENCE_TIMEOUT = 2.0
+        self.addCleanup(
+            setattr, server_module, "RACE_SILENCE_TIMEOUT", old)
+        host = self.connect()
+        host.create_room("Ana", laps=1)
+        created = host.wait_for(["room_created", "error"], timeout=3.0)
+        self.assertEqual(created["type"], "room_created", created)
+        raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(raw.close)
+        raw.settimeout(5.0)
+        raw.connect((HOST, self.server.port))
+        raw.sendall(json.dumps({
+            "type": "join_room", "code": created["code"],
+            "name": "Calado", "version": 1}).encode("utf-8") + b"\n")
+        stop_reading = threading.Event()
+        def drain():
+            raw.settimeout(0.5)
+            while not stop_reading.is_set():
+                try:
+                    if not raw.recv(65536):
+                        return
+                except (socket.timeout, OSError):
+                    continue
+        threading.Thread(target=drain, daemon=True).start()
+        self.addCleanup(stop_reading.set)
+        time.sleep(0.3)
+        host.poll()
+        host.send_start()
+        seen = []
+        def tick():
+            host.send_input(0.0, True, False, False)
+            seen.extend(host.poll())
+        ok = wait_until(
+            lambda: any(
+                m.get("type") == "room_update" and any(
+                    p["name"] == "Calado" and p.get("connected") is False
+                    for p in m["room"]["players"])
+                for m in seen),
+            timeout=10.0, tick=tick)
+        self.assertTrue(ok, seen[-5:])
+        # Continua na sala (graça), não foi removido de vez.
+        names = [p["name"] for p in host.room["players"]]
+        self.assertEqual(sorted(names), ["Ana", "Calado"])
 
 
 if __name__ == "__main__":

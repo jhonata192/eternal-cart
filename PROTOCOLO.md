@@ -188,7 +188,17 @@ jogador é removido de verdade e o anfitrião migra. Cliente cortado pelo
 servidor por ser lento demais (não lê os estados) **não** ganha graça.
 O `NetClient` faz isso sozinho: enfileira `reconnecting` ao cair,
 `reconnected` ao retomar (para o jogo anunciar por voz) e só enfileira
-`disconnected` se a retomada falhar de vez.
+`disconnected` se a retomada falhar de vez. Um **watchdog** detecta
+conexão half-open/travada mesmo sem fechamento do socket: silêncio
+total, `ping` sem `pong` ou estados da corrida parados por mais de
+10 s declaram a conexão morta e disparam a reconexão (sondagem com
+`ping` a partir de 4 s de silêncio). Se o cliente reconectar antes de
+o servidor perceber a queda, o `resume` com token válido faz
+*takeover* da vaga ainda marcada como conectada e derruba a conexão
+antiga. No servidor, silêncio de 15 s durante a corrida (sem
+input/ping) derruba a conexão para a graça, e quem para de confirmar
+(ACK) é tratado como queda (graça), diferente do leitor lento que
+confirma mas não lê (corte sem graça).
 
 ### Ping
 
@@ -400,7 +410,7 @@ Valores padrão; todos configuráveis no construtor de `KartServer`
 | Salas simultâneas (`max_rooms`) | 32 | `create_room` recebe `error` "Servidor lotado...". |
 | Mensagens por segundo, por conexão (`max_messages_per_second`) | 120 | O excesso é descartado (com um `error` de aviso no máximo a cada 5 s). Input a 20 Hz cabe folgado. |
 | Tentativas de entrar que falham (`join_failure_limit` por conexão, `join_ip_failure_limit` por IP, janela `join_failure_window`) | 5 / 20 em 60 s | Novas tentativas de `join_room` são recusadas com `error` pedindo para aguardar os segundos restantes da janela (a espera não se prorroga com tentativas recusadas). Isso dificulta adivinhar o código de 4 letras por força bruta. |
-| Ociosidade (`idle_timeout`) | 180 s sem nenhuma mensagem | `error` de ociosidade e desconexão. O `NetClient` manda `ping` a cada ~25 s, então jogador esperando na sala não cai. |
+| Ociosidade (`idle_timeout`) | 180 s sem nenhuma mensagem | `error` de ociosidade e desconexão. O `NetClient` sonda com `ping` após ~4 s de silêncio, então jogador esperando na sala não cai. Durante a corrida, 15 s de silêncio derrubam a conexão para a graça de retomada (watchdog half-open). |
 | Input velho (`input_timeout`) | 2 s sem input novo | O comando volta ao neutro. |
 | Queda sem aviso (`reconnect_grace`) | 30 s de graça | Vaga/kart/anfitrião guardados para `resume` com token; depois, remoção e migração de anfitrião. Saída proposital não tem graça. |
 | Flood de input | 60 inputs/s por jogador | Excesso descartado; `seq` repetido/antigo também é ignorado (anti-replay). |

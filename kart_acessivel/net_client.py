@@ -41,8 +41,10 @@ Uso típico no loop do jogo (sem bloquear a leitura de tela/teclado)::
 Durante a corrida, envie ``input`` periodicamente (o jogo envia a 20 Hz):
 se o servidor ficar 2 segundos sem receber comando novo, ele volta o
 comando ao neutro em vez de repetir o último para sempre. Um ``ping``
-automático de manutenção é enviado a cada ~25 segundos para a conexão
-não cair por ociosidade na sala de espera.
+automático de manutenção/sondagem é enviado quando a conexão fica em
+silêncio, e um watchdog declara a conexão morta (half-open/stall) se
+nada chegar, se um ping ficar sem ``pong`` ou se os estados da corrida
+pararem por tempo demais — aí entra a reconexão automática.
 
 Se o servidor cair ou fechar a conexão, ``connected`` vira ``False`` e uma
 única mensagem ``{"type": "disconnected"}`` é enfileirada para o jogo
@@ -69,9 +71,17 @@ PROTOCOL_VERSION = 1
 
 # Tempo máximo de leitura/envio no socket: a leitura acorda nesse ritmo
 # (para o ping de manutenção) e um envio travado não congela o jogo.
-_SOCKET_TIMEOUT = 5.0
-# Intervalo do ping automático que mantém a conexão viva na espera.
-_KEEPALIVE_SECONDS = 25.0
+_SOCKET_TIMEOUT = 1.0
+# Silêncio (nada recebido) a partir do qual o cliente sonda com ping;
+# na sala de espera o pong responde e zera o silêncio, então o ping
+# de manutenção sai a cada ~4 s de silêncio, não a cada 25 s cegos.
+_SILENCE_PROBE_SECONDS = 4.0
+_PROBE_INTERVAL_SECONDS = 2.0
+# Watchdog half-open/stall: silêncio total, ping sem pong ou estados
+# da corrida parados por mais que isto = conexão morta, mesmo sem
+# FIN/RST (Wi-Fi caiu, servidor travou, NAT esqueceu o mapeamento).
+# Sem watchdog, o recv esperava para sempre e o jogo nunca reconectava.
+_STALL_TIMEOUT_SECONDS = 10.0
 # Teto do buffer de leitura sem quebra de linha (proteção básica).
 _MAX_BUFFER_BYTES = 1024 * 1024
 # Fila de mensagens: teto com descarte dos "state" mais antigos (o jogo
@@ -83,6 +93,32 @@ _RECONNECT_MAX_SECONDS = 25.0
 # Ping de medição de latência durante a corrida (estados chegam a
 # 20 Hz, então o ping de ociosidade nunca dispararia sozinho).
 _LATENCY_PING_SECONDS = 2.0
+
+
+def _enable_keepalive(sock: socket.socket) -> None:
+    """TCP keepalive + NODELAY (otimização/detecção, nunca fatal).
+
+    Keepalive faz o sistema operacional perceber um par que sumiu
+    sem FIN/RST (half-open) em ~20 s em vez de horas; o watchdog de
+    aplicação continua sendo a detecção principal.
+    """
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    except OSError:
+        return
+    for name, value in (("TCP_KEEPIDLE", 10), ("TCP_KEEPINTVL", 3),
+                        ("TCP_KEEPCNT", 3)):
+        opt = getattr(socket, name, None)
+        if opt is None:
+            continue
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, opt, value)
+        except OSError:
+            pass
 
 
 class NetError(Exception):
@@ -167,6 +203,15 @@ class NetClient:
         self._closing = False
         self._disconnect_notified = False
         self._last_ping_at = 0.0
+        self._last_received_at = 0.0
+        self._last_probe_at = 0.0
+        self._unanswered_ping_at: float | None = None
+        self._last_state_at: float | None = None
+        # Geração da conexão: thread receptora de uma conexão antiga
+        # (close/connect rápidos, reconexão em andamento) não pode
+        # ressuscitar a sessão nem poluir a fila da conexão nova.
+        self._generation = 0
+        self._close_event = threading.Event()
 
     # ------------------------------------------------------------------
     # Conexão
@@ -201,6 +246,9 @@ class NetClient:
 
         with self._condition:
             self._queue.clear()
+        self._generation += 1
+        generation = self._generation
+        self._close_event.clear()
         self._closing = False
         self._disconnect_notified = False
         self._reconnect_grace = None
@@ -241,17 +289,19 @@ class NetClient:
         # receptora acorda periodicamente (ping de manutenção) e um
         # envio travado vira erro em vez de congelar o jogo.
         sock.settimeout(_SOCKET_TIMEOUT)
-        try:
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass  # otimização opcional; sem ela o jogo funciona igual
+        _enable_keepalive(sock)
 
         self._socket = sock
         self.connected = True
-        self._last_ping_at = time.monotonic()
+        now = time.monotonic()
+        self._last_ping_at = now
+        self._last_received_at = now
+        self._last_probe_at = 0.0
+        self._unanswered_ping_at = None
+        self._last_state_at = None
         self._thread = threading.Thread(
             target=self._receive_loop,
-            args=(sock,),
+            args=(sock, generation),
             name="kart-net-receiver",
             daemon=True,
         )
@@ -271,12 +321,20 @@ class NetClient:
         """
         # Marca o fechamento ANTES do "leave": se esse envio falhar
         # (socket já morto), a thread receptora não pode tratar a
-        # saída proposital como queda nem tentar reconectar.
+        # saída proposital como queda nem tentar reconectar. A
+        # geração nova + evento acordam/invalidam qualquer reconexão
+        # em andamento: close() durante o backoff não ressuscita.
         self._closing = True
+        self._generation += 1
+        self._close_event.set()
         # Saída proposital avisa o servidor ("leave") para liberar a
         # vaga na hora; só queda sem aviso entra no período de graça
         # de reconexão. Sem isso, fechar o jogo seguraria a sala.
-        if self.connected and self.room_code:
+        # Se um envio está travado ou já estamos reconectando, o
+        # leave só travaria o fechamento: derruba o socket e a vaga
+        # expira pela graça no servidor.
+        if (self.connected and self.room_code and not self.reconnecting
+                and not self._send_lock.locked()):
             try:
                 self._send({"type": "leave"})
             except NetError:
@@ -403,6 +461,8 @@ class NetClient:
     def send_ping(self) -> None:
         """Envia um ``ping``; o servidor responde com ``pong``."""
         self._last_ping_at = time.monotonic()
+        if self._unanswered_ping_at is None:
+            self._unanswered_ping_at = self._last_ping_at
         self._send({"type": "ping", "t": self._last_ping_at})
 
     def leave(self) -> None:
@@ -519,7 +579,14 @@ class NetClient:
                 "Você não está conectado ao servidor. "
                 "Conecte-se antes de continuar.")
         data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
-        with self._send_lock:
+        # Não enfileira atrás de um envio travado: input a 20 Hz
+        # bloqueado no lock congela o jogo inteiro (stall). O
+        # watchdog derruba o socket travado e libera o lock.
+        if not self._send_lock.acquire(timeout=0.25):
+            raise NetError(
+                "A conexão com o servidor está travada. "
+                "Tentando reconectar.")
+        try:
             try:
                 sock.sendall(data)
             except OSError:
@@ -535,6 +602,8 @@ class NetClient:
                 raise NetError(
                     "A conexão com o servidor caiu. "
                     "Tente conectar de novo.") from None
+        finally:
+            self._send_lock.release()
 
     def _transport_dead(self, sock: socket.socket) -> None:
         """Derruba um socket morto para a thread receptora acordar.
@@ -552,7 +621,8 @@ class NetClient:
         except OSError:
             pass
 
-    def _receive_loop(self, sock: socket.socket) -> None:
+    def _receive_loop(self, sock: socket.socket,
+                      generation: int) -> None:
         """Thread receptora: lê linhas JSON e enfileira cada mensagem.
 
         Se a conexão cair sem ser proposital e houver vaga retomável
@@ -560,18 +630,45 @@ class NetClient:
         e enfileira ``reconnecting``/``reconnected`` para o jogo
         anunciar por voz; ``disconnected`` só vem se a retomada
         falhar de vez (graça expirada/servidor fora).
+
+        Watchdog half-open/stall: silêncio total, ping sem pong ou
+        estados da corrida parados além de ``_STALL_TIMEOUT_SECONDS``
+        declaram a conexão morta mesmo sem FIN/RST — antes, um
+        servidor/rede que parava de responder sem fechar o socket
+        deixava o jogo esperando para sempre, sem reconectar.
         """
         buffer = b""
         while True:
             try:
                 while True:
+                    if self._closing or generation != self._generation:
+                        return
                     try:
                         chunk = sock.recv(65536)
                     except socket.timeout:
-                        if self._closing:
+                        if self._closing or generation != self._generation:
                             return
-                        if (time.monotonic() - self._last_ping_at
-                                >= _KEEPALIVE_SECONDS):
+                        now = time.monotonic()
+                        silence = now - self._last_received_at
+                        ping_age = (
+                            now - self._unanswered_ping_at
+                            if self._unanswered_ping_at is not None
+                            else 0.0)
+                        snap_state = (self.snapshot or {}).get("state")
+                        state_age = (
+                            now - self._last_state_at
+                            if self._last_state_at is not None
+                            and snap_state in ("countdown", "racing")
+                            else 0.0)
+                        if (silence >= _STALL_TIMEOUT_SECONDS
+                                or ping_age >= _STALL_TIMEOUT_SECONDS
+                                or state_age >= _STALL_TIMEOUT_SECONDS):
+                            raise ConnectionError(
+                                "watchdog: conexão sem resposta")
+                        if (silence >= _SILENCE_PROBE_SECONDS
+                                and now - self._last_probe_at
+                                >= _PROBE_INTERVAL_SECONDS):
+                            self._last_probe_at = now
                             try:
                                 self.send_ping()
                             except NetError:
@@ -579,24 +676,26 @@ class NetClient:
                         continue
                     if not chunk:
                         break  # servidor fechou a conexão
+                    self._last_received_at = time.monotonic()
                     buffer += chunk
                     while b"\n" in buffer:
                         line, buffer = buffer.split(b"\n", 1)
-                        self._handle_line(line)
+                        self._handle_line(line, generation)
                     if len(buffer) > _MAX_BUFFER_BYTES:
                         break  # servidor mandando lixo sem fim
             except (OSError, ConnectionError):
                 pass  # queda de rede ou close() durante a leitura
-            if self._closing:
+            if self._closing or generation != self._generation:
                 return
             buffer = b""
-            resumed = self._try_reconnect()
+            resumed = self._try_reconnect(generation)
             if resumed is None:
-                self._mark_disconnected()
+                if not self._closing and generation == self._generation:
+                    self._mark_disconnected()
                 return
             sock, buffer = resumed
 
-    def _try_reconnect(self):
+    def _try_reconnect(self, generation: int):
         """Tenta retomar a vaga; devolve (socket, resto do buffer)."""
         if not (self._host and self.room_code and self.player_id
                 and self.resume_token):
@@ -623,19 +722,24 @@ class NetClient:
         deadline = time.monotonic() + budget
         delay = 0.5
         try:
-            while not self._closing and time.monotonic() < deadline:
-                time.sleep(delay)
+            while (not self._closing and generation == self._generation
+                   and time.monotonic() < deadline):
+                # Espera interrompível: close() acorda na hora e a
+                # geração nova impede ressuscitar a sessão fechada.
+                if self._close_event.wait(delay):
+                    return None
+                if self._closing or generation != self._generation:
+                    return None
                 delay = min(delay * 2, 5.0)
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 sock.settimeout(3.0)
                 try:
                     sock.connect((self._host, self._port))
+                    if self._closing or generation != self._generation:
+                        sock.close()
+                        return None
                     sock.settimeout(_SOCKET_TIMEOUT)
-                    try:
-                        sock.setsockopt(
-                            socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    except OSError:
-                        pass
+                    _enable_keepalive(sock)
                     self._socket = sock
                     self.connected = True
                     self._resume_result = None
@@ -649,19 +753,29 @@ class NetClient:
                     wait_until = time.monotonic() + 3.0
                     while (self._resume_result is None
                            and time.monotonic() < wait_until
-                           and not self._closing):
+                           and not self._closing
+                           and generation == self._generation):
                         try:
                             chunk = sock.recv(65536)
                         except socket.timeout:
-                            break
+                            continue  # até wait_until, não 1 timeout só
                         if not chunk:
                             break
+                        self._last_received_at = time.monotonic()
                         buffer += chunk
                         while b"\n" in buffer:
                             line, buffer = buffer.split(b"\n", 1)
-                            self._handle_line(line)
+                            self._handle_line(line, generation)
                     if self._resume_result:
-                        self._last_ping_at = time.monotonic()
+                        if self._closing or generation != self._generation:
+                            sock.close()
+                            return None
+                        now = time.monotonic()
+                        self._last_ping_at = now
+                        self._last_received_at = now
+                        self._last_probe_at = 0.0
+                        self._unanswered_ping_at = None
+                        self._last_state_at = now
                         # Retomada deu certo: uma queda futura tem de
                         # avisar de novo, e nenhum "disconnected" velho
                         # pode chegar ao jogo depois do "reconnected".
@@ -674,7 +788,14 @@ class NetClient:
                                        "latency_ms": self.latency_ms})
                         return sock, buffer
                     if self._resume_result is False:
-                        return None  # servidor recusou: vaga expirou
+                        # Servidor recusou (vaga expirou/token rodado):
+                        # fecha o socket da tentativa em vez de vazar
+                        # a conexão aberta no servidor até o idle.
+                        self.connected = False
+                        if self._socket is sock:
+                            self._socket = None
+                        sock.close()
+                        return None
                 except (OSError, NetError):
                     pass
                 self.connected = False
@@ -701,8 +822,11 @@ class NetClient:
             self._queue.append(message)
             self._condition.notify_all()
 
-    def _handle_line(self, line: bytes) -> None:
+    def _handle_line(self, line: bytes,
+                     generation: int | None = None) -> None:
         """Interpreta uma linha recebida; linhas inválidas são ignoradas."""
+        if generation is not None and generation != self._generation:
+            return  # resto de uma conexão antiga já substituída
         line = line.strip()
         if not line:
             return
@@ -728,6 +852,7 @@ class NetClient:
                         and seq <= self._last_snapshot_seq):
                     return
                 self._last_snapshot_seq = seq
+            self._last_state_at = time.monotonic()
             if (time.monotonic() - self._last_ping_at
                     >= _LATENCY_PING_SECONDS):
                 try:
@@ -826,6 +951,7 @@ class NetClient:
                     except OSError:
                         pass
         elif kind == "pong":
+            self._unanswered_ping_at = None
             stamp = message.get("t")
             if isinstance(stamp, (int, float)) \
                     and not isinstance(stamp, bool):
@@ -883,6 +1009,7 @@ class NetClient:
         elif kind in ("race_started", "state"):
             if kind == "race_started":
                 self._last_snapshot_seq = None
+                self._last_state_at = time.monotonic()
                 self.results = None  # corrida nova, resultado velho fora
             if self.player_id is not None and isinstance(
                     message.get("snapshot"), dict):
