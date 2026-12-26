@@ -6576,6 +6576,106 @@ class Game:
                                   shadow=False)
                 y += line_h
 
+    def _draw_menu_icon(self, action, cx, cy, selected):
+        """Icone desenhado por acao do menu principal (v15)."""
+        gold = (255, 196, 0)
+        cyan = (0, 186, 255)
+        soft = (150, 175, 215)
+        color = gold if selected else soft
+        action = str(action or "")
+        if action == "play_offline":  # bandeira quadriculada
+            pygame.draw.line(self.screen, color, (cx - 10, cy - 14),
+                             (cx - 10, cy + 14), 3)
+            for row in range(3):
+                for col in range(3):
+                    cell = (255, 255, 255) if (row + col) % 2 == 0 else color
+                    pygame.draw.rect(self.screen, cell,
+                                     (cx - 8 + col * 7, cy - 14 + row * 7,
+                                      7, 7))
+        elif action == "play_online":  # globo
+            pygame.draw.circle(self.screen, color, (cx, cy), 14, 3)
+            pygame.draw.ellipse(self.screen, color,
+                                (cx - 7, cy - 14, 14, 28), 2)
+            pygame.draw.line(self.screen, color, (cx - 14, cy),
+                             (cx + 14, cy), 2)
+        elif action == "tutorial":  # livro aberto
+            pygame.draw.polygon(self.screen, color, [
+                (cx, cy - 8), (cx - 15, cy - 13), (cx - 15, cy + 11),
+                (cx, cy + 6)])
+            pygame.draw.polygon(self.screen, cyan if selected else color, [
+                (cx, cy - 8), (cx + 15, cy - 13), (cx + 15, cy + 11),
+                (cx, cy + 6)])
+        elif action == "settings":  # engrenagem simples
+            for step in range(8):
+                angle = step * math.pi / 4
+                pygame.draw.line(
+                    self.screen, color,
+                    (cx + math.cos(angle) * 8, cy + math.sin(angle) * 8),
+                    (cx + math.cos(angle) * 15, cy + math.sin(angle) * 15),
+                    5)
+            pygame.draw.circle(self.screen, color, (cx, cy), 9)
+            pygame.draw.circle(self.screen, (12, 16, 38), (cx, cy), 4)
+        elif action == "quit":  # porta/seta de saida
+            pygame.draw.rect(self.screen, color,
+                             (cx - 13, cy - 14, 16, 28), 3,
+                             border_radius=3)
+            pygame.draw.polygon(self.screen, gold if selected else color, [
+                (cx + 2, cy - 6), (cx + 15, cy), (cx + 2, cy + 6)])
+        else:
+            pygame.draw.circle(self.screen, color, (cx, cy), 6)
+
+    def _draw_menu_track_cards(self, x, y, width):
+        """Cartoes das 3 pistas na prateleira do menu (v15).
+
+        O menu nao termina em vazio marinho: cada pista aparece com
+        seu ceu noturno, silhueta e nome; a salva ganha selo.
+        """
+        tracks = list(getattr(self, "tracks", []) or [])[:3]
+        if not tracks:
+            return y
+        gap = 12
+        card_w = (width - gap * (len(tracks) - 1)) // len(tracks)
+        card_h = 92
+        saved = self._clamp_track(getattr(
+            self.settings, "track_index", self.selected_track_index))
+        moods = ("refletores", "lua e neblina", "mar e farol")
+        for index, track in enumerate(tracks):
+            cx = x + index * (card_w + gap)
+            theme = self._theme(index)
+            self._panel((cx, y, card_w, card_h), alpha=248, radius=16,
+                        border=(255, 196, 0) if index == saved
+                        else (72, 122, 172))
+            strip = pygame.Rect(cx + 8, y + 8, card_w - 16, 36)
+            pygame.draw.rect(self.screen, theme["sky_top"], strip,
+                             border_radius=10)
+            pygame.draw.rect(self.screen, theme["sky_bottom"],
+                             (strip.x, strip.y + 18, strip.width, 18))
+            pygame.draw.circle(self.screen, (238, 243, 255),
+                               (strip.right - 20, strip.y + 14), 7)
+            pygame.draw.polygon(self.screen, theme["hill"], [
+                (strip.x, strip.bottom), (strip.x + 34, strip.y + 24),
+                (strip.x + 72, strip.bottom)])
+            pygame.draw.polygon(self.screen, theme["mountain"], [
+                (strip.x + 52, strip.bottom),
+                (strip.x + 96, strip.y + 20), (strip.right, strip.bottom)])
+            pygame.draw.rect(self.screen, theme.get("edge_light",
+                                                    (0, 186, 255)),
+                             (strip.x, strip.bottom - 4, strip.width, 3))
+            name = str(getattr(track, "name", f"Pista {index + 1}"))
+            name = {"Serra da Neblina": "Serra Neblina",
+                    "Circuito do Farol": "Farol"}.get(name, name)
+            self._text_center(
+                self._fit_text(name, self.font_tiny, card_w - 14),
+                y + 47, self.font_tiny, (255, 255, 255),
+                x=cx + card_w // 2, shadow=False)
+            tag = "PISTA SALVA" if index == saved else moods[index]
+            self._text_center(tag, y + 47 + self.font_tiny.get_linesize(),
+                              self.font_tiny,
+                              (255, 220, 120) if index == saved
+                              else (160, 190, 225),
+                              x=cx + card_w // 2, shadow=False)
+        return y + card_h
+
     def _draw_menu_items(self, menu, panel_rect, row_height=None):
         """Itens do menu dentro do painel, sem nunca estourar (B1).
 
@@ -6629,6 +6729,11 @@ class Game:
                     (x + 44, cy - 13), (x + 44, cy + 13), (x + 66, cy)])
                 pygame.draw.polygon(self.screen, (10, 14, 36), [
                     (x + 44, cy - 13), (x + 44, cy + 13), (x + 66, cy)], 2)
+            if not selected:  # focado: a seta dourada ocupa a calha
+                self._draw_menu_icon(getattr(item, "action", ""),
+                                     x + 52,
+                                     item_y + (row_height - 8) // 2,
+                                     selected)
             label = self._fit_text(str(getattr(item, "label", "")),
                                    font, w - 130)
             self._draw_text(
@@ -6828,6 +6933,10 @@ class Game:
                                       x=panel_x + panel_w // 2,
                                       shadow=False)
                     y += desc_font.get_linesize()
+        if self.state == ST_MAIN:
+            cards_y = panel_y + panel_h + (desc_h + 18 if desc_h else 12)
+            if cards_y + 92 <= WINDOW_SIZE[1] - 96:
+                self._draw_menu_track_cards(panel_x, cards_y, panel_w)
         if self.state == ST_SETTINGS:
             commands = [("Setas", "Ajustar", False),
                         ("Esc", "Salvar e voltar", False),
@@ -6936,12 +7045,15 @@ class Game:
         small_font = self._font(38, bold=False)
         note_font = self._font(44)
         if self._speech_available():
-            context = "Voz ou leitor detectado."
+            context = "A voz do jogo lê esta tela."
             solution = ("Com SIM, menus e", "corrida são falados.")
         else:
-            context = "Sem voz sintetizada aqui."
-            solution = ("Com SIM, usa seu leitor",
-                        "de tela (NVDA/Orca).")
+            # Coerente (v15): sem voz sintetizada, quem le esta
+            # tela e o leitor do jogador; a voz do jogo so entra
+            # nas proximas telas se ele escolher SIM.
+            context = "Seu leitor lê esta tela."
+            solution = ("Com SIM, a voz do jogo",
+                        "entra nas próximas telas.")
         self._draw_text(self._fit_text(context, small_font,
                                        note_w - 76),
                         note_y + 10, small_font, (168, 190, 224),
@@ -6976,9 +7088,9 @@ class Game:
             current = items[0]
         card_y, card_w, card_h, gap = 492, 460, 144, 32
         details = {
-            True: ("SIM", "voice", "Leitor de tela e voz",
+            True: ("SIM", "voice", "Leitor + voz do jogo",
                    "Recomendado", "star"),
-            False: ("NÃO", "screen", "Só gráficos e sons",
+            False: ("NÃO", "screen", "Sem voz: tela e sons",
                     "Muda depois (F2)", "return"),
         }
         for index, item in enumerate(items[:2]):
@@ -7120,7 +7232,7 @@ class Game:
         # iguais entre os três comandos, setas dentro da cápsula.
         self._draw_command_bar([
             ("Setas", "Escolher", False), ("Enter", "Confirmar", False),
-            ("F3", "Repetir", False)],
+            ("F3", "Ouvir de novo", False)],
             y=652, uniform=True, label_size=54, key_height=56,
             label_bold=False)
         self._draw_notice()

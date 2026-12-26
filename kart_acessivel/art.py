@@ -2760,16 +2760,27 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
         for side in (-1, 1):
             line((side * 21, -32), (side * 21, -14),
                  shade(metal, 0.85), 6)
-        rect(0, -80, 60, 48, COLORS["white"], radius=9, outline_w=4)
-        rect(0, -80, 60, 11, color, radius=5)
+        if number == "estrela":  # jogador: marinho + estrela dourada
+            rect(0, -80, 60, 48, COLORS["navy"], radius=9, outline_w=4)
+            rect(0, -80, 60, 11, COLORS["gold"], radius=5)
+            star = []
+            for step in range(10):
+                radius = 15 if step % 2 == 0 else 6.5
+                angle = -math.pi / 2 + step * math.pi / 5
+                star.append((radius * math.cos(angle),
+                             -54 + radius * math.sin(angle)))
+            poly(star, COLORS["gold"], outline_w=3)
+        else:
+            rect(0, -80, 60, 48, COLORS["white"], radius=9, outline_w=4)
+            rect(0, -80, 60, 11, color, radius=5)
+            font = get_font(max(14, int(50 * s)), bold=True)
+            label = font.render(str(number), True, ink)
+            label_c = pt(0, -48)
+            surface.blit(label, (label_c[0] - label.get_width() / 2,
+                                 label_c[1] - label.get_height() / 2))
         for bx, by in ((-24, -50), (24, -50), (-24, -36), (24, -36)):
             pygame.draw.circle(surface, metal, pt(bx, by),
                                max(1, int(3.5 * s)))
-        font = get_font(max(14, int(50 * s)), bold=True)
-        label = font.render(str(number), True, ink)
-        label_c = pt(0, -48)
-        surface.blit(label, (label_c[0] - label.get_width() / 2,
-                             label_c[1] - label.get_height() / 2))
 
 
 
@@ -3093,20 +3104,16 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False,
 
     # Karts do fundo para a frente; longe = mais escuro e menos
     # spill da mesma fonte. Macacão sempre distinto da carroceria.
+    # Identidade fixa v15 nas duas variantes (so ceu/luzes mudam):
+    # Luna vermelha placa 2 ao fundo, Theo laranja placa 3 no meio,
+    # jogador ciano placa-estrela em primeiro plano.
     palette = (
-            (lerp_color(KART_COLORS[3], (30, 42, 80), 0.30), 1,
+            (lerp_color(KART_COLORS[1], (30, 42, 80), 0.30), 2,
              lerp_color(COLORS["white"], (90, 110, 150), 0.30),
-             KART_COLORS[3], (24, 60, 44), 0.45),
-            (lerp_color(KART_COLORS[1], (30, 42, 80), 0.14), 2,
-             COLORS["white"], KART_COLORS[1], (110, 30, 40), 0.75),
-            (KART_COLORS[0], 3, COLORS["white"], KART_COLORS[0],
-             (24, 36, 84), 1.0)) if primeira else (
-            (lerp_color(KART_COLORS[1], (30, 42, 80), 0.30), 1,
-             lerp_color(COLORS["white"], (90, 110, 150), 0.30),
-             KART_COLORS[1], (24, 36, 84), 0.45),
-            (lerp_color(KART_COLORS[6], (30, 42, 80), 0.14), 2,
-             COLORS["white"], KART_COLORS[6], (92, 52, 160), 0.75),
-            (KART_COLORS[0], 3, COLORS["white"], KART_COLORS[0],
+             KART_COLORS[1], (110, 30, 40), 0.45),
+            (lerp_color(KART_COLORS[2], (30, 42, 80), 0.14), 3,
+             COLORS["white"], KART_COLORS[2], (120, 62, 16), 0.75),
+            (KART_COLORS[0], "estrela", COLORS["white"], KART_COLORS[0],
              (24, 36, 84), 1.0))
     for (ground_y, lane, kscale), (kcolor, number, helmet, stripe,
             suit, light) in zip(grid, palette):
