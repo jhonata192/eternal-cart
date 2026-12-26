@@ -85,7 +85,7 @@ class KartHudV14Test(unittest.TestCase):
         mesh = render3d.build_kart_mesh(lod=0)
         materials = {f.material for f in mesh.faces}
         for material in ("grade-motor", "lanterna", "difusor",
-                         "eixo-traseiro", "apoio-cabeca"):
+                         "eixo-traseiro", "gola"):  # v23 sem bloco escuro
             self.assertIn(material, materials)
 
     def test_label_position_rank_fallback(self):

@@ -53,7 +53,14 @@ class KartIdentityV13Test(unittest.TestCase):
                             self.assertLess(_lum(b), _lum(h) - 60,
                                             (index, lod, b))
                 for s in suit:
-                    self.assertLess(_lum(s), 110, (index, lod, s))
+                    # v26: macacao marinho (cor do piloto levada
+                    # ao azul-marinho, como o hero) — bem mais
+                    # ESCURO que a carroceria saturada; o pastel
+                    # claro da v23 sumia atras do volante e o
+                    # tronco nem aparecia (juiz 94/100).
+                    self.assertLess(_lum(s), _lum(body) - 25,
+                                    (index, lod, s))
+                    self.assertNotEqual(s, tuple(body[:3]))
 
     def test_wing_is_carbon_not_body_color(self):
         for index, body in enumerate(render3d._kart_colors()):

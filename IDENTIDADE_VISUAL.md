@@ -210,12 +210,14 @@ ultrapassagens e posições pelo nome.
 
 ## 4. Tipografia
 
-- Família: a fonte embutida do próprio pygame, a freesansbold
-  (`freesansbold.ttf`), pedida com `pygame.font.SysFont(None, tamanho,
-  bold=True)` pela função `get_font`. Atenção: não é uma fonte do
-  sistema operacional. Ela viaja com o pygame, então o jogo renderiza
-  igual no Windows e no Linux, sem baixar nem embutir fonte de
-  terceiros. Não embuta fonte de terceiros no projeto.
+- Família (v19): Arial no Windows, Liberation Sans no Linux
+  (métrica compatível com Arial), DejaVu/Noto como reserva, pela
+  função `get_font` (`FONT_STACK` em art.py). É a fonte sans do
+  próprio sistema: não se baixa nem se embute fonte de terceiros
+  no projeto. A freesansbold embutida do pygame (até a v18) tinha
+  desenho apertado, só peso bold de verdade e o "º" ilegível; os
+  tamanhos nominais do código, calibrados nela, são convertidos
+  por 0,68 em `get_font` para a ocupação na tela não mudar.
 - Lettering do logo: sobre essa fonte, o nome ganha contorno suave em
   superamostragem, extrusão escura e a régua-base alinhada sob cada
   palavra, sem inclinação. É desenho, não outra fonte.
@@ -229,10 +231,10 @@ ultrapassagens e posições pelo nome.
   Sistema da tela inicial (v12), medido na
   fonte renderizada (caixa-alta / altura-x): pergunta 28/21
   (58 bold), título dos cartões 32/24 (64 bold), descrição 27/20
-  (54 regular), etiqueta 26/19 (52 regular), selo SELECIONADO 22
+  (54 regular), etiqueta 26/19 (52 regular), selo FOCADO 22
   (44 bold), rodapé 27/20 (54 regular), nota de estado: contexto
   19/14 (38 regular) e solução 22/17 (44 bold). Uma família só
-  (freesansbold embutida), dois pesos. Contrastes WCAG medidos:
+  (Arial/Liberation), dois pesos. Contrastes WCAG medidos:
   descrição focada 11,1 para 1, descrição não focada 12,1 para
   1, etiqueta focada 8,7 para 1, etiqueta não focada 10,1 para 1,
   título focado 11,9 para 1, selo 11,9 para 1, solução da nota
@@ -731,11 +733,267 @@ turbo, tecla de uso ou onde pegar item). Prints de avaliação em
   `tools/gerar_prints_v16.py`. Testes em
   `tests/test_design_v16.py`.
 
+## 11e. Design v17 (correção das reprovações 6,8/10 e 74/100)
+
+- Dígitos da placa em traços finos com diagonais e contadores
+  abertos (a grade 3x5 cheia lia espelhada: 3 virava "E", 4
+  perdia a haste, 2/5 se confundiam), placa maior e teste que
+  renderiza o kart de costas e amostra os pixels projetados —
+  não só a malha. Decalque desenha depois da placa no painter.
+- Piloto com corpo: faixa do capacete em segmentos tangentes
+  seguindo a esfera (sem placa plana nem caixa no topo),
+  protetores de orelha, queixeira, viseira envolvente, ombros
+  largos com ombreiras, braços para fora com cotovelo visível,
+  macacão escuro distinto da carroceria e asa baixa/estreita.
+- Telas de escolha com fundo próprio (a cena hero vazava entre
+  os cartões) e cartão alto que ocupa a tela: cena em escala
+  uniforme (sem esticar), linha de selo própria (chip "PISTA 1
+  DE 3" + SALVA/ATUAL com visto, nunca sobre o desenho),
+  resumo curto inteiro, barras de característica rotuladas
+  (Curvas/Retas, Velocidade/Agressividade) e barra de ação.
+- Plaquinha com regra única: só kart à frente entre 2,5 e
+  30 m, no máximo 3 (os mais próximos); colidiu, não desenha —
+  sem pilha, sem nome maior que o kart longe.
+- Ícones do menu superamostrados e inequívocos (bandeira
+  quadriculada, globo com duas pessoas, livro com volante,
+  engrenagem de dentes retos, porta entreaberta com seta),
+  sempre visíveis. Mini cartões com nome completo da pista,
+  cena maior e selo SALVA com visto.
+- Pistas com identidade forte: Vale com anéis do eco grandes,
+  arquibancada e vaga-lumes; Serra com picos nevados, pinheiros
+  largos, rocha com neve e neblina; Farol com torre listrada,
+  feixe sobre o mar, boias grandes e palmeiras — no cartão, no
+  horizonte e no cenário 3D (segundo objeto também do elenco).
+- HUD sem resíduos: LARGADA/CHEGADA em colunas próprias,
+  ranking com recorte e contagem de quem ficou fora, raio na
+  legenda do turbo, item sem moldura dupla, aviso de curva em
+  chip discreto (sem losango 2D duplicando a placa 3D) e um
+  selo de ré só.
+- Prints em `prints-v17/` (23 arquivos, incluindo escolha de
+  pista/dificuldade), gerados por `tools/gerar_prints_v17.py`.
+  Testes em `tests/test_design_v17.py`.
+
+## 11f. Design v19 (correção da reprovação 86/100 da v18)
+
+- Contagem sem colisão por construção: semáforo, número e
+  "PREPARE-SE!" medidos e centrados como conjunto
+  (`_countdown_parts`, testado disjunto), pílula entre os
+  painéis do HUD, abaixo do progresso e acima da grade.
+- Item sem truncar: painel de 264 px, nome em destaque e ação
+  como tecla desenhada [Espaço] + "usar" (a v18 cortava para
+  "Espaço: ...").
+- Estados com um vocabulário só em todas as telas: FOCADO =
+  anel branco + pílula branca com seta (onde o Enter age);
+  SALVA = pílula dourada com visto (o que está gravado, pista
+  e dificuldade). Sem "SELECIONADO"/"ATUAL" competindo, título
+  do cartão focado não muda de cor e a barra de ação é branca.
+- HUD interpretável: POSIÇÃO/VOLTA/TEMPO/VELOCIDADE rotulam
+  cada número, volta é "1 de 3", progresso diz "volta 2",
+  "volta 3" e "% do percurso", classificação tem título e
+  recorte por extenso ("mostrando 4º a 7º de 8", "3 à frente ·
+  1 atrás") e a legenda é "zona turbo: 151+".
+- Kart sem cara de protótipo: sem asa de F1 (lábio baixo na
+  traseira), decalque sobre o lábio (não flutuando atrás do
+  capacete), mangas na cor do kart, macacão legível, ombros
+  com volume, para-lamas flush com o pneu, lanterna vermelha
+  de ponta a ponta e sem dentes de difusor. No hero: ombros
+  redondos, braços grossos, luvas na cor do kart, faixa do
+  macacão, gola larga e borda inferior do capacete.
+- Mini cartões com pictograma grande por pista (anéis do eco,
+  picos com lua, farol com feixe) em vez de cena recortada em
+  faixa ilegível; cabeçalho "PISTA SALVA" e selo SALVA em
+  pílula, borda igual nos três.
+- Tipografia Arial (Windows) / Liberation Sans (Linux, métrica
+  compatível), regular e bold reais, em toda a interface —
+  sai a freesansbold embutida, de desenho apertado, peso único
+  e "º" ilegível. Barra de comandos encolhe rótulo/vão até
+  caber, nunca vaza.
+- Prints em `prints-v19/`, gerados por
+  `tools/gerar_prints_v19.py`. Testes em
+  `tests/test_design_v19.py`.
+
+## 11g. Design v21 (correção da reprovação 93/100 da v20)
+
+- Piloto como no hero/menu, dentro do orçamento de faces
+  (600/350/124): tronco na cor do piloto levada ao marinho,
+  ombros redondos, pescoço de pele, braço superior claro
+  descendo para fora, cotovelo, antebraço, luva no aro do
+  volante (volante nos LODs 0 e 1), faixa das costas na cor
+  do kart e para-choque metálico. Saem o macacão cinza-bloco,
+  a laje de ombros e os blocos pretos sob o capacete.
+- Pistas distintas: Vale teal sob refletores com portal do
+  eco sobre a pista a cada ~200 m e arquibancada iluminada
+  com letreiro; Serra violeta com picos nevados grandes e
+  bancos de neblina fortes sobre o horizonte e a pista;
+  Farol com mar dos dois lados (calçadão), farol inteiro à
+  direita fora da classificação e feixe forte em gradiente.
+- Caixas de item menores e apoiadas no chão (sombra + anel
+  dourado), topo abaixo dos capacetes, overlay compacto.
+- Etiquetas consistentes: todo oponente perto (-6 a +30 m,
+  ao lado inclusive) ganha "número nome", até 4, com desvio
+  de colisão e das zonas do HUD em vez de sumir.
+- Progresso sem cápsula de preenchimento: trilho com sulco,
+  marcadores inequívocos e percentual em tag colada no
+  losango. HUD mais leve (cabeçalho, progresso, classificação
+  e item compactos) sem perder informação.
+- Menu: ícone escalado dentro da pílula de seleção (mastro
+  não atravessa bordas), subtítulo em todos os cartões de
+  pista (SALVA é selo no canto) e Vale como ondas de som/eco
+  com arquibancada, não alvo abstrato.
+- Cinza: velocidade com hachuras opostas na zona turbo,
+  rival identificado por número/nome (chip e etiqueta), não
+  só por cor. Prints em `prints-v21/` (30 arquivos, com
+  cinza por pista), testes em `tests/test_design_v21.py`.
+
+
+## 11h. Design v22 (correção da reprovação 94/100 da v21)
+
+- Anatomia visível no print ampliado, não só na malha: braços
+  cilíndricos sombreados em V aberto (ombro → cotovelo fora do
+  para-lama com cotoveleira clara → antebraço subindo → luva
+  grande com chevron no aro alto e claro do volante), tronco
+  estreito e claro, pescoço de pele, sem barras de ombreira e
+  sem blocos pretos sob o capacete. LOD0 e LOD1, mesmo
+  orçamento de faces (600/350/124).
+- Caixas de item com volume: cubo marinho sombreado, moldura
+  dourada fina sombreada, filete ciano e "?" branco em traços
+  nas quatro faces verticais (nunca espelhado, sem disco 2D),
+  apoiadas no chão com sombra e anel dourado grandes, topo
+  abaixo dos capacetes; em cinza, painel escuro/moldura
+  média/"?" branco.
+- Serra com neblina de verdade: terreno violeta, fog 3D mais
+  perto e forte, faixa e bancos de neblina sobre picos mais
+  baixos, lua menor entre os picos. Farol com feixe forte em
+  camadas sobre o mar/lua e sem bloco cinza do farol 3D sob a
+  classificação. Vale com arquibancada em volume (lateral,
+  degraus, escadas, colunas, público com cabeça/ombros) e
+  portal do eco com postes grossos, diagonais e travessa larga.
+- Etiquetas: todo oponente próximo até 48 m ganha
+  "número · nome", até 4, junto ao kart (lugares ordenados
+  pela distância ao topo do capacete, guia curta até ele).
+- Estilo aproximado do hero: pneu sulcado girando, manga/luva
+  sombreadas (não emissivas), contornos e acabamento no kart.
+- Ressalvas: tag de progresso curta ("3%") com o significado
+  na legenda, pílula SALVA na borda do mini cartão sem cobrir
+  o pictograma, classificação mais translúcida e zona turbo
+  com hachura em X, distinta da diagonal da velocidade.
+- Prints em `prints-v22/` (36 arquivos: os 30 estados/tamanhos/
+  cinza/50% + caixas/etiquetas e ampliações de piloto, caixas,
+  Mia/Ivy e etiquetas), gerados por
+  `tools/gerar_prints_v22.py`. Testes em
+  `tests/test_design_v22.py`.
+
+## 11i. Design v23 (correção da reprovação 93/100 da v22)
+
+- Anatomia com evidência na ampliação: volante grande com aro
+  claro fora da silhueta do tronco/capacete, luvas saturadas
+  segurando as laterais do aro com chevron branco grande,
+  cotovelo esférico escuro articulado fora do para-lama,
+  mangas quase brancas tingidas e tronco pastel estreito
+  (Mia/Ivy idem, sem braço da cor do kart), gola fechando o
+  pescoço — sem blocos escuros nem fragmentos sob o capacete.
+- Caixas cúbicas convincentes: inclinadas para a câmera, com
+  topo claro, lateral média e frontal escura (valores
+  forçados, volume também em cinza), "?" nas faces e no topo,
+  moldura fina recuada das quinas, sombra larga e anéis
+  branco/dourado destacados; topo abaixo dos capacetes.
+- Pistas: Serra com neblina forte velando horizonte, picos e
+  lua (fog 3D desde 13 m, véu em gradiente e bancos opacos);
+  Farol com feixe volumétrico de queda suave sem borda dura e
+  lua fora do feixe; Vale com arquibancada escalonada (cinco
+  fileiras recuando, parede lateral em escada, público com
+  cabeça/ombros, cobertura com espessura e letreiro) e portal
+  com diagonais grossas em X.
+- Etiquetas em escala por distância (Luna/Theo distantes
+  menores que Mia/Ivy), guia curta e sem invadir o capacete.
+- Pneus traseiros mais largos e para fora, sulco em chevron
+  claro legível na corrida; classificação translúcida de
+  verdade (alpha 206, alto contraste opaco).
+- Prints em `prints-v23/` (40 arquivos, com ampliações de
+  piloto, caixas, Mia/Ivy, etiquetas, pneu, Serra, Farol e
+  Vale), gerados por `tools/gerar_prints_v23.py`. Testes em
+  `tests/test_design_v23.py`.
+
+## 11j. Design v25 (correção da reprovação 93/100 da v24)
+
+- Volante de verdade, baixo e à frente do tronco: aro completo
+  (centro na altura do peito, topo abaixo do centro do
+  capacete, arco inferior sob o tronco), raios, cubo e coluna;
+  luvas escuras centradas no tubo com dedos individuais e
+  chevron branco legível também em Mia/Ivy (LOD1). Sem
+  triângulo marcador sobre o capacete do jogador.
+- Farol sem lua no quadro; feixe longo volumétrico (sprite
+  gaussiano em cache, queda suave até zero na ponta, sem borda
+  dura nem corte pelo topo/HUD) em todas as resoluções e em
+  cinza. Serra sem bordas duras: véu de neblina em sino,
+  nuvens e picos borrados, encostas veladas sem faixas
+  diagonais de fase/faceta, horizonte em gradiente.
+- Mia inteira no enquadramento da Serra em todas as
+  resoluções; painel de classificação com largura medida pelo
+  texto ("fora da lista: …" e cabeçalho com margem dos dois
+  lados).
+- Ressalvas: "?" do topo da caixa mais alongado e moldura mais
+  recuada/fina (sem mini-poste na quina); pneu com faixas fora
+  do centro para o chevron não ler como seta.
+- Prints em `prints-v25/` (49 arquivos, com ampliações de
+  piloto, Mia/Ivy, caixas, etiquetas, pneu, Serra/Mia, Farol,
+  Vale, hero e painel; corrida em 1280×900, 800×600, 50% e
+  cinza), gerados por `tools/gerar_prints_v25.py`. Testes em
+  `tests/test_design_v25.py`. Sem commit até o juiz passar de
+  95/100 (acúmulo v17–v25).
+
+## 11k. Design v26 (correção da reprovação 94/100 da v25)
+
+- Volante/piloto refeitos na projeção da câmera da corrida:
+  capacete menor e mais alto (centro 1,54, raio 0,32), tronco
+  largo em macacão marinho (cor do piloto levada ao
+  azul-marinho, como o hero) com ombros/pescoço/gola entre
+  capacete e aro — tronco visível, capacete sem flutuar. Anel
+  COMPLETO baixo à frente do tronco (centro y=0,76, raio
+  externo 0,68; topo projeta abaixo da base do capacete, nunca
+  atrás dele), banda clara com filete escuro, raios
+  horizontal/vertical/diagonais, cubo dourado e coluna
+  metálica grossa descendo até a frente do chassi. Luvas
+  escuras centradas no tubo lateral (o tubo entra por cima da
+  mão e sai por baixo), dedos na metade superior e chevron
+  branco grande CENTRADO na luva — legível também em Mia/Ivy
+  e sobre o rosa claro. Lábio traseiro e lanterna mais baixos
+  para não cortarem tronco/coluna. No hero do menu, os arcos
+  laterais do aro aparecem além do banco exatamente onde as
+  luvas seguram; barra do "Você" com respiro dos dois lados.
+- Farol: feixe gaussiano curvo de verdade — abertura crescendo
+  com dist**1,45 (isofotas curvas, nenhuma borda reta; a
+  descida do eixo não compensa mais a abertura no topo),
+  núcleo+halo gaussianos e sprite alto para o feixe morrer
+  antes da borda em todos os lados. Nuvens viram borrões
+  radiais de alfa baixo sem base reta (no Farol, altas e
+  fracas, longe do feixe); lua continua fora do quadro.
+- Serra com véu de neblina de verdade: encostas em cor única
+  emissiva (sem sombreamento por faceta nem fase — acabam as
+  faixas diagonais), montanhas/pinheiros do horizonte em
+  camadas borradas e quase da cor da neblina, picos
+  arredondados borrados, bancos de borrões radiais (sem
+  festão), gradiente céu→chão longo sem linha horizontal,
+  fog mais cedo/fechado e lua SEM disco — só halo e núcleo
+  gaussiano velados pelos bancos.
+- Ressalvas: "?" da caixa com arco curto e ponto branco grande
+  separado da haste e da moldura dourada (não lê mais "2");
+  sulco do pneu em faixa diagonal única atravessando a banda,
+  sem vértice no centro (não lê seta, não compete com a placa
+  de CURVA).
+- Prints em `prints-v26/` (49 arquivos, mesmos estados/
+  resoluções/cinza/50% e ampliações da v25), gerados por
+  `tools/gerar_prints_v26.py`. Testes em
+  `tests/test_design_v26.py` (geometria, projeção do anel
+  abaixo do capacete e pixels do feixe). Sem commit até o
+  juiz passar de 95/100 (acúmulo v17–v26).
+
 ## 12. Originalidade
 
 A identidade do Eternal Cart é original deste projeto: nome, símbolo,
 logo, paleta, padrões dos pilotos, karts, itens, caixas, cenários e
 fundos foram criados por código para este jogo. Não há personagens,
-símbolos, fontes ou imagens de terceiros, e nada que remeta a franquias
+símbolos ou imagens de terceiros (a tipografia é a fonte
+sans do próprio sistema operacional), e nada que remeta a franquias
 existentes de corrida de kart. Qualquer pessoa pode copiar, modificar e
 redistribuir esta arte junto com o jogo, nos termos da licença do projeto.

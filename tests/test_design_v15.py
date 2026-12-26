@@ -72,7 +72,9 @@ class KartIdentityV15Test(unittest.TestCase):
             mesh = render3d.build_item_box_mesh(detail=detail)
             materials = {f.material for f in mesh.faces}
             self.assertIn("placa", materials)
-            self.assertIn("neon", materials)
+            # v26: o ponto do "?" e branco (material placa),
+            # nao dourado/neon encostado na moldura dourada.
+            self.assertIn("moldura", materials)
 
 
 class GameV15Test(unittest.TestCase):
@@ -97,6 +99,9 @@ class GameV15Test(unittest.TestCase):
         self.assertEqual(game._stable_color_index("y", "Theo"), 2)
 
     def test_countdown_translucent_not_opaque_panel(self):
+        # Superado na v17/v19: pilula opaca marinho (texto legivel
+        # sobre qualquer cena) entre os paineis do HUD; o que fica
+        # e ela nao cobrir grade nem paineis.
         game = self.game
         game.render3d_quality = "high"
         game.selected_track_index = 0
@@ -108,7 +113,9 @@ class GameV15Test(unittest.TestCase):
         # (nao e o painel opaco marinho da v14 em toda a caixa).
         pixels = [game.screen.get_at((x, 170))[:3]
                   for x in range(340, 700, 40)]
-        self.assertTrue(any(sum(px) > 60 for px in pixels), pixels)
+        self.assertTrue(all(sum(px) < 120 for px in pixels), pixels)
+        x, y, w, h = self.gm.Game._countdown_rect()
+        self.assertLessEqual(y + h, 240)
 
     def test_empty_item_chip_is_compact(self):
         # Superado na v16 (juiz 6,3: HUD redundante): sem item nao

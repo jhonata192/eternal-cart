@@ -164,7 +164,7 @@ class TestModels(unittest.TestCase):
     def test_kart_dimensions_and_detail_levels(self):
         kart = render3d.build_kart_mesh(include_wheels=True)
         mins, maxs = kart.bounds()
-        self.assertTrue(1.6 < maxs[0] - mins[0] < 2.1)   # largura
+        self.assertTrue(1.6 < maxs[0] - mins[0] < 2.25)  # largura v23 pneu largo
         self.assertTrue(1.6 < maxs[1] - mins[1] < 2.0)   # altura c/ piloto
         self.assertTrue(2.6 < maxs[2] - mins[2] < 3.3)   # comprimento
         self.assertAlmostEqual(mins[1], 0.0, places=6)   # rodas no chão
@@ -527,8 +527,8 @@ class TestJudgeRegressions(unittest.TestCase):
         self.assertTrue(vale["night"])
         self.assertTrue(serra["night"])
         self.assertTrue(farol["night"])
-        self.assertLess(serra["ambient"], vale["ambient"] - 0.1)
-        self.assertLess(serra["fog_max"], 0.8)  # névoa não vira lava
+        self.assertLess(serra["diffuse"], vale["diffuse"])  # v25 encosta sem faixas
+        self.assertLessEqual(serra["fog_max"], 0.96)  # v26 veu de neblina
 
     def test_auto_adapts_below_low_with_dynamic_scale(self):
         renderer = render3d.Renderer3D()
@@ -574,9 +574,8 @@ class TestJudgeRegressionsHeadless(unittest.TestCase):
                 surface, lambda c: c[2] > 140 and c[1] > 80 and c[0] < 100,
                 region=(80, 330, 960, 720))
             self.assertGreater(cyan, 350, lateral)
-            # Marcador colado no capacete (ponta a poucos px do topo).
-            _x, tip_y, helmet_y = stats["marker"]
-            self.assertLess(abs(helmet_y - tip_y), 14)
+            # v25: sem triangulo marcador sobre o capacete.
+            self.assertIsNone(stats["marker"])
 
     def test_no_vegetation_in_the_sea(self):
         # Farol: palmeira/árvore/arbusto/pedra nunca com lateral de
@@ -644,7 +643,8 @@ class TestJudgeRegressionsHeadless(unittest.TestCase):
                 _view(self.tracks[index], index), size=(1024, 720),
                 quality="high")
             total = count = 0
-            for y in range(560, 700, 8):
+            # Abaixo do kart (camera v18): asfalto puro, sem piloto.
+            for y in range(650, 710, 8):
                 for x in range(420, 620, 8):
                     total += sum(surface.get_at((x, y))[:3])
                     count += 1
@@ -846,7 +846,8 @@ class TestPolishRegressionsHeadless(unittest.TestCase):
             _view(track, 0, distance=track.lap_length - 38.0,
                   lateral=0.0),
             size=(1024, 720), quality="high")
-        for region in ((400, 250, 505, 300), (520, 250, 625, 300)):
+        # Camera v18 (fov 54, recuo maior): banner em y 225-270.
+        for region in ((400, 225, 505, 270), (520, 225, 625, 270)):
             white = self.count_color(
                 surface, lambda c: min(c) > 215, region=region)
             black = self.count_color(

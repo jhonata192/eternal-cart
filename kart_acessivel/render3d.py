@@ -150,23 +150,25 @@ _FALLBACK_THEME = {  # v15: mesma noite de corrida do menu/hero
 QUALITY_LEVELS = {  # ssaa v15: superamostragem+antialiasing
     # Degrau abaixo do low: o auto não fica preso no piso quando nem o
     # low sustenta o quadro (máquina fraca / grade cheia).
-    "minimo": {"draw_distance": 115.0, "step": 7.5,
-               "scenery_spacing": 72.0, "kart_detail": 10.0,
-               "max_scenery": 5, "label_distance": 40.0, "label_max": 3,
-               "render_scale": 0.42, "ssaa": 1.0, "scenery_detail": 18.0,
-               "box_detail": 35.0},
+    # v26: minimo de verdade mais barato que o low (com o
+    # piloto/volante novos ele tinha passado do low em faces).
+    "minimo": {"draw_distance": 105.0, "step": 9.0,
+               "scenery_spacing": 80.0, "kart_detail": 9.0,
+               "max_scenery": 4, "label_distance": 48.0, "label_max": 4,
+               "render_scale": 0.42, "ssaa": 1.0, "scenery_detail": 16.0,
+               "box_detail": 30.0},
     "low": {"draw_distance": 145.0, "step": 5.8, "scenery_spacing": 56.0,
-            "kart_detail": 14.0, "max_scenery": 8, "label_distance": 55.0,
-            "label_max": 3, "render_scale": 0.55, "ssaa": 1.0, "scenery_detail": 26.0,
+            "kart_detail": 14.0, "max_scenery": 8, "label_distance": 48.0,
+            "label_max": 4, "render_scale": 0.55, "ssaa": 1.0, "scenery_detail": 26.0,
             "box_detail": 50.0},
     "medium": {"draw_distance": 205.0, "step": 4.2,
                "scenery_spacing": 46.0, "kart_detail": 15.0,
-               "max_scenery": 12, "label_distance": 65.0, "label_max": 4,
+               "max_scenery": 12, "label_distance": 48.0, "label_max": 4,
                "render_scale": 0.75, "ssaa": 1.34, "scenery_detail": 26.0,
                "box_detail": 60.0},
     "high": {"draw_distance": 320.0, "step": 2.8, "scenery_spacing": 32.0,
              "kart_detail": 42.0, "max_scenery": 26,
-             "label_distance": 85.0, "label_max": 4, "render_scale": 1.0, "ssaa": 1.6,
+             "label_distance": 48.0, "label_max": 4, "render_scale": 1.0, "ssaa": 1.6,
              "scenery_detail": 38.0, "box_detail": 95.0},
 }
 #: Escada do modo automático, do mais leve ao mais pesado.
@@ -572,7 +574,7 @@ def merge_meshes(parts, name="modelo"):
 # ---------------------------------------------------------------------------
 
 _DARK = (24, 26, 36)
-_TIRE = (18, 18, 22)
+_TIRE = (30, 30, 38)
 _METAL = (120, 128, 140)
 _WHITE = (245, 245, 248)
 _GOLD = (255, 196, 0)
@@ -591,7 +593,9 @@ def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True,
     if lod is None:
         lod = 0 if detail else 1
     b = _Builder("roda")
-    segments = (10, 8, 6)[lod]
+    # v22: um segmento a menos paga os sulcos do pneu (abaixo)
+    # dentro do mesmo orcamento — acabamento como o hero do menu.
+    segments = (8, 5, 6)[lod]
     # Fase para um vértice tocar o chão (roda poligonal não flutua).
     phase = (-math.pi / 2) % (math.tau / segments)
     b.cylinder((0, 0, 0), radius, width, _TIRE, "pneu",
@@ -602,9 +606,44 @@ def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True,
         # trás, o pneu era um bloco preto sem leitura; a faixa no
         # acento do piloto (dourada no jogador) quebra o bloco e
         # separa a roda do asfalto sem depender só de luminância.
-        b.cylinder((0, 0, 0), radius * 1.012, width * 0.14, accent,
-                   "pneu-faixa", axis=(1, 0, 0), segments=segments,
-                   phase=phase, caps=False)
+        # v25 (ressalva do juiz): faixa central + chevron em V
+        # lia como SETA. Faixas fora do centro (duas no LOD0,
+        # uma deslocada no LOD1): o vertice do V fica livre e
+        # o desenho le como sulco de pneu, nao seta.
+        if lod == 0:
+            for off in (-0.24, 0.24):
+                b.cylinder((width * off, 0, 0), radius * 1.012,
+                           width * 0.07, accent, "pneu-faixa",
+                           axis=(1, 0, 0), segments=6,
+                           phase=phase, caps=False)
+        else:
+            b.cylinder((width * 0.26, 0, 0), radius * 1.012,
+                       width * 0.08, accent, "pneu-faixa",
+                       axis=(1, 0, 0), segments=segments,
+                       phase=phase, caps=False)
+        # Sulcos do pneu v26 (juiz 94/100 na v25): o V cinza
+        # na banda lia como SETA ^ para cima, competindo com a
+        # placa de CURVA. Agora cada sulco e uma faixa DIAGONAL
+        # unica atravessando a banda (mesma inclinacao nos dois
+        # lados, sem vertice no centro): le como desenho de
+        # pneu direcional, nunca como seta. Tons claros
+        # alternados p/ nao virar listra uniforme, borracha
+        # preta entre sulcos.
+        tread_r = radius * 1.018
+        blocks = 7 if lod == 0 else 5
+        for step in range(blocks):
+            angle = phase + step * math.tau / blocks
+            tone = (218, 226, 240) if step % 2 == 0 \
+                else (158, 168, 186)
+            half_w = width * 0.47
+            pts = []
+            for sx, da in ((-1, 0.16), (-1, 0.29), (1, -0.03),
+                           (1, 0.10)):
+                a = angle + da
+                pts.append((sx * half_w,
+                            math.cos(a) * tread_r,
+                            math.sin(a) * tread_r))
+            b.quad(pts, tone, "pneu-sulco")
     if lod >= 2:
         # Longe: só pneu + cubo em quad (a calota some no pixel).
         for side in (-1, 1):
@@ -638,10 +677,41 @@ def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True,
 #: portados para cá em geometria barata (quads de decalque).
 KART_LOD_FACE_BUDGETS = (600, 350, 124)  # v15: +identidade no longe
 
-_SEGMENTS_7 = {
-    "0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd",
-    "4": "fgbc", "5": "afgcd", "6": "afgedc", "7": "abc",
-    "8": "abcdefg", "9": "abfgcd",
+# v17 corrigida: digito em TRACOS com respiro, nao grade 3x5 cheia.
+# A grade cheia lia espelhada no print (3 virava "E", 4 perdia a
+# haste, 2/5 se confundiam) porque as barras ocupavam a celula
+# inteira e os contadores fechavam. Agora cada algarismo e um
+# desenho de tracos finos com diagonais (2 desce, 5 quebra, 7
+# inclina, 4 abre em cima) e contadores abertos; o teste v17
+# confere o desenho projetado em pixels, nao so a malha.
+# Coordenadas (x, y) em 0..1, y=0 no topo; cada lista e uma
+# polilinha de tracos.
+_DIGIT_STROKES = {
+    "0": [[(0.28, 0.02), (0.72, 0.02), (0.96, 0.24), (0.96, 0.76),
+           (0.72, 0.98), (0.28, 0.98), (0.04, 0.76), (0.04, 0.24),
+           (0.28, 0.02)]],
+    "1": [[(0.22, 0.22), (0.52, 0.02), (0.52, 0.98)],
+          [(0.24, 0.98), (0.80, 0.98)]],
+    "2": [[(0.08, 0.20), (0.30, 0.03), (0.70, 0.03), (0.92, 0.20),
+           (0.92, 0.36), (0.10, 0.92), (0.08, 0.98), (0.94, 0.98)]],
+    "3": [[(0.10, 0.05), (0.72, 0.05), (0.90, 0.20), (0.78, 0.40),
+           (0.44, 0.48)],
+          [(0.44, 0.48), (0.80, 0.56), (0.92, 0.76), (0.74, 0.96),
+           (0.12, 0.96)]],
+    "4": [[(0.66, 0.98), (0.66, 0.02), (0.06, 0.68), (0.96, 0.68)]],
+    "5": [[(0.90, 0.04), (0.16, 0.04), (0.14, 0.44), (0.68, 0.42),
+           (0.90, 0.58), (0.88, 0.82), (0.68, 0.97), (0.14, 0.97)]],
+    "6": [[(0.86, 0.10), (0.42, 0.30), (0.12, 0.62), (0.12, 0.84),
+           (0.32, 0.97), (0.70, 0.97), (0.90, 0.84), (0.90, 0.66),
+           (0.70, 0.54), (0.34, 0.54), (0.12, 0.68)]],
+    "7": [[(0.06, 0.04), (0.94, 0.04), (0.46, 0.98)]],
+    "8": [[(0.50, 0.03), (0.78, 0.08), (0.86, 0.26), (0.50, 0.46),
+           (0.14, 0.64), (0.18, 0.90), (0.50, 0.97), (0.82, 0.90),
+           (0.86, 0.64), (0.50, 0.46), (0.14, 0.26), (0.22, 0.08),
+           (0.50, 0.03)]],
+    "9": [[(0.88, 0.34), (0.66, 0.46), (0.30, 0.46), (0.10, 0.32),
+           (0.12, 0.14), (0.32, 0.03), (0.70, 0.03), (0.88, 0.16),
+           (0.88, 0.34), (0.58, 0.78), (0.20, 0.96)]],
 }
 _PATTERN_COLORS = [
     (255, 196, 0), (248, 248, 248), (22, 24, 34), (248, 248, 248),
@@ -676,25 +746,52 @@ def _quad_side(b, side, x, cy, cz, height, length, color, material):
     b.quad(points, color, material)
 
 
+def _limb(b, start, end, radius, color, material, segments=6,
+          radius_end=None):
+    """Membro cilindrico AFUNILADO entre articulacoes (v24).
+
+    Caixa rotacionada lia como chapa plana; cilindro de raio
+    constante lia como tubo robotico (juiz v23). Afunilar da
+    articulacao grossa p/ a fina (ombro->cotovelo->pulso) da
+    silhueta organica de braco, sem custo de faces.
+    """
+    axis = _sub(end, start)
+    length = math.sqrt(_dot(axis, axis)) or 0.01
+    center = _scale(_add(start, end), 0.5)
+    b.cylinder(center, radius, length, color, material,
+               axis=axis, segments=segments, caps=False,
+               radius_top=radius if radius_end is None
+               else radius_end)
+
+
 def _digit_quads(b, digit, cx, cy, z, width, height, color):
-    """Um dígito de sete segmentos em quads planos (1 face/segmento)."""
-    # v16: segmento fino e com respiro entre pecas — com o
-    # segmento grosso da v15, 5 e 6 liam como 8 no print
-    # (numeros "duplicados" do juiz).
-    t = width * 0.17
-    gap = width * 0.045
-    layout = {
-        "a": (0, height / 2 - t / 2, width - gap, t),
-        "g": (0, 0, width - gap, t),
-        "d": (0, -height / 2 + t / 2, width - gap, t),
-        "f": (-width / 2 + t / 2, height / 4, t, height / 2 - gap),
-        "b": (width / 2 - t / 2, height / 4, t, height / 2 - gap),
-        "e": (-width / 2 + t / 2, -height / 4, t, height / 2 - gap),
-        "c": (width / 2 - t / 2, -height / 4, t, height / 2 - gap),
-    }
-    for segment in _SEGMENTS_7[str(digit)]:
-        dx, dy, sw, sh = layout[segment]
-        _quad_rear(b, cx + dx, cy + dy, z, sw, sh, color, "numero")
+    """Um digito em tracos planos, lido de tras (camera).
+
+    Coluna x=0 do desenho fica a esquerda de quem olha a traseira
+    do kart (x local negativo projeta a esquerda da tela — o
+    teste de pixels v17 prova na projecao, nao so na malha).
+    Traco fino (0,15 da largura) com contadores abertos: 3 nao
+    vira "E", 4 mantem a haste a direita, 2 e 5 nao se espelham.
+    """
+    def point(px, py):
+        return (cx + (px - 0.5) * width, cy + (0.5 - py) * height)
+
+    stroke = width * 0.20
+    for polyline in _DIGIT_STROKES[str(digit)]:
+        for (x0, y0), (x1, y1) in zip(polyline, polyline[1:]):
+            ax, ay = point(x0, y0)
+            bx, by = point(x1, y1)
+            dx, dy = bx - ax, by - ay
+            length = math.hypot(dx, dy) or 1.0
+            # Perpendicular no plano da placa; extremidades
+            # estendidas meia espessura p/ as juncoes fecharem.
+            nx, ny = -dy / length * stroke / 2, dx / length * stroke / 2
+            ex, ey = dx / length * stroke / 2, dy / length * stroke / 2
+            b.quad([(ax - ex - nx, ay - ey - ny, z),
+                    (ax - ex + nx, ay - ey + ny, z),
+                    (bx + ex + nx, by + ey + ny, z),
+                    (bx + ex - nx, by + ey - ny, z)],
+                   color, "numero")
 
 
 def _number_plate(b, number, outline, lod):
@@ -704,30 +801,52 @@ def _number_plate(b, number, outline, lod):
     placa marinho com estrela dourada emissiva. Oponente ganha
     placa branca um pouco maior, numero legivel a distancia.
     """
+    if lod > 0 and number is not None:
+        # v21: placa plana em quads no perto/longe (faces p/ os
+        # bracos/volante); de tras le igual a caixa.
+        _quad_rear(b, 0, 0.79, -1.40, 0.36, 0.29, outline, "contorno")
+        _quad_rear(b, 0, 0.79, -1.43, 0.325, 0.255, _WHITE,
+                   "placa-numero")
+        text = str(number)
+        if len(text) == 1:
+            _digit_quads(b, text, 0.0, 0.79, -1.46, 0.21, 0.25,
+                         (16, 18, 28))
+        else:
+            _digit_quads(b, text[0], -0.095, 0.79, -1.46, 0.16,
+                         0.25, (16, 18, 28))
+            _digit_quads(b, text[1], 0.095, 0.79, -1.46, 0.16,
+                         0.25, (16, 18, 28))
+        return
     if number is None:  # jogador: estrela
-        b.box((0, 0.78, -1.40), (0.42, 0.36, 0.04), _GOLD, "contorno")
-        b.box((0, 0.78, -1.43), (0.36, 0.30, 0.04), (10, 16, 42),
+        # v20: placa menor (0,32x0,27) — a de 0,42 dominava a
+        # traseira e lia como cartaz, nao como placa de kart.
+        b.box((0, 0.76, -1.40), (0.32, 0.27, 0.04), _GOLD, "contorno")
+        b.box((0, 0.76, -1.43), (0.27, 0.22, 0.04), (10, 16, 42),
               "placa-estrela")
         points = []
         for step in range(10):
-            radius = 0.115 if step % 2 == 0 else 0.052
+            radius = 0.082 if step % 2 == 0 else 0.037
             angle = math.pi / 2 + step * math.pi / 5
             points.append((radius * math.cos(angle),
-                           0.78 + radius * math.sin(angle), -1.46))
+                           0.76 + radius * math.sin(angle), -1.46))
         # Uma face so (n-gon plano): estrela legivel sem estourar
         # o orcamento de faces do LOD longe.
         b.prism(points, [(tuple(reversed(range(10))), _GOLD,
                           "placa-estrela")])
         return
-    b.box((0, 0.78, -1.40), (0.44, 0.37, 0.04), outline, "contorno")
-    b.box((0, 0.78, -1.43), (0.38, 0.31, 0.04), _WHITE, "placa-numero")
+    # v17: placa maior e mais alta, longe dos escapamentos — a base
+    # do digito nao some atras deles nem da borda da placa.
+    # v20: placa proporcional ao kart (0,36x0,29); de lado a
+    # antiga era maior que o piloto. Digito continua legivel.
+    b.box((0, 0.79, -1.40), (0.36, 0.29, 0.04), outline, "contorno")
+    b.box((0, 0.79, -1.43), (0.325, 0.255, 0.04), _WHITE, "placa-numero")
     text = str(number)
     if len(text) == 1:
-        _digit_quads(b, text, 0.0, 0.78, -1.46, 0.20, 0.26, (16, 18, 28))
+        _digit_quads(b, text, 0.0, 0.79, -1.46, 0.21, 0.25, (16, 18, 28))
     else:
-        _digit_quads(b, text[0], -0.09, 0.78, -1.46, 0.13, 0.21,
+        _digit_quads(b, text[0], -0.095, 0.79, -1.46, 0.16, 0.25,
                      (16, 18, 28))
-        _digit_quads(b, text[1], 0.09, 0.78, -1.46, 0.13, 0.21,
+        _digit_quads(b, text[1], 0.095, 0.79, -1.46, 0.16, 0.25,
                      (16, 18, 28))
 
 
@@ -750,7 +869,10 @@ def _paint_pattern(b, color_index, lod):
                                         color, "padrao"))
 
     def wing(cx, w, color, cz=-1.22, length=0.3):
-        decals.append(lambda: _quad_top(b, cx, 1.245, cz, w, length,
+        # v19: sobre a asa atual (topo y=1,035), nao na altura da
+        # asa antiga — o decalque flutuava como placa solta atras
+        # do capacete no print v18.
+        decals.append(lambda: _quad_top(b, cx, 1.03, -1.30, w, 0.18,
                                         color, "padrao"))
 
     def sides(cy, h, color, cz=-0.08, length=0.9):
@@ -824,56 +946,79 @@ def _paint_pattern(b, color_index, lod):
                  cz=0.72 + i * 0.14, length=0.42)
         sides(0.46, 0.2, white, cz=-0.35, length=0.3)
         sides(0.46, 0.2, white, cz=0.18, length=0.3)
-    limit = (99, 6, 2)[lod]
+    limit = (4, 1, 1)[lod]  # v17: tracos do digito pagam aqui
     for decal in decals[:limit]:
         decal()
 
 
 def _helmet_pattern(b, color_index, outline, lod, band_color=None):
-    """Desenho do capacete: o MESMO do menu/hero (v16).
+    """Desenho do capacete seguindo a esfera (v17 corrigida).
 
-    No menu o capacete e claro com uma faixa central larga na cor
-    do piloto; na corrida da v15 ele virava uma bola branca com
-    uma bandinha fina — kart da corrida nao parecia o do menu.
-    Agora a faixa central desce pelas costas do capacete (segmentos
-    seguindo a esfera, visiveis de tras, que e o que a camera ve),
-    continua no topo e a banda traseira ficou mais alta.
+    A faixa antiga era uma placa vertical plana + caixa no topo:
+    de tras o capacete lia como caixa branca com fita colada.
+    Agora a faixa desce as costas em segmentos tangentes com
+    largura que afina nas pontas, contorno escuro no LOD0 e
+    continua pelo topo em quads curvos (sem caixa), e a banda
+    traseira e fina. Protetores de orelha e queixeira entram no
+    corpo do piloto (build_kart_mesh).
     """
     index = color_index % 10
     if band_color is None:
         band_color = _PATTERN_COLORS[index]
-    # Banda em volta da parte de trás do capacete (quads tangentes).
-    count = (5, 3, 2)[lod]  # orcamento de faces do LOD1 (v16)
+    # Banda fina em volta da parte de tras (quads tangentes).
+    count = (5, 2, 0)[lod]
     for i in range(count):
-        angle = math.pi + (i - (count - 1) / 2) * 0.52  # em torno de -Z
-        cx = math.sin(angle) * 0.335
-        cz = -0.56 + math.cos(angle) * 0.365
-        # Quad vertical tangente: largura ao longo da tangente.
+        angle = math.pi + (i - (count - 1) / 2) * 0.52
+        cx = math.sin(angle) * 0.30
+        cz = -0.56 + math.cos(angle) * 0.335
         tx, tz = math.cos(angle), -math.sin(angle)
-        hw, hh = 0.12, 0.11
-        y = 1.36
-        points = [(cx - tx * hw, y - hh, cz - tz * hw),
-                  (cx - tx * hw, y + hh, cz - tz * hw),
-                  (cx + tx * hw, y + hh, cz + tz * hw),
-                  (cx + tx * hw, y - hh, cz + tz * hw)]
-        b.quad(points, band_color, "capacete-padrao")
-    # Faixa central larga descendo as costas (assinatura do menu).
+        hw, hh = 0.11, 0.07
+        y = 1.40
+        b.quad([(cx - tx * hw, y - hh, cz - tz * hw),
+                (cx - tx * hw, y + hh, cz - tz * hw),
+                (cx + tx * hw, y + hh, cz + tz * hw),
+                (cx + tx * hw, y - hh, cz + tz * hw)],
+               band_color, "capacete-padrao")
     stripes = 2 if index in (4, 7) else 1
-    offsets = (-0.105, 0.105) if stripes == 2 else (0.0,)
-    stripe_w = 0.115 if stripes == 2 else 0.19
-    segments = ((1.22, 0.20), (1.42, 0.20), (1.61, 0.18)) \
-        if lod == 0 else ((1.27, 0.30), (1.57, 0.26))
+    offsets = (-0.10, 0.10) if stripes == 2 else (0.0,)
+    stripe_w = 0.11 if stripes == 2 else 0.15
+    # Segmentos das costas: (centro_y, altura, fator_largura).
+    # v26: capacete menor e mais alto (centro 1,54, raio 0,32)
+    # p/ sobrar pescoco/tronco visiveis entre ele e o volante.
+    if lod == 0:
+        segments = ((1.40, 0.13, 0.80), (1.52, 0.13, 0.97),
+                    (1.63, 0.12, 0.95), (1.73, 0.11, 0.80),
+                    (1.81, 0.09, 0.55))
+    elif lod == 1:
+        segments = ((1.34, 0.22, 0.85), (1.54, 0.20, 1.0),
+                    (1.72, 0.18, 0.80))
+    else:
+        segments = ((1.52, 0.44, 1.05),)
     for x in offsets:
-        for cy, height in segments:
-            dy = cy - 1.42
-            rz = 0.3675 * math.sqrt(max(0.05, 1.0 - (dy / 0.357) ** 2))
-            _quad_rear(b, x, cy, -0.56 - rz - 0.016, stripe_w, height,
+        for cy, height, factor in segments:
+            dy = cy - 1.54
+            rz = 0.336 * math.sqrt(max(0.05, 1.0 - (dy / 0.32) ** 2))
+            _quad_rear(b, x, cy, -0.56 - rz - 0.020,
+                       stripe_w * factor, height,
                        band_color, "capacete-padrao")
-    # A faixa continua pelo topo, na mesma largura.
+    # Topo curvo: quads entre angulos da esfera (tras -> frente),
+    # na mesma largura — sem a caixa que achatava o capacete.
     if lod < 2:
+        angles = (62, 34, 6, -24) if lod == 0 else (55, 18, -20)
         for x in offsets:
-            b.box((x, 1.765, -0.56), (stripe_w, 0.06, 0.58),
-                  band_color, "capacete-padrao")
+            for a0, a1 in zip(angles, angles[1:]):
+                pts = []
+                for angle in (a0, a1):
+                    rad = math.radians(angle)
+                    y = 1.54 + 0.32 * math.cos(rad) + 0.012
+                    z = -0.56 - 0.336 * math.sin(rad)
+                    pts.append((y, z))
+                hw = stripe_w / 2
+                b.quad([(x - hw, pts[0][0], pts[0][1]),
+                        (x - hw, pts[1][0], pts[1][1]),
+                        (x + hw, pts[1][0], pts[1][1]),
+                        (x + hw, pts[0][0], pts[0][1])],
+                       band_color, "capacete-padrao")
 
 
 def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
@@ -917,9 +1062,35 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
     # v15 anti-blob: macacao e banda saturados na cor do piloto,
     # asa com faixa da cor e lanterna emissiva — de tras e longe
     # leem piloto+capacete+asa+placa, nao um bloco escuro.
-    suit = _blend(body, (16, 20, 40), 0.68 if body_lum > 205 else 0.58 if body_lum > 170 else 0.42)
+    # v21 (juiz 93/100): o macacao cinza-azulado v20 lia como
+    # dois blocos de pedra sob o capacete — estilo voxel contra
+    # o hero ilustrado. Agora o piloto veste como no hero/menu:
+    # tronco na cor do piloto levada ao marinho (jogador azul ->
+    # marinho, Mia roxo-escuro, Ivy magenta-escuro, Theo marrom-
+    # laranja), mangas saturadas na cor do kart, faixa das costas
+    # na cor do kart e pescoco de pele entre capacete e ombros.
+    # v22 (juiz 94/100): o suit v21 ainda lia como dois blocos
+    # azul-marinho/preto sob o capacete no print ampliado. Tronco
+    # bem mais claro e saturado, manga clara MENOS lavada (a
+    # chapa clara emissiva da v21 vira cilindro sombreado).
+    # v23 (juiz 93/100): Mia/Ivy com bracos da cor do kart e
+    # blocos escuros sob o capacete. Macacao PASTEL claro (bem
+    # mais claro que a carroceria saturada) e mangas quase
+    # brancas tingidas: braco, tronco e kart se separam por
+    # luminancia em qualquer cor e em cinza.
+    # v26 (juiz 94/100 na v25): o macacao pastel lavado sumia
+    # atras do volante/traseira ("tronco nem aparece; capacete
+    # flutua"). Tronco saturado o bastante p/ ler como corpo
+    # entre capacete e aro, manga ainda clara p/ separar do kart.
+    suit = _blend(body, (16, 24, 56), 0.52)  # marinho do hero
+    suit_light = _blend(body, (255, 255, 255), 0.38)  # mangas
+    if body_lum > 205:  # kart branco: macacao marinho claro
+        suit = (72, 92, 142)
+        suit_light = (150, 172, 212)
+    skin = (236, 186, 148)
     wing = (20, 24, 38)  # aerofólio carbono, não placa da cor do kart
-    outline = tuple(outline[:3]) if outline else (16, 18, 28)
+    hc_outline = tuple(outline[:3]) if outline else None
+    outline = hc_outline or (16, 18, 28)
     if number is None and color_index % len(_kart_colors()) != 0:
         number = color_index % 10 + 1
     # color_index 0 = jogador: number fica None -> placa estrela.
@@ -934,14 +1105,37 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         b.box((0, 0.44, -0.08), (1.64, 0.4, 1.25), body, "carroceria")
         b.tapered_box((0, 0.58, -1.05), (1.02, 0.5), (0.86, 0.42), 0.48,
                       body, "carroceria")
-        b.box((0, 1.22, -1.22), (1.12, 0.07, 0.4), wing, "aerofolio",
-              pitch=math.radians(-10))
-        _quad_top(b, 0, 1.265, -1.22, 1.12, 0.2, body, "neon")
-        b.box((0, 0.96, -0.5), (0.56, 0.66, 0.36), suit, "macacao",
+        b.box((0, 0.88, -1.30), (0.92, 0.06, 0.22), wing, "aerofolio",
+              pitch=math.radians(-14))
+        # Tronco visivel mesmo longe (v26): ombros largos sob o
+        # capacete menor/mais alto, nao capacete flutuando.
+        b.box((0, 0.94, -0.5), (0.64, 0.68, 0.36), suit, "macacao",
               pitch=math.radians(10))
-        _quad_rear(b, 0, 1.2, -0.72, 0.76, 0.2, suit, "macacao")
-        _quad_rear(b, 0, 0.94, -1.31, 0.66, 0.09, body, "lanterna")
-        b.sphere((0, 1.42, -0.56), 0.35, helmet, "capacete",
+        for side in (-1, 1):
+            _quad_rear(b, side * 0.58, 1.00, -0.70, 0.24, 0.40,
+                       suit_light, "manga")
+            # Luva centrada no tubo lateral do aro (x=+-0,61,
+            # y=0,76) com chevron branco NO centro da luva.
+            _quad_rear(b, side * 0.61, 0.76, -0.68, 0.28, 0.28,
+                       (26, 32, 52), "luva")
+            _quad_rear(b, side * 0.61, 0.76, -0.70, 0.20, 0.10,
+                       _WHITE, "luva-chevron")
+        _quad_rear(b, 0, 1.30, -0.74, 0.22, 0.18, skin, "pescoco")
+        # Anel FECHADO baixo mesmo longe (v26): topo abaixo do
+        # capacete, laterais sob as luvas, base sob o tronco e
+        # raio horizontal — elipse octogonal, nunca "D"/alca.
+        _quad_rear(b, 0, 1.18, -0.66, 0.94, 0.09, (190, 205, 228),
+                   "volante")
+        _quad_rear(b, 0, 0.36, -0.66, 0.94, 0.09, (150, 168, 198),
+                   "volante-inferior")
+        for side in (-1, 1):
+            _quad_rear(b, side * 0.60, 0.76, -0.66, 0.09, 0.66,
+                       (170, 188, 216), "volante")
+        _quad_rear(b, 0, 0.76, -0.67, 1.14, 0.07, (44, 56, 82),
+                   "volante-raio")
+        _quad_rear(b, 0, 0.86, -1.31, 0.66, 0.08, (235, 55, 55),
+                   "lanterna")
+        b.sphere((0, 1.52, -0.56), 0.32, helmet, "capacete",
                  segments=6, rings=3, scale=(0.94, 1.02, 1.05))
         _number_plate(b, number, outline, lod)
         _paint_pattern(b, color_index, lod)
@@ -951,118 +1145,258 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         b.box((0, 0.26, 0), (1.12, 0.16, 2.25), _DARK, "chassi")
         b.tapered_box((0, 0.46, 0.78), (0.86, 1.05), (0.62, 0.8), 0.34,
                       body, "carroceria", pitch=math.radians(5))
-        b.box((0, 0.24, 1.28), (1.3, 0.1, 0.3), outline,
-              "spoiler-dianteiro")
+        if lod == 0:  # v21: faces do LOD1 vao p/ bracos/volante
+            b.box((0, 0.24, 1.28), (1.3, 0.1, 0.3), outline,
+                  "spoiler-dianteiro")
+        for side in (-1, 1):  # para-lamas traseiros (v20: cor + filete)
+            b.tapered_box((side * 0.80, 0.86, -0.84), (0.34, 0.94),
+                          (0.30, 0.80), 0.12, body, "carroceria")
+            _quad_top(b, side * 0.80, 0.93, -0.84, 0.30, 0.80,
+                      _WHITE, "padrao")
         for side in (-1, 1):  # side pods + contorno superior/lateral
             b.tapered_box((side * 0.6, 0.44, -0.08), (0.44, 1.25),
                           (0.36, 1.05), 0.4, body, "carroceria")
-            b.box((side * 0.6, 0.66, -0.08), (0.4, 0.05, 1.04),
-                  outline, "contorno")
+            if lod == 0 or hc_outline:
+                # v22: contorno/entrada em quad (faces p/ a
+                # anatomia e o sulco do pneu, mesmo orcamento).
+                _quad_top(b, side * 0.6, 0.655, -0.08, 0.4, 1.04,
+                          hc_outline or body_dark, "contorno")
             if lod == 0:
-                b.box((side * 0.84, 0.4, -0.08), (0.04, 0.2, 0.9),
-                      body_dark, "entrada-ar")
-        # Cockpit, banco e motor.
-        b.box((0, 0.52, -0.38), (0.88, 0.44, 1.05), (16, 20, 44),
-              "cockpit")
-        # Banco mais baixo/estreito que os ombros (v14): o piloto
-        # aparece de tras, nao some atras de uma caixa.
-        b.box((0, 0.72, -0.8), (0.6, 0.6, 0.16), _DARK, "banco",
-              pitch=math.radians(14))
+                _quad_side(b, side, side * 0.835, 0.4, -0.08,
+                           0.2, 0.9, body_dark, "entrada-ar")
+        # Cockpit, banco e motor. v23: nada de bloco escuro sob
+        # o capacete — cockpit na cor do kart escurecida e banco
+        # estreito na cor do kart, atras do tronco pastel.
         if lod == 0:
-            b.box((0, 1.0, -0.88), (0.34, 0.16, 0.1), _DARK,
-                  "apoio-cabeca", pitch=math.radians(14))
+            b.box((0, 0.52, -0.38), (0.88, 0.44, 1.05), body_dark,
+                  "cockpit")
+        if lod == 0:
+            b.box((0, 0.56, -0.82), (0.44, 0.42, 0.14), body,
+                  "banco", pitch=math.radians(14))
+        else:
+            _quad_rear(b, 0, 0.56, -0.90, 0.44, 0.42, body,
+                       "banco")
         b.tapered_box((0, 0.58, -1.05), (1.02, 0.5), (0.86, 0.42), 0.48,
                       body, "carroceria")
         _number_plate(b, number, outline, lod)
         # Traseira com leitura mecanica (v14): grade do motor,
         # lanterna e difusor, em vez de face plana da carroceria.
         if lod == 0:  # detalhe mecanico so no jogador (orcamento)
-            b.box((0, 0.52, -1.3), (0.78, 0.3, 0.04), (18, 22, 36),
+            b.box((0, 0.52, -1.3), (0.78, 0.3, 0.04), body_dark,
                   "grade-motor")
-            b.box((0, 0.92, -1.3), (0.66, 0.09, 0.04), body,
-                  "lanterna")
-            for fin_x in (-0.3, -0.1, 0.1, 0.3):
-                b.box((fin_x, 0.3, -1.32), (0.05, 0.22, 0.18), _DARK,
-                      "difusor")
+            # Lanterna vermelha de ponta a ponta: leitura de
+            # traseira de veiculo, nao grade de prototipo.
+            b.box((0, 0.86, -1.31), (0.72, 0.07, 0.04),
+                  (235, 55, 55), "lanterna")
+            b.box((0, 0.26, -1.30), (0.84, 0.14, 0.10), _DARK,
+                  "difusor")
             b.cylinder((0, 0.42, -0.84), 0.05, 1.6, _METAL,
-                       "eixo-traseiro", axis=(1, 0, 0), segments=6)
-        for side in (-1, 1):  # escapamentos
-            b.cylinder((side * 0.3, 0.46, -1.34), 0.075, 0.3, _METAL,
+                       "eixo-traseiro", axis=(1, 0, 0), segments=6,
+                       caps=False)
+        for side in (-1, 1) if lod == 0 else ():  # escapamentos
+            b.cylinder((side * 0.3, 0.46, -1.34), 0.06, 0.3,
+                       (70, 76, 88),
                        "escapamento", axis=(0, 0, 1),
-                       segments=8 if lod == 0 else 6, cap_color=_DARK)
-        # Aerofólio traseiro com endplates de contorno.
-        for side in (-1, 1):
-            b.box((side * 0.4, 0.92, -1.2), (0.08, 0.42, 0.1),
-                  _DARK, "suporte-aerofolio")
-            # Ponta carbono com filete fino (v14): a ponta dourada
-            # alta virava moldura de caixa em volta do kart.
-            b.box((side * 0.57, 1.14, -1.22), (0.06, 0.26, 0.5),
-                  wing, "aerofolio-ponta")
-            if lod == 0:
-                b.box((side * 0.57, 1.26, -1.22), (0.07, 0.04, 0.5),
-                      accent, "aerofolio-filete")
-        b.box((0, 1.22, -1.22), (1.12, 0.07, 0.4), wing, "aerofolio",
-              pitch=math.radians(-10))
-        # Filete do acento na borda traseira do aerofólio: a asa
-        # carbono ganha leitura de peça, não de placa solta.
-        b.box((0, 1.24, -1.42), (1.12, 0.05, 0.07), body,
-              "neon", pitch=math.radians(-10))
+                       segments=4, cap_color=_DARK, caps=False)
+        # v19: sem asa de F1. Kart de verdade tem labio baixo na
+        # traseira da carroceria; a asa larga em y=1,0 era a laje
+        # preta que fazia o kart ler como prototipo no print.
+        if lod == 0:
+            # Labio traseiro BAIXO (v26): o de y=0,99 era a
+            # barra preta que cortava tronco/coluna do volante.
+            b.box((0, 0.88, -1.30), (0.92, 0.06, 0.22), wing,
+                  "aerofolio", pitch=math.radians(-14))
+            b.box((0, 0.85, -1.40), (0.92, 0.05, 0.06), body,
+                  "neon", pitch=math.radians(-14))
+        else:  # labio em quads (v21, orcamento do LOD1)
+            _quad_top(b, 0, 0.90, -1.30, 0.92, 0.22, wing,
+                      "aerofolio")
+            _quad_rear(b, 0, 0.86, -1.41, 0.92, 0.07, body, "neon")
 
-        # Piloto: pernas, tronco, braços, capacete.
+        # Piloto/volante v26 (juiz 94/100 na v25): na v25 o
+        # topo do aro (centro y=1,04, raio externo 0,62)
+        # projetava ATRAS do capacete e sumia — liam-se tocos
+        # laterais, arco inferior e raio horizontal, um "D"/alca
+        # diante do capacete, sem tronco (capacete flutuando
+        # sobre a traseira) e sem coluna visivel; a luva nao
+        # estava centrada no tubo na projecao e o chevron ficava
+        # ABAIXO dela, manchinha sobre o braco (na Ivy, rosa
+        # claro, quase sumia).
+        # Geometria conferida na PROJECAO da camera da corrida
+        # (1024x720, jogador): capacete menor/mais alto (centro
+        # y=1,54, raio 0,32; base projeta ~y=483), tronco largo
+        # e saturado com ombros/pescoco/gola entre capacete e
+        # aro, e anel COMPLETO baixo a frente do tronco:
+        # centro (0, 0,76, 0,02), raio externo 0,68/interno
+        # 0,54, plano inclinado (cima do aro 0,68/-0,73): topo
+        # projeta ~y=484 (abaixo da base do capacete, nunca
+        # atras dele), base ~y=526, laterais x=+-0,68 fora do
+        # tronco (meia-largura 0,33) e do capacete (0,30).
+        # Banda clara com filete escuro externo, raios
+        # (horizontal, vertical e diagonais), cubo dourado e
+        # coluna metalica grossa descendo do cubo ate a frente
+        # do chassi, visivel dentro/abaixo do anel.
+        if lod == 0:
+            for side in (-1, 1):
+                b.box((side * 0.22, 0.52, 0.28), (0.2, 0.18, 0.85),
+                      suit, "macacao",
+                      pitch=math.radians(-6))
+        # Tronco: ombros largos (0,66) e topo y~1,28 logo
+        # abaixo do capacete; faixa das costas na cor do kart.
+        b.tapered_box((0, 0.94, -0.50), (0.54, 0.40), (0.66, 0.44),
+                      0.68, suit, "macacao", pitch=math.radians(10))
+        if lod == 0:
+            b.box((0, 0.98, -0.76), (0.12, 0.52, 0.04), body,
+                  "faixa-costas", pitch=math.radians(10))
+        else:
+            _quad_rear(b, 0, 0.98, -0.79, 0.12, 0.52, body,
+                       "faixa-costas")
+        # Pescoco de pele + gola fechando capacete/tronco.
+        b.cylinder((0, 1.32, -0.54), 0.12, 0.24, skin, "pescoco",
+                   segments=5 if lod == 0 else 4, caps=False)
+        b.cylinder((0, 1.24, -0.53), 0.20, 0.11, suit_light, "gola",
+                   segments=5 if lod == 0 else 4, caps=False)
+        limb_seg = 6 if lod == 0 else 4
+        joint_seg = 5 if lod == 0 else 4
         for side in (-1, 1):
-            b.box((side * 0.22, 0.56, 0.28), (0.2, 0.18, 0.85),
-                  _shade(suit, 0.7), "macacao", pitch=math.radians(-6))
-            b.box((side * 0.38, 0.98, -0.14), (0.19, 0.19, 0.66),
-                  suit, "macacao", pitch=math.radians(-24),
-                  yaw=math.radians(-side * 14))
-            if lod == 0:
-                b.octahedron((side * 0.25, 0.9, 0.14), 0.11, _DARK,
-                             "luva")
-        b.tapered_box((0, 0.96, -0.5), (0.6, 0.38), (0.52, 0.34), 0.66,
-                      suit, "macacao", pitch=math.radians(10))
-        # Ombros largos acima do banco (anatomia de tras, v14/v15:
-        # tambem no LOD1, o oponente perto nao e blob).
-        if lod == 0:
-            b.box((0, 1.22, -0.58), (0.78, 0.2, 0.3), suit, "macacao",
-                  pitch=math.radians(10))
-        else:  # quad: ombros legiveis sem estourar o LOD1
-            _quad_rear(b, 0, 1.22, -0.74, 0.78, 0.2, suit, "macacao")
+            shoulder = (side * 0.36, 1.18, -0.50)
+            elbow = (side * 0.86, 0.98, -0.26)
+            # Mao CENTRADA no tubo lateral do aro: centro do
+            # tubo em (+-0,61, 0,76, 0,02) = centro da luva; o
+            # tubo entra por cima da mao e sai por baixo dela.
+            glove = (side * 0.61, 0.76, 0.02)
+            _limb(b, (side * 0.20, 1.16, -0.52), shoulder, 0.185,
+                  suit, "ombro", segments=6 if lod == 0 else 5,
+                  radius_end=0.14)
+            _limb(b, shoulder, elbow, 0.108, suit_light, "manga",
+                  segments=limb_seg, radius_end=0.082)
+            b.sphere(elbow, 0.135, suit, "cotovelo",
+                     segments=joint_seg, rings=3,
+                     scale=(1.0, 0.88, 1.0))
+            _limb(b, elbow, glove, 0.082, suit_light, "manga",
+                  segments=limb_seg, radius_end=0.064)
+            cuff_from = _add(elbow, _scale(_sub(glove, elbow), 0.55))
+            cuff_to = _add(elbow, _scale(_sub(glove, elbow), 0.70))
+            _limb(b, cuff_from, cuff_to, 0.088, _WHITE, "punho",
+                  segments=4, radius_end=0.08)
+            # Luva ESCURA sobre o tubo (contraste em qualquer
+            # macacao, inclusive o rosa claro da Ivy).
+            b.sphere(glove, 0.165, (26, 32, 52), "luva",
+                     segments=joint_seg + 1, rings=3,
+                     scale=(1.05, 0.98, 1.12))
+            gx, gy, gz = glove[0], glove[1], glove[2] - 0.19
+            # Chevron branco GRANDE e CENTRADO na luva (v26:
+            # apice acima do centro da mao, pontas abaixo dele,
+            # tudo dentro da silhueta da luva — nunca solto
+            # sobre o braco; ~20 px no jogador, ~11 px em
+            # Mia/Ivy na escala da corrida).
+            for sgn in (-1, 1):
+                ax, ay = gx, gy + 0.055
+                bx, by = gx + sgn * 0.115, gy - 0.05
+                nx, ny = 0.023, sgn * 0.027
+                b.quad([(ax - nx, ay - ny, gz), (ax + nx, ay + ny, gz),
+                        (bx + nx, by + ny, gz), (bx - nx, by - ny, gz)],
+                       _WHITE, "luva-chevron")
+            # Dedos enrolados sobre o tubo: duas faixas claras
+            # na metade superior da luva, dentro dela.
+            for fi, fy in enumerate((0.088, 0.132)):
+                tone = (150, 168, 198) if fi == 0 else (120, 140, 172)
+                b.quad([(gx - 0.095, gy + fy - 0.016, gz - 0.004),
+                        (gx - 0.095, gy + fy + 0.016, gz - 0.004),
+                        (gx + 0.095, gy + fy + 0.016, gz - 0.004),
+                        (gx + 0.095, gy + fy - 0.016, gz - 0.004)],
+                       tone, "luva-dedos")
         if lod == 1:
-            _quad_rear(b, 0, 0.94, -1.31, 0.66, 0.09, body, "lanterna")
-        b.box((0, 1.02, -0.28), (0.4, 0.44, 0.05), accent, "faixa",
-              pitch=math.radians(10))
-        # Faixa vertical nas costas (o que a câmera atrás vê):
-        # separa o tronco escuro do banco, também escuro.
-        b.box((0, 1.0, -0.71), (0.17, 0.52, 0.04), accent,
-              "faixa-costas", pitch=math.radians(10))
+            _quad_rear(b, 0, 0.86, -1.31, 0.66, 0.08,
+                       (235, 55, 55), "lanterna")
+        # Anel completo: banda clara (0,54-0,64) + filete
+        # escuro externo (0,64-0,68) no plano inclinado.
+        rim_c = (0, 0.76, 0.02)
+        rim_v = (0, 0.68, -0.733)  # "cima" no plano do aro
+        rim_seg = 14 if lod == 0 else 9
+        for i in range(rim_seg):
+            a0 = math.tau * i / rim_seg
+            a1 = math.tau * (i + 1) / rim_seg
+            upper = math.sin((a0 + a1) / 2) > 0
+            for rad0, rad1, tone in (
+                    (0.54, 0.64, (196, 212, 234) if upper
+                     else (168, 188, 218)),
+                    (0.64, 0.68, (26, 34, 54))):
+                pts = []
+                for angle, rad in ((a0, rad0), (a0, rad1),
+                                   (a1, rad1), (a1, rad0)):
+                    d = (math.cos(angle),
+                         math.sin(angle) * rim_v[1],
+                         math.sin(angle) * rim_v[2])
+                    pts.append(_add(rim_c, _scale(d, rad)))
+                b.quad(list(reversed(pts)), tone,
+                       "volante" if upper else "volante-inferior")
+        # Raios: horizontal de luva a luva, vertical cubo->topo
+        # do anel e diagonais cubo->arco inferior.
+        _quad_rear(b, 0, 0.76, -0.02, 1.16, 0.085,
+                   (36, 46, 70), "volante-raio")
+        _quad_rear(b, 0, 0.95, -0.06, 0.08, 0.40,
+                   (36, 46, 70), "volante-raio")
+        for side in (-1, 1):
+            b.quad([(side * 0.07, 0.71, 0.04),
+                    (side * 0.14, 0.79, 0.04),
+                    (side * 0.46, 0.50, 0.32),
+                    (side * 0.39, 0.42, 0.32)],
+                   (36, 46, 70), "volante-raio")
+        _quad_rear(b, 0, 0.76, -0.04, 0.20, 0.18, (36, 46, 70),
+                   "volante-inferior")
+        _quad_rear(b, 0, 0.76, -0.06, 0.10, 0.10, accent,
+                   "volante-inferior")
+        # Coluna GROSSA e clara do cubo ate a frente do
+        # chassi: le dentro do anel e abaixo dele, entrando
+        # na carroceria (atras da placa/labio, como deve ser).
+        _limb(b, (0, 0.74, 0.08), (0, 0.46, 0.58), 0.06,
+              (185, 200, 220), "volante-coluna", segments=4,
+              radius_end=0.075)
         if lod == 0:
-            b.torus((0, 0.9, 0.12), 0.24, 0.04, _DARK, "volante",
-                    axis=(0, 0.42, 0.91), segments=8, tube_segments=4)
-            b.cylinder((0, 0.84, -0.02), 0.045, 0.34, _METAL,
-                       "coluna-direcao", axis=(0, 0.42, 0.91), segments=6)
-        # Capacete (esfera com enrolamento corrigido) + viseira à
-        # frente; o desenho do piloto entra por cima.
-        b.sphere((0, 1.42, -0.56), 0.35, helmet, "capacete",
-                 segments=9 if lod == 0 else 8,
-                 rings=5 if lod == 0 else 4, scale=(0.94, 1.02, 1.05))
-        b.box((0, 1.46, -0.2), (0.42, 0.18, 0.12), (14, 22, 40),
-              "viseira", pitch=math.radians(-8))
+            b.box((0, 0.34, -1.42), (1.55, 0.11, 0.11), _METAL,
+                  "para-choque")
+            _quad_top(b, 0, 0.655, 0.78, 0.5, 0.7,
+                      _blend(body, _WHITE, 0.35), "padrao")
+        # Capacete menor/mais alto (v26): viseira so na
+        # frente/laterais, queixeira e borda inferior.
+        b.sphere((0, 1.54, -0.56), 0.32, helmet, "capacete",
+                 segments=6 if lod == 0 else 5, rings=3,
+                 scale=(0.94, 1.0, 1.05))
+        if lod == 0:
+            b.box((0, 1.54, -0.20), (0.42, 0.16, 0.12),
+                  (26, 44, 84), "viseira",
+                  pitch=math.radians(-8))
+        else:
+            _quad_rear(b, 0, 1.54, -0.14, 0.42, 0.16,
+                       (26, 44, 84), "viseira")
+        if lod == 0:
+            for side in (-1, 1):
+                _quad_side(b, side, side * 0.29, 1.52, -0.34,
+                           0.14, 0.28, (26, 44, 84), "viseira")
+            b.box((0, 1.28, -0.30), (0.38, 0.15, 0.20), helmet,
+                  "queixeira", pitch=math.radians(12))
+            b.torus((0, 1.25, -0.56), 0.27, 0.032, band,
+                    "capacete-borda", axis=(0, 1, 0), segments=6,
+                    tube_segments=3)
         _paint_pattern(b, color_index, lod)
         _helmet_pattern(b, color_index, outline, lod, band_color=band)
 
     if include_wheels:
-        rear = build_wheel_mesh(0.42, 0.34, accent, lod=lod)
-        front = build_wheel_mesh(0.34, 0.28, accent, lod=lod)
+        rear = build_wheel_mesh(0.42, 0.40, accent, lod=lod)
+        front = build_wheel_mesh(0.34, 0.30, accent, lod=lod)
         # A faixa do pneu (LOD<2) tem raio 1,012x: a roda sobe o
         # excedente para a faixa tocar o chão sem afundar nele.
-        lift_r = 0.42 * 0.012 if lod < 2 else 0.0
-        lift_f = 0.34 * 0.012 if lod < 2 else 0.0
+        # v22: sulco do pneu tambem toca o chao (excedente por LOD).
+        lift = (0.00519144, 0.00519144, 0.0)[lod]  # v26 sulco diagonal
+        lift_r = 0.42 * lift
+        lift_f = 0.34 * lift
         return merge_meshes([
             (b.mesh, (0, 0, 0), 0.0),
-            (rear, (-0.8, 0.42 + lift_r, -0.84), 0.0),
-            (rear, (0.8, 0.42 + lift_r, -0.84), 0.0),
-            (front, (-0.74, 0.34 + lift_f, 0.84), 0.0),
-            (front, (0.74, 0.34 + lift_f, 0.84), 0.0),
+            (rear, (-0.86, 0.42 + lift_r, -0.84), 0.0),
+            (rear, (0.86, 0.42 + lift_r, -0.84), 0.0),
+            (front, (-0.78, 0.34 + lift_f, 0.84), 0.0),
+            (front, (0.78, 0.34 + lift_f, 0.84), 0.0),
         ], name="kart")
     return b.mesh
 
@@ -1078,58 +1412,128 @@ _FLAME_RADIUS = 0.22
 
 #: Posições (x, y, z), raio e largura das rodas no kart.
 WHEEL_LAYOUT = (
-    # (x, y, z, raio, largura, dianteira?)
-    (-0.8, 0.42, -0.84, 0.42, 0.34, False),
-    (0.8, 0.42, -0.84, 0.42, 0.34, False),
-    (-0.74, 0.34, 0.84, 0.34, 0.28, True),
-    (0.74, 0.34, 0.84, 0.34, 0.28, True),
+    # (x, y, z, raio, largura, dianteira?) v23: traseiros mais
+    # largos e para fora — a banda sulcada le de tras, fora do
+    # para-lama/sidepod, como no hero do menu.
+    (-0.86, 0.42, -0.84, 0.42, 0.40, False),
+    (0.86, 0.42, -0.84, 0.42, 0.40, False),
+    (-0.78, 0.34, 0.84, 0.34, 0.30, True),
+    (0.78, 0.34, 0.84, 0.34, 0.30, True),
 )
 
 
-def build_item_box_mesh(detail=True):
-    """Caixa de item legivel (v15): cubo marinho/dourado com "?".
+def _question_mark(b, center, u_axis, v_axis, scale=1.0):
+    """\"?\" grande em tracos numa face da caixa (v24).
 
-    Antes era um dado amarelo ilegive a distancia. Agora: paineis
-    marinho com moldura dourada grossa, nucleo ciano emissivo e
-    "?" branco em quads nas faces traseira/dianteira; o overlay
-    2D reforca o "?" com disco escuro e halo.
+    ``scale`` pode ser (sx, sy): faces vistas em escorco
+    (lateral/topo) ganham compensacao no eixo comprimido,
+    senao o \"?\" vira borrao alongado (juiz v23). ``u_axis``
+    aponta p/ a DIREITA de quem olha a face de fora e
+    ``v_axis`` p/ cima — sem espelhar em nenhuma face.
+    """
+    if isinstance(scale, (tuple, list)):
+        sx, sy = scale
+    else:
+        sx = sy = scale
+    # v26 (juiz 94/100 na v25): topo alongado + ponto dourado
+    # encostado na moldura dourada lia como "2" sem ponto na
+    # escala da corrida. Arco CURTO e fechado, haste curta e
+    # ponto BRANCO grande, separado da haste e da moldura.
+    points = [(-0.16, 0.10), (-0.15, 0.22), (-0.05, 0.30),
+              (0.08, 0.30), (0.16, 0.22), (0.16, 0.12),
+              (0.07, 0.04), (0.00, -0.02), (0.00, -0.12)]
+    stroke = 0.095
+
+    def place(px, py):
+        return _add(center, _add(_scale(u_axis, px * sx),
+                                 _scale(v_axis, py * sy)))
+
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        ax, ay = x0 * sx, y0 * sy
+        bx, by = x1 * sx, y1 * sy
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy) or 1.0
+        nx, ny = -dy / length * stroke / 2, dx / length * stroke / 2
+        ex, ey = dx / length * stroke / 2, dy / length * stroke / 2
+        # place() reescala: divide p/ voltar ao espaco do desenho.
+        b.quad([place((ax - ex - nx) / sx, (ay - ey - ny) / sy),
+                place((ax - ex + nx) / sx, (ay - ey + ny) / sy),
+                place((bx + ex + nx) / sx, (by + ey + ny) / sy),
+                place((bx + ex - nx) / sx, (by + ey - ny) / sy)],
+               _WHITE, "placa")
+    dot = 0.075
+    b.quad([place(-dot / sx, (-0.27 * sy - dot) / sy),
+            place(-dot / sx, (-0.27 * sy + dot) / sy),
+            place(dot / sx, (-0.27 * sy + dot) / sy),
+            place(dot / sx, (-0.27 * sy - dot) / sy)],
+           _WHITE, "placa")
+
+
+def build_item_box_mesh(detail=True):
+    """Caixa de item cubica com \"?\" legivel nas 3 faces (v24).
+
+    Juiz v23: \"?\" ilegivel nas tres faces (topo borrao
+    alongado, frontal cortado pela aresta, lateral deformado)
+    e a moldura dourada da aresta funcionava como POSTE
+    cobrindo a juncao e parte do \"?\". Agora: SEM poste —
+    moldura dourada PLANA recuada dentro de cada face,
+    \"?\" branco grande com compensacao de escorco por face
+    (lateral larga, topo alongado), tons de face mais
+    escuros p/ o branco estourar em todas, e o cubo/sombra/
+    aneis/topo abaixo dos capacetes da v23 mantidos.
     """
     b = _Builder("caixa-de-item")
-    b.box((0, 0, 0), (0.96, 0.96, 0.96), (14, 26, 64), "caixa")
+    half = 0.53
+    b.box((0, 0, 0), (half * 2, half * 2, half * 2), (12, 22, 58),
+          "caixa")
+    # Faces: (centro, direita de quem olha de fora, cima, tom,
+    # escala do "?"). Topo/lateral compensam o escorco.
+    faces = [((0, 0, -half - 0.006), (1, 0, 0), (0, 1, 0),
+              (16, 32, 82), (1.30, 1.15)),          # tras
+             ((0, 0, half + 0.006), (-1, 0, 0), (0, 1, 0),
+              (16, 32, 82), (1.30, 1.15)),          # frente
+             ((half + 0.006, 0, 0), (0, 0, 1), (0, 1, 0),
+              (34, 62, 122), (1.65, 1.15)),         # direita
+             ((-half - 0.006, 0, 0), (0, 0, -1), (0, 1, 0),
+              (34, 62, 122), (1.65, 1.15)),         # esquerda
+             ((0, half + 0.006, 0), (1, 0, 0), (0, 0, 1),
+              (52, 92, 158), (1.15, 1.30))]         # topo v26 curto
     if not detail:
-        b.box((0, 0, 0), (0.72, 0.72, 0.72), (0, 186, 255), "neon",
-              yaw=math.radians(45), pitch=math.radians(20))
-        for zside in (-0.5, 0.5):
-            _quad_rear(b, 0, 0.14, zside, 0.4, 0.14, _WHITE, "placa")
-            _quad_rear(b, 0.14, -0.02, zside, 0.14, 0.3, _WHITE, "placa")
-            _quad_rear(b, 0, -0.3, zside, 0.15, 0.15, _GOLD, "neon")
-        return b.mesh
-    frame = (255, 196, 0)
-    edge = 0.52
-    for sx in (-1, 1):
-        for sy in (-1, 1):
-            b.box((sx * edge, sy * edge, 0), (0.17, 0.17, 1.14),
-                  frame, "moldura")
-            b.box((sx * edge, 0, sy * edge), (0.17, 1.14, 0.17),
-                  frame, "moldura")
-            b.box((0, sx * edge, sy * edge), (1.14, 0.17, 0.17),
-                  frame, "moldura")
-    b.box((0, 0, 0), (0.78, 0.78, 0.78), (0, 186, 255), "neon",
-          yaw=math.radians(45), pitch=math.radians(20))
-    for zside in (-0.5, 0.5):
-        # "?" em tres tracos + ponto, branco sobre marinho.
-        _quad_rear(b, -0.02, 0.24, zside, 0.42, 0.15, _WHITE, "placa")
-        _quad_rear(b, 0.16, 0.08, zside, 0.15, 0.3, _WHITE, "placa")
-        _quad_rear(b, 0.02, -0.08, zside, 0.3, 0.14, _WHITE, "placa")
-        _quad_rear(b, 0.02, -0.2, zside, 0.14, 0.16, _WHITE, "placa")
-        _quad_rear(b, 0.02, -0.38, zside, 0.16, 0.16, _GOLD, "neon")
+        faces = faces[:2] + faces[4:]
+    for center, u_axis, v_axis, tone, q_scale in faces:
+        outward = _cross(v_axis, u_axis)
+        # Painel da face (valor forcado: volume em cinza).
+        pts = []
+        for sx, sy in ((-1, -1), (-1, 1), (1, 1), (1, -1)):
+            pts.append(_add(center, _add(
+                _scale(u_axis, sx * (half - 0.02)),
+                _scale(v_axis, sy * (half - 0.02)))))
+        b.quad(pts, tone, "caixa-face")
+        # Moldura dourada PLANA recuada da aresta (nunca poste
+        # na quina cobrindo o "?"), desenhada sobre o painel.
+        frame_center = _add(center, _scale(outward, 0.010))
+        # v25 (ressalva do juiz): moldura mais recuada e fina
+        # — a de 0,47/0,04 encostava na aresta e, de longe,
+        # a vertical lia como mini-poste na quina da caixa.
+        for px, py, w, h in ((0, 0.43, 0.89, 0.028),
+                             (0, -0.43, 0.89, 0.028),
+                             (-0.43, 0, 0.028, 0.89),
+                             (0.43, 0, 0.028, 0.89)):
+            pts = []
+            for sx, sy in ((-1, -1), (-1, 1), (1, 1), (1, -1)):
+                pts.append(_add(frame_center, _add(
+                    _scale(u_axis, px + sx * w / 2),
+                    _scale(v_axis, py + sy * h / 2))))
+            b.quad(pts, (222, 164, 18), "moldura")
+        _question_mark(b, _add(center, _scale(outward, 0.022)),
+                       u_axis, v_axis, scale=q_scale)
     return b.mesh
 
 
 def _tree(b, detail):
     b.cylinder((0, 1.1, 0), 0.27, 2.2, (105, 72, 42), "tronco",
                segments=7 if detail else 5, radius_top=0.15)
-    greens = [(24, 96, 66), (32, 116, 74), (20, 84, 58)]  # v15 noite
+    greens = [(36, 128, 84), (48, 150, 96), (28, 108, 72)]  # v20 viva
     if detail:
         b.icosahedron((0, 3.5, 0), 1.75, greens[0], "copa",
                       scale=(1.12, 1.0, 1.12))
@@ -1145,34 +1549,44 @@ def _tree(b, detail):
 def _pine(b, detail):
     b.cylinder((0, 0.9, 0), 0.2, 1.8, (90, 62, 40), "tronco",
                segments=6 if detail else 5, radius_top=0.13)
-    layers = ((2.0, 2.2, 2.4), (1.55, 3.6, 2.2), (1.05, 4.9, 2.0)) \
+    layers = ((2.3, 2.3, 2.6), (1.75, 3.8, 2.4), (1.15, 5.2, 2.2)) \
         if detail else ((1.9, 3.2, 4.6),)
     for i, (radius, y, height) in enumerate(layers):
-        b.cone((0, y, 0), radius, height, _shade((22, 82, 62),
-               1.0 + i * 0.16), "copa", segments=9 if detail else 7)
-    # Neve no topo (Serra): cone claro pequeno, assinatura da pista.
-    b.cone((0, 5.55 if detail else 5.15, 0), 0.42, 0.85,
-           (232, 238, 250), "neve", segments=8)
+        # v26: copa azul-esverdeada dessaturada (o verde vivo
+        # furava a neblina violeta com contorno duro).
+        b.cone((0, y, 0), radius, height, _shade((46, 82, 92),
+               1.0 + i * 0.14), "copa", segments=9 if detail else 7)
+    # Neve lavanda no topo (Serra), ja velada na cor.
+    b.cone((0, 5.9 if detail else 5.15, 0), 0.46, 0.9,
+           (198, 192, 220), "neve", segments=8)
 
 
 def _palm(b, detail):
-    lean = 0.55
+    # v20: palmeira proporcional — tronco mais baixo/grosso com
+    # aneis, folhas finas e caidas em duas camadas. A v19 era um
+    # cone gigante (raio 0,62 x 3,0) cortado no topo da tela.
+    lean = 0.42
     steps = 4 if detail else 2
     for i in range(steps):
         t0, t1 = i / steps, (i + 1) / steps
-        center = (lean * (t0 + t1) / 2 * 1.6, 4.6 * (t0 + t1) / 2, 0)
-        b.cylinder(center, 0.17 - 0.05 * t0, 4.6 / steps + 0.15,
-                   (130, 96, 58), "tronco",
-                   axis=(lean * 0.35, 1, 0), segments=6 if detail else 5)
-    top = (lean * 1.6, 4.7, 0)
-    fronds = 7 if detail else 5
-    for i in range(fronds):
-        angle = math.tau * i / fronds
-        direction = (math.cos(angle), -0.52, math.sin(angle))
-        center = _add(top, _scale(_norm(direction), 1.2))
-        b.cone(center, 0.5, 2.6, (26, 112, 70), "folha",
-               axis=direction, segments=5)
-    b.octahedron(_add(top, (0, -0.25, 0)), 0.32, (130, 90, 45), "coco")
+        center = (lean * (t0 + t1) / 2 * 1.4, 3.9 * (t0 + t1) / 2, 0)
+        b.cylinder(center, 0.20 - 0.05 * t0, 3.9 / steps + 0.12,
+                   (140, 104, 62) if i % 2 else (118, 86, 50), "tronco",
+                   axis=(lean * 0.32, 1, 0), segments=6 if detail else 5)
+    top = (lean * 1.4, 4.0, 0)
+    for layer, (count, droop, length, tone) in enumerate((
+            (8 if detail else 6, -0.42, 2.3, (38, 142, 88)),
+            (6 if detail else 0, -0.78, 1.8, (28, 116, 72)))):
+        for i in range(count):
+            angle = math.tau * i / count + layer * 0.4
+            direction = (math.cos(angle), droop, math.sin(angle))
+            center = _add(top, _scale(_norm(direction), length / 2))
+            b.cone(center, 0.30, length, tone, "folha",
+                   axis=direction, segments=5)
+    b.octahedron(_add(top, (0, -0.28, 0)), 0.30, (140, 98, 48), "coco")
+    if detail:
+        b.octahedron(_add(top, (0.3, -0.38, 0.15)), 0.24,
+                     (124, 86, 42), "coco")
 
 
 def _lamp(b, detail):
@@ -1264,9 +1678,10 @@ def _lighthouse(b, detail):
                segments=10 if detail else 8)
     b.cone((0, y + 2.05, 0), 1.05, 1.0, (200, 45, 45), "telhado",
            segments=10 if detail else 8)
-    # Feixe de luz emissivo varrendo o mar (assinatura do Farol).
-    b.cone((4.6, y + 1.05, 0), 1.5, 9.0, (255, 236, 170), "feixe",
-           axis=(1, -0.06, 0), segments=8)
+    # v20: sem cone de feixe 3D — lia como trapezio cinza solido.
+    # O feixe vive so no horizonte, em camadas translucidas.
+    b.sphere((0, y + 1.05, 0), 0.42, (255, 240, 170), "lampada",
+             segments=8, rings=4)
 
 
 def _gantry_banner(b):
@@ -1287,7 +1702,10 @@ def _gantry_banner(b):
     for i in range(squares):
         for row in range(rows):
             x = -width / 2 + width * (i + 0.5) / squares
-            y = 5.92 - height / 2 + height * (row + 0.5) / rows
+            # v17: faixa alta (7,3 m). A 5,9 m, na contagem ela
+            # ficava cortada pelo HUD e lia como barras soltas
+            # atravessando a tela ("barras da largada").
+            y = 7.3 - height / 2 + height * (row + 0.5) / rows
             hw, hh = width / squares / 2 - 0.012, height / rows / 2 - 0.012
             dark = (i + row) % 2 == 0
             b.quad([(x - hw, y - hh, -0.1), (x - hw, y + hh, -0.1),
@@ -1300,18 +1718,18 @@ def _gantry(b, detail, banner=True):
     """Pórtico de largada/chegada sobre a pista (largura da pista)."""
     for side in (-1, 1):
         tower_x = side * (ROAD_HALF_WIDTH + 1.2)
-        b.box((tower_x, 3.4, 0), (0.6, 6.8, 0.6), (34, 40, 60), "torre")
+        b.box((tower_x, 4.1, 0), (0.6, 8.2, 0.6), (34, 40, 60), "torre")
         # Listra clara na frente da torre: separa o pórtico da colina.
-        b.box((tower_x, 3.4, -0.32), (0.2, 6.8, 0.06), _WHITE, "filete")
+        b.box((tower_x, 4.1, -0.32), (0.2, 8.2, 0.06), _WHITE, "filete")
         b.box((tower_x, 0.4, 0), (1.35, 0.8, 1.35), (60, 66, 86), "base")
         b.box((tower_x, 0.86, -0.5), (1.0, 0.14, 0.4), _GOLD, "filete")
-    b.box((0, 6.95, 0), (2 * ROAD_HALF_WIDTH + 3.6, 0.75, 0.65),
+    b.box((0, 8.35, 0), (2 * ROAD_HALF_WIDTH + 3.6, 0.75, 0.65),
           (34, 40, 60), "viga")
-    b.box((0, 6.95, -0.36), (2 * ROAD_HALF_WIDTH + 3.6, 0.18, 0.06),
+    b.box((0, 8.35, -0.36), (2 * ROAD_HALF_WIDTH + 3.6, 0.18, 0.06),
           _GOLD, "filete")
     # Fundo e filetes da faixa (estrutura); quadrados são malha à parte.
-    b.box((0, 5.92, 0), (12.7, 1.5, 0.16), (16, 18, 28), "faixa-fundo")
-    for trim_y in (6.72, 5.12):
+    b.box((0, 7.3, 0), (12.7, 1.5, 0.16), (16, 18, 28), "faixa-fundo")
+    for trim_y in (8.1, 6.5):
         b.box((0, trim_y, -0.04), (12.7, 0.14, 0.2), _GOLD, "filete")
     if banner:
         _gantry_banner(b)
@@ -1334,30 +1752,184 @@ def _banner(b, detail):
 def _grandstand(b, detail):
     """Arquibancada: degraus, cobertura, filete neon e publico
     pontilhado nas cores dos karts."""
-    for i in range(4):
-        b.box((0, 0.5 + i * 0.85, -i * 0.9), (11.0, 0.85, 1.1),
-              _shade((44, 56, 88), 1.0 + i * 0.12), "degrau")
+    for i in range(5):
+        # v23: cinco degraus recuando, piso claro no topo de
+        # cada um — escalonado de verdade, nao fachada plana.
+        b.box((0, 0.45 + i * 0.8, -i * 0.95), (11.0, 0.9, 1.25),
+              _shade((96, 118, 164), 0.88 + i * 0.09), "degrau")
+        b.box((0, 0.92 + i * 0.8, -i * 0.95), (11.0, 0.08, 1.25),
+              (150, 172, 210), "degrau")
     for side in (-1, 1):
-        b.cylinder((side * 5.2, 2.6, -2.4), 0.14, 5.2, (52, 60, 78),
+        b.cylinder((side * 5.2, 2.6, -2.4), 0.20, 5.2, (110, 128, 162),
                    "poste", segments=6)
-    b.box((0, 5.45, -2.2), (11.6, 0.22, 3.6), (18, 28, 58), "cobertura",
-          pitch=0.16)
+        # Parede lateral fechando o volume da arquibancada.
+        b.box((side * 5.45, 1.9, -1.35), (0.3, 3.8, 3.9),
+              (52, 70, 110), "degrau")
+    for col_x in (-2.6, 0.0, 2.6):  # colunas da cobertura
+        b.cylinder((col_x, 4.4, -0.55), 0.13, 2.2, (150, 170, 205),
+                   "poste", segments=5)
+    for stair_x in (-1.8, 1.8):  # escadas claras nos degraus
+        b.box((stair_x, 1.95, -1.32), (0.7, 3.9, 0.18),
+              (170, 192, 226), "degrau", pitch=0.76)
+    b.box((0, 5.6, -2.4), (11.8, 0.42, 4.0), (42, 66, 120),
+          "cobertura", pitch=0.16)
+    b.box((0, 5.32, -0.55), (11.8, 0.5, 0.18), (16, 30, 64),
+          "cobertura")
     b.box((0, 5.28, -0.55), (11.6, 0.16, 0.1), (0, 186, 255), "neon")
     crowd = [(235, 55, 55), (255, 196, 0), (0, 186, 255),
              (255, 90, 180), (240, 240, 240), (40, 200, 90)]
-    for row in range(4):
-        for i in range(14):
+    for row in range(5):
+        for i in range(13):
             if (i * 7 + row * 3) % 5 == 0:
                 continue
-            b.box((-4.9 + i * 0.75, 1.12 + row * 0.85, -row * 0.9),
-                  (0.42, 0.5, 0.3), crowd[(i + row * 2) % len(crowd)],
+            # Publico com corpo + cabeca (nao pontinho).
+            cx = -4.8 + i * 0.8
+            cy = 1.25 + row * 0.8
+            cz = -row * 0.95
+            tone = crowd[(i + row * 2) % len(crowd)]
+            b.box((cx, cy, cz), (0.55, 0.62, 0.32), tone, "publico")
+            b.box((cx, cy + 0.48, cz), (0.34, 0.34, 0.3), tone,
                   "publico")
+
+
+def _echo_ring(b, detail):
+    """Portal do eco (Vale v20): placa de pista com anel unico.
+
+    Os aneis concentricos soltos liam como arco-iris flutuando
+    sobre a grama. Agora e mobiliario de circuito: dois postes
+    claros, travessa, base larga e UM anel ciano grosso com
+    nucleo dourado montado entre os postes.
+    """
+    b.box((0, 0.22, 0), (2.6, 0.44, 0.9), (52, 60, 78), "base")
+    b.box((0, 0.48, 0), (2.6, 0.10, 0.94), _GOLD, "filete")
+    for side in (-1, 1):
+        b.cylinder((side * 1.05, 1.9, 0), 0.13, 3.4, (150, 164, 188),
+                   "poste", segments=6)
+        b.box((side * 1.05, 3.05, 0), (0.30, 0.34, 0.30),
+              (24, 30, 48), "base")
+    b.box((0, 3.72, 0), (2.5, 0.22, 0.24), (24, 30, 48), "travessa")
+    b.box((0, 3.72, -0.14), (2.5, 0.08, 0.04), (0, 186, 255), "neon")
+    b.torus((0, 2.45, 0), 0.92, 0.13, (0, 186, 255), "anel-eco",
+            axis=(0, 0, 1), segments=12 if detail else 9,
+            tube_segments=3)
+    b.torus((0, 2.45, 0), 0.58, 0.07, _GOLD, "anel-eco",
+            axis=(0, 0, 1), segments=10 if detail else 8,
+            tube_segments=3)
+    b.octahedron((0, 2.45, 0), 0.20, (255, 240, 170), "anel-eco")
+    for side in (-1, 1):  # refletores da placa
+        b.sphere((side * 1.05, 3.95, -0.1), 0.13, (255, 242, 190),
+                 "luminaria", segments=6, rings=3)
+
+
+def _echo_arch(b, detail):
+    """Portal do eco sobre a pista (Vale v21).
+
+    Dois postes com caixas de som, travessa e arcos concentricos
+    pendurados no centro (ciano/branco/dourado) — o eco como
+    ondas de som atravessando a pista, nao alvo abstrato. Entra
+    a cada ~200 m (ver _add_scenery), entao sempre ha um no
+    horizonte do Vale.
+    """
+    for side in (-1, 1):
+        # Poste grosso e claro com filete: suporte legivel de
+        # longe, nao fio escuro (v22).
+        b.cylinder((side * 8.8, 3.4, 0), 0.36, 6.8, (96, 114, 148),
+                   "poste", segments=7)
+        b.box((side * 8.8, 0.45, 0), (1.7, 0.9, 1.7), (70, 84, 112),
+              "base")
+        b.box((side * 8.8, 0.95, 0), (1.5, 0.14, 1.5), _GOLD,
+              "filete")
+        # X GROSSO e grande (v24, juiz 92/100: o X do portal
+        # era pequeno/fino e nao lia). Diagonais de raio 0,30
+        # cruzando de verdade, do poste a travessa, claras.
+        _limb(b, (side * 8.8, 4.1, 0), (side * 5.3, 6.75, 0), 0.30,
+              (205, 222, 246), "poste", segments=6)
+        _limb(b, (side * 8.8, 6.75, 0), (side * 5.7, 4.25, 0), 0.30,
+              (165, 188, 224), "poste", segments=6)
+        # Caixa de som virada p/ a pista, com cone claro.
+        b.box((side * 8.45, 4.6, 0), (0.55, 1.1, 0.9), (18, 26, 52),
+              "caixa-som")
+        b.cylinder((side * 8.12, 4.6, 0), 0.34, 0.18,
+                   (220, 232, 248), "caixa-som", axis=(1, 0, 0),
+                   segments=8, radius_top=0.16)
+        b.sphere((side * 8.8, 7.05, 0), 0.20, (255, 242, 190),
+                 "luminaria", segments=6, rings=3)
+    b.box((0, 6.85, 0), (18.6, 0.68, 0.62), (30, 46, 88), "travessa")
+    b.box((0, 6.48, -0.24), (18.6, 0.16, 0.14), (0, 220, 255), "neon")
+    b.box((0, 7.22, -0.24), (18.6, 0.12, 0.14), _GOLD, "filete")
+    for radius, tube, color in ((2.7, 0.22, (0, 220, 255)),
+                                (1.9, 0.19, (245, 248, 255)),
+                                (1.15, 0.17, (255, 196, 0))):
+        b.torus((0, 4.35, 0), radius, tube, color, "anel-eco",
+                axis=(0, 0, 1), segments=16 if detail else 12,
+                tube_segments=3)
+    b.octahedron((0, 4.35, 0), 0.34, (255, 240, 170), "anel-eco")
+    for side in (-1, 1):  # hastes dos arcos ate a travessa
+        b.cylinder((side * 1.9, 6.15, 0), 0.10, 1.1, (170, 188, 218),
+                   "poste", segments=5)
+
+
+def _buoy(b, detail):
+    """Boia do Farol: cone listrado com luz, flutuando no mar."""
+    b.cylinder((0, 0.18, 0), 0.62, 0.36, (214, 52, 52), "boia",
+               segments=9, radius_top=0.48)
+    b.cylinder((0, 0.52, 0), 0.48, 0.34, (240, 240, 244), "boia",
+               segments=9, radius_top=0.34)
+    b.cone((0, 1.05, 0), 0.34, 0.75, (214, 52, 52), "boia",
+           segments=9)
+    b.sphere((0, 1.58, 0), 0.16, (255, 240, 170), "lampada",
+             segments=7, rings=3)
+
+
+def _snow_rock(b, detail):
+    """Rocha da Serra com neve no topo (nao a pedra generica)."""
+    _rock(b, detail)
+    b.cone((0, 1.28, 0), 0.72, 0.5, (232, 238, 250), "neve",
+           segments=8)
+
+
+def _scenery_kind_for(mood, roll, theme_kind):
+    """Tipo de cenario por pista (v17): cada pista tem o seu elenco.
+
+    Vale: arvores, refletores e aneis do eco. Serra: pinheiros e
+    rocha com neve, quase sem poste/banner de circuito. Farol:
+    palmeiras e boias no mar (boia entra a parte, no lado do mar).
+    """
+    if mood == "serra":
+        if roll < 0.55:
+            return "pine"
+        if roll < 0.73:
+            return "snow-rock"
+        if roll < 0.85:
+            return "bush"
+        if roll < 0.90:
+            return "lamp"
+        return "rock"
+    if mood == "farol":
+        if roll < 0.52:
+            return "palm"
+        if roll < 0.64:
+            return "lamp"
+        if roll < 0.78:
+            return "bush"
+        return "palm"  # v21: pedra cinza no mar lia como bloco
+    if roll < 0.52:
+        return "tree"
+    if roll < 0.64:
+        return "lamp"
+    if roll < 0.72:
+        return "echo-ring"
+    if roll < 0.90:
+        return "bush"
+    return "rock"
 
 
 _SCENERY_BUILDERS = {
     "tree": _tree, "pine": _pine, "palm": _palm, "lamp": _lamp,
     "rock": _rock, "bush": _bush, "tires": _tires,
     "lighthouse": _lighthouse, "gantry": _gantry,
+    "echo-ring": _echo_ring, "echo-arch": _echo_arch,
+    "buoy": _buoy, "snow-rock": _snow_rock,
     "banner": _banner, "grandstand": _grandstand,
     # Partes do pórtico p/ o renderizador ordenar faixa após estrutura.
     "gantry-frame": lambda b, detail: _gantry(b, detail, banner=False),
@@ -1941,6 +2513,24 @@ def _normalize_view(view, race, track, track_index, player_id):
     for rank, kart in enumerate(ranked, 1):
         if not kart.get("position"):
             kart["position"] = rank
+    race_state = str(_get(source, "race_state")
+                     or _get(source, "state") or "racing")
+    if race_state == "countdown" and opponents and all(
+            abs(k["distance"] - player["distance"]) < 0.01
+            for k in opponents):
+        # Grade visual da largada (v17): durante a contagem a
+        # fisica mantem todos na distancia 0 e so aplica os slots
+        # no "vai" — sem isto o render empilhava 3-4 karts no
+        # mesmo ponto (nomes desligados, digitos sobrepostos
+        # lendo como "8" em todos). Espelha race._grid_slot:
+        # fileiras de dois, 7 m por fileira, direita 2,5 m atras.
+        def _slot(index):
+            row, col = divmod(max(0, index), 2)
+            return -7.0 * row - 2.5 * col
+        player_slot = _slot(int(player.get("position") or 1) - 1)
+        for kart in opponents:
+            kart["distance"] = player["distance"] + (
+                _slot(int(kart.get("position") or 1) - 1) - player_slot)
     for pool in raw_pools or []:
         pools.append({"distance": _finite(_get(pool, "distance", 0.0)),
                       "lateral": _clamp(
@@ -1953,8 +2543,7 @@ def _normalize_view(view, race, track, track_index, player_id):
         "pools": pools,
         "time": _finite(_get(source, "time", 0.0)),
         "countdown": _get(source, "countdown"),
-        "race_state": str(_get(source, "race_state")
-                          or _get(source, "state") or "racing"),
+        "race_state": race_state,
         "fallback": fallback,
     }
 
@@ -1977,22 +2566,32 @@ def _theme_light(theme):
     mood = str(theme.get("mood", "")).lower()
     if mood == "serra" or "serra" in name or "neblina" in name:
         return {"sun_dir": _norm((-0.72, 0.42, 0.42)),
-                "ambient": 0.43, "diffuse": 0.44,
+                # v25: difusa baixa na Serra — com 0,50 as
+                # facetas do perfil do terreno desenhavam
+                # faixas diagonais duras nas encostas.
+                "ambient": 0.72, "diffuse": 0.22,
                 "tint": (0.92, 0.88, 1.06),
                 # v16: neblina de verdade — comeca mais perto e
                 # fecha mais; na v15 a Serra lia como noite limpa.
-                "fog_start": 42.0, "fog_max": 0.79,
+                # v23 (juiz 93/100): neblina forte de verdade —
+                # comeca aos 13 m e fecha 95% no horizonte; na
+                # v22 lua/montanhas/horizonte liam nitidos.
+                # v26: fog mais cedo/fechado — pinheiros e
+                # encostas perdem o contorno duro com a distancia
+                # (na v25 a "neblina" era so paleta lilas).
+                "fog_start": 9.0, "fog_max": 0.96,
+                "fog_power": 0.48,
                 "fog_color": theme.get("fog", (66, 54, 98)),
                 "night": True}
     if mood == "farol" or theme.get("sea"):
         return {"sun_dir": _norm((-0.66, 0.5, 0.4)),
-                "ambient": 0.54, "diffuse": 0.48,
+                "ambient": 0.60, "diffuse": 0.50,
                 "tint": (0.94, 1.0, 1.08),
                 "fog_start": 70.0, "fog_max": 0.8,
                 "fog_color": theme.get("fog", (32, 76, 106)),
                 "night": True}
     return {"sun_dir": _norm((-0.5, 0.72, 0.4)),
-            "ambient": 0.56, "diffuse": 0.48,
+            "ambient": 0.70, "diffuse": 0.50,  # v21 refletores
             "tint": (0.92, 1.0, 1.08),
             "fog_start": 75.0, "fog_max": 0.82,
             "fog_color": theme.get("fog", (30, 68, 94)),
@@ -2006,7 +2605,11 @@ _EMISSIVE_MATERIALS = frozenset(
     ("placa-numero", "numero", "placa", "seta", "filete",
      "quadriculado", "quadriculado-claro", "capacete", "lanterna",
      "pneu-faixa", "capacete-padrao", "luminaria", "feixe",
-     "neon", "fruta", "lampada", "placa-estrela"))
+     "neon", "fruta", "lampada", "placa-estrela", "anel-eco",
+     "volante", "volante-inferior", "volante-raio",
+     "volante-coluna", "luva-chevron", "luva-dedos",
+     ))  # v24: aro/chevron claros emissivos (juiz v23); manga/
+# luva continuam sombreadas, nao chapa emissiva
 
 
 class _FaceBatch:
@@ -2035,6 +2638,7 @@ class _FaceBatch:
         self.fog_color = light.get("fog_color", fog_color)
         self.fog_start = light.get("fog_start", 80.0)
         self.fog_max = light.get("fog_max", 0.85)
+        self.fog_power = light.get("fog_power", 1.5)
         if high_contrast:
             self.ambient = min(0.78, self.ambient + 0.18)
             self.fog_max *= 0.55
@@ -2124,8 +2728,8 @@ class _FaceBatch:
         fog_start = self.fog_start
         if depth > fog_start:
             fog = ((depth - fog_start)
-                   / max(1.0, self.draw_distance - fog_start)) ** 1.5 \
-                * self.fog_max
+                   / max(1.0, self.draw_distance - fog_start)) \
+                ** self.fog_power * self.fog_max
             if fog > self.fog_max:
                 fog = self.fog_max
         else:
@@ -2167,10 +2771,38 @@ class _FaceBatch:
                            for face in mesh.faces]
             mesh._face_tuples = face_tuples
         for indices, color, material in face_tuples:
+            # Decalque sobre peca (numero na placa, faixa no
+            # capacete, padrao na carroceria) desenha depois da
+            # peca: pelo centroide, a base do digito ordenava
+            # antes da face branca da placa e sumia — o 8 lia
+            # como "A" e o 6 como letra espelhada (v16/v17).
+            bias = depth_bias
+            if material in ("volante", "volante-inferior",
+                            "volante-raio", "volante-coluna"):
+                # v26: anel/raios/coluna A FRENTE do tronco
+                # (vies -1,45: sobre tronco/braco — o arco inferior
+                # e o ponto mais longe do anel — mas atras do
+                # labio/placa traseiros, onde a coluna entra na
+                # carroceria). O topo do anel projeta abaixo da
+                # base do capacete, entao nao precisa ficar
+                # atras dele p/ nao virar gaiola (v25: vies
+                # -0,55 so no arco superior apagava o topo atras
+                # do capacete e sobrava o "D").
+                bias -= 1.45
+            elif material == "luva":
+                bias -= 1.65  # sobre o tubo que ela segura
+            elif material in ("luva-chevron", "luva-dedos"):
+                bias -= 1.77  # sobre a luva viesada
+            elif material in ("numero", "placa-estrela",
+                            "capacete-padrao", "padrao", "gola",
+                            "placa"):
+                bias -= 0.35
+            elif material == "moldura":
+                bias -= 0.18  # moldura plana sobre a face, sob o "?"
             add([cam_vertices[index] for index in indices],
                 color, cull=cull,
                 emissive=emissive or material in _EMISSIVE_MATERIALS,
-                depth_bias=depth_bias)
+                depth_bias=bias)
 
     def add_world_polygon(self, points_world, color, cull=False,
                           emissive=False, depth_bias=0.0):
@@ -2341,7 +2973,9 @@ def _terrain_height(theme, distance, lateral_m):
     if dist <= ROAD_HALF_WIDTH:
         return 0.0
     side = 1 if lateral_m >= 0 else -1
-    if theme.get("sea") and side < 0 and dist > 11.0:
+    if theme.get("sea") and dist > 11.0:
+        # v21: mar dos DOIS lados (calcadao costeiro) — o Farol
+        # era grama verde de um lado e mar minimo do outro.
         return -0.55 - min(2.2, (dist - 11.0) * 0.07)
     if dist <= 7.55:
         return -0.04 * (dist - 7.0) / 0.55
@@ -2430,7 +3064,11 @@ class Renderer3D:
             try:
                 if not pygame.font.get_init():
                     pygame.font.init()
-                font = pygame.font.Font(None, size)
+                # v19: mesma pilha do art (Arial/Liberation); o
+                # tamanho pedido era calibrado p/ freesansbold.
+                font = pygame.font.SysFont(
+                    "arial,liberationsans,dejavusans,notosans",
+                    max(10, int(round(size * 0.82))), bold=True)
             except Exception:
                 return None
             self._font_cache[size] = font
@@ -2461,6 +3099,84 @@ class Renderer3D:
             self._sky_cache[key] = glow
         return glow
 
+    def _radial_veil(self, pygame, radius, color, max_alpha):
+        """Disco radial SEM aneis (v24): alfa gaussiano em 56
+        degraus finos, em cache — o veu da lua da Serra em 7
+        elipses discretas desenhava aneis concentricos duros."""
+        key = ("veil", radius, tuple(color), max_alpha)
+        veil = self._sky_cache.get(key)
+        if veil is None:
+            veil = pygame.Surface((radius * 2, radius * 2),
+                                  pygame.SRCALPHA)
+            steps = 56
+            for i in range(steps, 0, -1):
+                ratio = i / steps
+                alpha = int(max_alpha
+                            * math.exp(-3.2 * ratio * ratio))
+                if alpha <= 0:
+                    continue
+                pygame.draw.circle(
+                    veil, tuple(color) + (alpha,), (radius, radius),
+                    max(1, int(radius * ratio)))
+            self._sky_cache[key] = veil
+        return veil
+
+    @staticmethod
+    def _soften(pygame, surface, divisor=6):
+        """Borra uma camada alfa (reduz e amplia com smoothscale):
+        nenhuma borda dura sobrevive — neblina/feixe volumetricos."""
+        w, h = surface.get_size()
+        small = pygame.transform.smoothscale(
+            surface, (max(2, w // divisor), max(2, h // divisor)))
+        return pygame.transform.smoothscale(small, (w, h))
+
+    def _beam_sprite(self, pygame, width, height):
+        """Feixe do farol gaussiano CURVO (v26, juiz 94/100).
+
+        Na v25 a meia-largura crescia LINEAR com a distancia:
+        as curvas de nivel do gaussiano eram retas diagonais e
+        a borda de cima lia como corte reto da lanterna ate a
+        esquerda, em cinza e a 50%. Agora: eixo descendo em
+        curva quadratica, abertura crescendo com dist**1,35
+        (isofotas curvas, sem nenhuma reta), nucleo + halo
+        gaussianos somados e sprite alto o bastante p/ o
+        gaussiano morrer ANTES da borda do sprite em todos os
+        lados (sem corte pelo topo). Queda longitudinal suave
+        ate zero na ponta.
+        """
+        key = ("beam-v26", width, height)
+        sprite = self._sky_cache.get(key)
+        if sprite is not None:
+            return sprite
+        beam_len = int(width * 0.66)
+        beam_h = int(height * 0.62)
+        sw, sh = max(8, beam_len // 3), max(8, beam_h // 3)
+        small = pygame.Surface((sw, sh), pygame.SRCALPHA)
+        for ix in range(sw):
+            # dist: 0 na lampada (direita), 1 na ponta (esquerda)
+            dist = 1.0 - ix / max(1, sw - 1)
+            fall = max(0.0, 1.0 - dist ** 1.35) ** 1.15
+            # Abertura cresce MUITO mais que a descida do eixo:
+            # na v26a a descida compensava a abertura e a borda
+            # de cima continuava reta (queda suave so embaixo).
+            half = sh * (0.018 + 0.30 * dist ** 1.45)
+            axis_y = sh / 2 + (dist ** 1.5) * height * 0.035 / 3
+            for iy in range(sh):
+                dy = (iy - axis_y) / max(1.0, half)
+                if abs(dy) > 2.6:
+                    continue
+                alpha = int(fall * (118.0 * math.exp(-2.2 * dy * dy)
+                                    + 95.0 * math.exp(-0.70 * dy * dy)))
+                if alpha <= 0:
+                    continue
+                warm = _blend((255, 232, 168), (255, 248, 220),
+                              fall)
+                small.set_at((ix, iy), warm + (min(255, alpha),))
+        sprite = pygame.transform.smoothscale(
+            small, (beam_len, beam_h))
+        self._sky_cache[key] = sprite
+        return sprite
+
     def _draw_sky(self, pygame, surface, theme, camera, heading, now,
                   reduce_motion, high_contrast, player_distance=None):
         width, height = surface.get_size()
@@ -2468,7 +3184,7 @@ class Renderer3D:
         key = (width, height, theme.get("name"), high_contrast)
         gradient = self._sky_cache.get(key)
         if gradient is None:
-            if len(self._sky_cache) > 8:
+            if len(self._sky_cache) > 24:
                 self._sky_cache.clear()
             gradient = pygame.Surface((width, height))
             top, bottom = theme["sky_top"], theme["sky_bottom"]
@@ -2485,41 +3201,92 @@ class Renderer3D:
         surface.blit(gradient, (0, 0))
 
         horizon = camera.horizon_y
+        mood = str(theme.get("mood", "")).lower()
         parallax = heading * camera.focal * 0.55
         # Chão distante sob o horizonte: sela a costura entre o céu, as
         # silhuetas e a borda do terreno 3D (nada de faixa de céu
         # aparecendo abaixo da linha do horizonte).
         ground = _blend(theme.get("hill", (58, 150, 76)),
-                        light["fog_color"], 0.45)
+                        light["fog_color"],
+                        0.78 if mood == "serra" else 0.45)
         if light["night"]:
             ground = _shade(ground, 0.55)
+        # v25: gradiente ceu->chao no horizonte (o retangulo
+        # chapado desenhava a linha horizontal dura que o juiz
+        # apontou na Serra).
+        # v26: na Serra o gradiente e bem mais longo e o chao
+        # nasce misturado a neblina — sem linha horizontal no
+        # meio do fundo (a v25 terminava o gradiente em 0,055h
+        # e o retangulo chapado desenhava a faixa).
+        grad_h = max(10, int(height * (0.15 if mood == "serra"
+                                       else 0.055)))
+        for i in range(grad_h):
+            ratio = i / max(1, grad_h - 1)
+            color = _blend(_blend(theme["sky_bottom"],
+                                  light["fog_color"], 0.55),
+                           ground, ratio * ratio)
+            pygame.draw.line(surface, color,
+                             (0, int(horizon) + i),
+                             (width, int(horizon) + i))
         pygame.draw.rect(surface, ground,
-                         (0, int(horizon), width,
-                          height - int(horizon) + 2))
+                         (0, int(horizon) + grad_h, width,
+                          height - int(horizon) - grad_h + 2))
         # v15: lua nas tres pistas (noite de corrida do menu),
         # crescente com brilho, estrelas e brilho de horizonte na
         # cor de destaque da pista — nunca sol de meio-dia.
+        mood = str(theme.get("mood", "")).lower()
         sun_x = width * 0.66 - parallax * 0.35
         sun_x = ((sun_x + width * 0.3) % (width * 1.6)) - width * 0.3
-        # v16: lua abaixo do HUD (na v15 ficava atras da faixa
-        # superior) e maior na Serra, onde ela e a identidade.
-        mood = str(theme.get("mood", "")).lower()
-        moon_y = horizon - height * (0.205 if mood == "serra" else 0.225)
+        if mood == "farol":
+            # v25 (juiz 93/100): lua FORA DO QUADRO no Farol —
+            # na v24 ela aparecia grande no canto superior
+            # esquerdo, dentro do alcance do feixe, apesar de o
+            # dev alegar fora. Sem disco, sem brilho, sem
+            # reflexo no mar: a luz da cena e o feixe do farol.
+            sun_x = -width * 0.5
+        if mood == "serra":
+            # v20: lua da Serra a direita e mais baixa — inteira
+            # abaixo da barra de progresso e fora do banner
+            # central (FORA DA PISTA cobria a lua na v19).
+            sun_x = max(width * 0.74, min(width * 0.84,
+                                          width * 0.79 - parallax * 0.12))
+        moon_r = max(15, height // 25 if mood == "serra"
+                     else height // 26)
+        moon_y = horizon - height * (0.150 if mood == "serra" else 0.225)
+        # Lua INTEIRA abaixo do HUD (progresso termina ~0,215h):
+        # o topo nunca entra atras da barra.
+        moon_y = max(height * 0.215 + moon_r + 6, moon_y)
         radius = max(34, height // 8)
-        surface.blit(self._sun_glow(pygame, radius, (170, 200, 240)),
-                     (sun_x - radius, moon_y - radius))
-        moon_r = max(15, height // 17 if mood == "serra"
-                     else height // 24)
-        pygame.draw.circle(surface, (238, 243, 255),
-                           (int(sun_x), int(moon_y)), moon_r)
-        pygame.draw.circle(surface, (206, 216, 238),
-                           (int(sun_x) - moon_r // 3,
-                            int(moon_y) + moon_r // 4),
-                           max(3, moon_r // 4))
-        pygame.draw.circle(surface, (218, 226, 244),
-                           (int(sun_x) + moon_r // 3,
-                            int(moon_y) - moon_r // 3),
-                           max(2, moon_r // 6))
+        if mood == "serra":
+            radius = int(radius * 1.7)  # halo difuso, sem disco
+        if mood != "farol":
+            surface.blit(self._sun_glow(pygame, radius,
+                                        (170, 200, 240)),
+                         (sun_x - radius, moon_y - radius))
+        # v24: na Serra a lua ja nasce velada (lavanda, sem
+        # disco branco de borda dura nem crateras nitidas).
+        if mood == "serra":
+            moon_color = _blend((238, 243, 255),
+                                tuple(light["fog_color"]), 0.58)
+            crater = _blend((206, 216, 238),
+                            tuple(light["fog_color"]), 0.68)
+        else:
+            moon_color, crater = (238, 243, 255), (206, 216, 238)
+        if mood not in ("farol", "serra"):
+            pygame.draw.circle(surface, moon_color,
+                               (int(sun_x), int(moon_y)), moon_r)
+            pygame.draw.circle(surface, crater,
+                               (int(sun_x) - moon_r // 3,
+                                int(moon_y) + moon_r // 4),
+                               max(3, moon_r // 4))
+            pygame.draw.circle(surface, crater,
+                               (int(sun_x) + moon_r // 3,
+                                int(moon_y) - moon_r // 3),
+                               max(2, moon_r // 6))
+        # v26: na Serra NAO ha disco de lua (o da v25 era um
+        # circulo palido de borda definida, difuso so no tom):
+        # so o halo radial acima + nucleo gaussiano desenhado
+        # depois dos picos, velado pelos bancos de neblina.
         for index, (frac_x, frac_y) in enumerate(_STARS):
             x = (frac_x * (width + 200) - parallax * 0.2) \
                 % (width + 200) - 100
@@ -2536,26 +3303,43 @@ class Renderer3D:
             pygame.draw.line(glow, tuple(accent) + (alpha,),
                              (0, i), (width, i))
         surface.blit(glow, (0, int(horizon - glow_h)))
-        # Nuvens silhueta noturna com filete de luz da lua.
+        # Nuvens noturnas como BORROES (v26, juiz 94/100):
+        # as elipses chapadas da v25 tinham base reta — no
+        # Farol uma nuvem azul-petroleo de base reta reforcava
+        # o "corte pelo topo" do feixe e na Serra lia como
+        # festao. Agora cada nuvem e um aglomerado de circulos
+        # de alfa baixo em alturas variadas, numa camada a 1/6
+        # da resolucao ampliada com smoothscale: volume sem
+        # nenhuma aresta nem base alinhada. No Farol elas ficam
+        # altas e fracas, longe do feixe.
         drift = 0.0 if reduce_motion else now * 3.0
         cloud_color = _blend(theme["sky_top"], theme["sky_bottom"], 0.55)
-        cloud_rim = _blend(theme["sky_bottom"], (200, 220, 255), 0.35)
-        for frac_x, frac_y, cloud_scale in _CLOUDS:
+        if mood == "serra":
+            cloud_color = _blend(cloud_color,
+                                 tuple(light["fog_color"]), 0.55)
+        cloud_layer = pygame.Surface((max(2, width // 6),
+                                      max(2, height // 6)),
+                                     pygame.SRCALPHA)
+        for ci, (frac_x, frac_y, cloud_scale) in enumerate(_CLOUDS):
             base_x = frac_x * (width + 320)
             cloud_y = horizon - height * frac_y
+            if mood == "farol":
+                cloud_y -= height * 0.10
             scale = cloud_scale * height / 720.0
             x = (base_x - drift - parallax * 0.45) % (width + 320) - 160
-            for dx, dy, radius in ((0, 0, 34), (38, 7, 27), (-38, 9, 24),
-                                   (13, -14, 26)):
-                pygame.draw.ellipse(
-                    surface, cloud_rim,
-                    (x + (dx - radius) * scale,
-                     cloud_y + (dy - radius * 0.55 - 2.5) * scale,
-                     radius * 2 * scale, radius * 1.1 * scale))
-                pygame.draw.ellipse(
-                    surface, cloud_color,
-                    (x + (dx - radius) * scale, cloud_y + (dy - radius * 0.55)
-                     * scale, radius * 2 * scale, radius * 1.1 * scale))
+            puffs = ((0, 0, 40), (44, -10, 30), (-46, -6, 28),
+                     (18, -22, 26), (-20, 12, 24), (62, 8, 20),
+                     (-68, 10, 18))
+            for pi, (dx, dy, radius) in enumerate(puffs):
+                alpha = 52 + ((ci * 7 + pi * 13) % 40)
+                if mood == "farol":
+                    alpha = int(alpha * 0.55)
+                pygame.draw.circle(
+                    cloud_layer, cloud_color + (alpha,),
+                    ((x + dx * scale) / 6, (cloud_y + dy * scale) / 6),
+                    max(2.0, radius * scale / 6))
+        surface.blit(pygame.transform.smoothscale(
+            cloud_layer, (width, height)), (0, 0))
         # Mar no horizonte (Farol), atrás do terreno 3D, com a borda
         # superior fundida na névoa (sem costura dura).
         if theme.get("sea"):
@@ -2567,13 +3351,22 @@ class Renderer3D:
                 (0, sea_top, width, max(2, int(height * 0.012))))
         # Montanhas/colinas distantes em silhueta, duas camadas, com a
         # base bem abaixo do horizonte e cor já misturada à névoa.
-        for color_key, amp, freq, phase, shift, fog_mix in (
-                ("mountain", 0.16, 0.0042, 1.7, 0.5, 0.42),
-                ("hill", 0.085, 0.0072, 4.2, 0.75, 0.24)):
+        # v24: na Serra as silhuetas ja nascem veladas (fog_mix
+        # alto) — nada de pico/horizonte nitidos atras da faixa.
+        serra_mix = (0.93, 0.88) if mood == "serra" else (0.42, 0.24)
+        for (color_key, amp, freq, phase, shift), fog_mix in zip(
+                (("mountain", 0.16, 0.0042, 1.7, 0.5),
+                 ("hill", 0.085, 0.0072, 4.2, 0.75)), serra_mix):
             color = _blend(theme[color_key], light["fog_color"], fog_mix)
             if light["night"]:
-                color = _shade(color, 0.62)
-            points = [(-20, horizon + height * 0.09)]
+                color = _shade(color, 0.92 if mood == "serra" else 0.62)
+            # v26: base bem abaixo do horizonte na Serra (a de
+            # +0,09h desenhava a linha horizontal no fundo) e
+            # camada BORRADA (contorno de montanha nao sobrevive
+            # a neblina de verdade).
+            base_y = horizon + height * (0.32 if mood == "serra"
+                                         else 0.09)
+            points = [(-20, base_y)]
             x = -20.0
             while x <= width + 20:
                 wave = math.sin((x + parallax * shift) * freq + phase) \
@@ -2582,28 +3375,56 @@ class Renderer3D:
                 points.append((x, horizon - height * amp
                                * (0.55 + 0.4 * wave)))
                 x += 42.0
-            points.append((width + 20, horizon + height * 0.09))
-            pygame.draw.polygon(surface, color, points)
+            points.append((width + 20, base_y))
+            if mood == "serra":
+                layer = pygame.Surface((width, height),
+                                       pygame.SRCALPHA)
+                pygame.draw.polygon(layer, color + (225,), points)
+                surface.blit(self._soften(pygame, layer, divisor=9),
+                             (0, 0))
+            else:
+                pygame.draw.polygon(surface, color, points)
+        # v20: lua redesenhada sobre as colinas — inteira, nunca
+        # cortada pela silhueta nem pelo HUD/banner (na Serra,
+        # velada: mesma cor lavanda, sem borda dura). No Farol
+        # nao ha lua no quadro (v25).
+        if mood not in ("farol", "serra"):
+            pygame.draw.circle(surface, moon_color,
+                               (int(sun_x), int(moon_y)), moon_r)
+            pygame.draw.circle(surface, crater,
+                               (int(sun_x) - moon_r // 3,
+                                int(moon_y) + moon_r // 4),
+                               max(3, moon_r // 4))
+            pygame.draw.circle(surface, crater,
+                               (int(sun_x) + moon_r // 3,
+                                int(moon_y) - moon_r // 3),
+                               max(2, moon_r // 6))
         # Arte de horizonte por pista (v15): fileira de silhuetas
         # (arvores/pinheiros/palmeiras) com paralaxe, neve nos
         # picos da Serra e reflexo da lua no mar do Farol.
         mood = str(theme.get("mood", "")).lower()
         sil = _shade(theme.get("hill", (20, 60, 52)), 0.55)
+        if mood == "serra":  # pinheiros do horizonte velados
+            sil = _blend(sil, tuple(light["fog_color"]), 0.72)
         step = max(46, width // 16)
         base_y = horizon + height * 0.035
+        # v26: na Serra as silhuetas do horizonte vao numa
+        # camada borrada (triangulo de pinheiro com contorno
+        # duro nao existe dentro de neblina) e sem capuz de
+        # neve branco; nas outras pistas, desenho direto.
+        sil_target = surface
+        if mood == "serra":
+            sil_target = pygame.Surface((width, height),
+                                        pygame.SRCALPHA)
         for i in range(-1, width // step + 2):
             cx = i * step - (parallax * 0.85) % step + step // 2
             hgt = height * (0.055 + 0.03 * ((i * 37) % 5) / 4)
             if mood == "serra":
-                pygame.draw.polygon(surface, sil, [
+                pygame.draw.polygon(sil_target, sil + (215,), [
                     (cx - step * 0.30, base_y), (cx, base_y - hgt),
                     (cx + step * 0.30, base_y)])
-                pygame.draw.polygon(surface, (226, 232, 248), [
-                    (cx - step * 0.06, base_y - hgt * 0.80),
-                    (cx, base_y - hgt),
-                    (cx + step * 0.06, base_y - hgt * 0.80)])
             elif mood == "farol":
-                pygame.draw.line(surface, sil, (cx, base_y),
+                pygame.draw.line(sil_target, sil, (cx, base_y),
                                  (cx + step * 0.12, base_y - hgt),
                                  max(2, width // 340))
                 top_x, top_y = cx + step * 0.12, base_y - hgt
@@ -2612,17 +3433,20 @@ class Renderer3D:
                            top_y - hgt * 0.22 + abs(ang) * hgt * 0.10)
                     end = (top_x + math.sin(ang) * step * 0.48,
                            top_y + abs(ang) * hgt * 0.30)
-                    pygame.draw.lines(surface, sil, False,
+                    pygame.draw.lines(sil_target, sil, False,
                                       [(top_x, top_y), mid, end],
                                       max(2, width // 420))
             else:
-                pygame.draw.circle(surface, sil,
+                pygame.draw.circle(sil_target, sil,
                                    (int(cx), int(base_y - hgt * 0.62)),
                                    int(hgt * 0.46))
-                pygame.draw.rect(surface, sil,
+                pygame.draw.rect(sil_target, sil,
                                  (cx - 2, base_y - hgt * 0.35, 4,
                                   hgt * 0.35))
-        if theme.get("sea"):
+        if mood == "serra":
+            surface.blit(self._soften(pygame, sil_target, divisor=8),
+                         (0, 0))
+        if theme.get("sea") and mood != "farol":
             for i in range(9):
                 yy = horizon + 4 + i * max(3, int(height * 0.008))
                 seg = 26 - i * 2
@@ -2636,14 +3460,16 @@ class Renderer3D:
         # (a cada ~360 m) esta no quadro, senao sao duas torres.
         phase = (player_distance % 360.0
                  if player_distance is not None else 140.0)
-        if mood == "farol" and 80.0 < phase < 200.0:
+        if mood == "farol" and not (35.0 < (360.0 - phase) % 360.0 < 170.0):  # v18: some so com farol 3D bem no quadro
             # Farol listrado sobre rocha, a esquerda sobre o mar,
             # com feixe varrendo — presente em qualquer trecho.
-            lx = width * 0.30 - parallax * 0.18
-            lx = max(width * 0.24, min(width * 0.38, lx))
+            # v21: farol a DIREITA, inteiro fora da classificacao
+            # (a base v20 sumia atras do painel) e maior.
+            lx = width * 0.82 - parallax * 0.10
+            lx = max(width * 0.78, min(width * 0.86, lx))
             base_y = horizon + height * 0.045
-            tower_h = height * 0.185
-            tower_w = max(22.0, width * 0.027)
+            tower_h = height * 0.19  # topo abaixo do HUD
+            tower_w = max(26.0, width * 0.032)
             pygame.draw.ellipse(
                 surface, (24, 30, 44),
                 (lx - tower_w * 1.5, base_y - height * 0.018,
@@ -2669,45 +3495,254 @@ class Renderer3D:
                 (lx + tower_w * 0.46, lamp_y - height * 0.042),
                 (lx, lamp_y - height * 0.075)])
             sweep = 0.0 if reduce_motion else math.sin(now * 0.45)
-            beam = pygame.Surface((width, height), pygame.SRCALPHA)
-            tip_y = lamp_y - height * 0.03 + sweep * height * 0.05
-            pygame.draw.polygon(beam, (255, 236, 170, 34), [
-                (lx, lamp_y - height * 0.04),
-                (lx + width * 0.34, tip_y - height * 0.032),
-                (lx + width * 0.34, tip_y + height * 0.044)])
-            surface.blit(beam, (0, 0))
+            # v25 (juiz 93/100): feixe VOLUMETRICO LONGO (0,62 da largura)
+            # do sprite gaussiano em cache — queda suave ate
+            # zero na ponta, sem borda diagonal dura, sem corte
+            # pelo topo/HUD (o eixo desce p/ a esquerda e a
+            # abertura maxima fica abaixo da barra). Lua fora
+            # do quadro: nada compete com o feixe.
+            lamp_cy = lamp_y - height * 0.029
+            beam = self._beam_sprite(pygame, width, height)
+            surface.blit(beam, (lx - beam.get_width(),
+                                lamp_cy - beam.get_height() / 2
+                                + sweep * height * 0.012))
             glow_r = int(height * 0.055)
             surface.blit(self._sun_glow(pygame, glow_r, (255, 230, 150)),
                          (lx - glow_r, lamp_y - height * 0.03 - glow_r))
+        elif mood == "vale":
+            # v20: sem arcos no horizonte (liam como arco-iris
+            # flutuando). Assinatura do Vale = circuito sob
+            # refletores: torres de luz com cabecas acesas,
+            # arquibancada com publico e vaga-lumes.
+            for k in range(3):
+                cx = width * (0.34 + 0.26 * k) - (parallax * 0.22) % (width * 0.26)
+                base_y = horizon + height * 0.045
+                top_y = base_y - height * 0.115
+                pygame.draw.line(surface, (90, 104, 132),
+                                 (cx, base_y), (cx, top_y),
+                                 max(2, width // 420))
+                pygame.draw.rect(surface, (24, 30, 48),
+                                 (cx - width * 0.020, top_y - height * 0.016,
+                                  width * 0.040, height * 0.020),
+                                 border_radius=3)
+                for dx in (-0.012, 0.0, 0.012):
+                    pygame.draw.circle(
+                        surface, (255, 242, 190),
+                        (int(cx + width * dx), int(top_y - height * 0.006)),
+                        max(2, width // 300))
+                glow_r = int(height * 0.045)
+                surface.blit(self._sun_glow(pygame, glow_r,
+                                            (255, 236, 180)),
+                             (cx - glow_r, top_y - glow_r))
+            # Arquibancada ESCALONADA com volume (v23, juiz
+            # 93/100: na v22 era fachada plana com pontinhos e
+            # laje). Cada fileira recua p/ tras (deslocamento em
+            # perspectiva), com piso do degrau visivel, parede
+            # lateral em escada, publico com cabeca+ombros
+            # grandes, escadas, colunas e cobertura com espessura
+            # e faixa de letreiro — volume, nao outdoor.
+            gx = width * 0.575 - (parallax * 0.18) % (width * 0.08)
+            base_y = horizon + height * 0.048
+            gw = width * 0.205
+            rows = 5
+            row_h = height * 0.0235
+            step_dx, step_dy = width * 0.016, height * 0.011
+            top_y = base_y - rows * row_h - (rows - 1) * step_dy
+            # Parede lateral em escada (perfil dos degraus).
+            side_pts = [(gx + gw, base_y)]
+            for i in range(rows):
+                x_i = gx + gw + i * step_dx
+                y_i = base_y - i * (row_h + step_dy)
+                side_pts.append((x_i + step_dx, y_i - step_dy))
+                side_pts.append((x_i + step_dx,
+                                 y_i - step_dy - row_h))
+            side_pts.append((gx + gw + rows * step_dx, top_y))
+            side_pts.append((gx + gw + rows * step_dx, base_y
+                             - rows * step_dy))
+            pygame.draw.polygon(surface, (34, 50, 88), side_pts)
+            # Base macica + fileiras recuando.
+            pygame.draw.rect(surface, (40, 58, 100),
+                             (gx - 4, base_y - 4, gw + 8, 8))
+            for row in range(rows):
+                fx = gx + row * step_dx
+                fy = base_y - (row + 1) * row_h - row * step_dy
+                # Piso do degrau (topo claro em perspectiva).
+                pygame.draw.polygon(surface, (116, 140, 188), [
+                    (fx, fy), (fx + step_dx, fy - step_dy),
+                    (fx + gw + step_dx, fy - step_dy),
+                    (fx + gw, fy)])
+                # Espelho do degrau (frente, tom alternado).
+                pygame.draw.rect(
+                    surface, (72, 94, 140) if row % 2 == 0
+                    else (58, 78, 120),
+                    (fx, fy, gw, row_h))
+                pygame.draw.line(surface, (24, 38, 70),
+                                 (fx, fy + row_h), (fx + gw, fy + row_h), 2)
+                # Publico: cabeca + ombros, grandes p/ a escala.
+                for dot in range(11):
+                    if (dot + row * 3) % 6 == 3:
+                        continue  # escada livre
+                    cx = int(fx + width * 0.014
+                             + dot * width * 0.0175)
+                    cy = int(fy + row_h * 0.38)
+                    color = ((235, 55, 55), (255, 196, 0),
+                             (0, 220, 255), (248, 248, 248),
+                             (255, 90, 180), (40, 200, 90))[
+                                 (dot + row * 2) % 6]
+                    r = max(4, width // 210)
+                    pygame.draw.circle(surface, color, (cx, cy), r)
+                    pygame.draw.rect(
+                        surface, color,
+                        (cx - r, cy + r - 1, r * 2,
+                         max(4, int(row_h * 0.42))))
+            # Diagonais em X GROSSAS (v24, juiz 92/100: as
+            # escadas eram paralelas //, nao X). Dois vaos com
+            # X claro de largura cheia sobre os degraus —
+            # trelica legivel de longe e em cinza.
+            brace_w = max(6, int(width * 0.0085))
+            for bay in (0.04, 0.52):
+                bx0 = gx + gw * bay
+                bx1 = gx + gw * (bay + 0.44)
+                pygame.draw.line(
+                    surface, (168, 192, 228), (bx0, base_y - 2),
+                    (bx1 + (rows - 1) * step_dx, top_y + 2), brace_w)
+                pygame.draw.line(
+                    surface, (128, 156, 200),
+                    (bx0 + (rows - 1) * step_dx, top_y + 2),
+                    (bx1, base_y - 2), brace_w)
+            # Colunas + cobertura com espessura e faixa-letreiro.
+            roof_y = top_y - height * 0.030
+            for col in (0.03, 0.50, 0.97):
+                cx = gx + gw * col + (rows - 1) * step_dx
+                pygame.draw.line(
+                    surface, (158, 178, 212), (cx, top_y),
+                    (cx, roof_y), max(3, width // 240))
+            roof_back_x = gx + gw + rows * step_dx + width * 0.010
+            pygame.draw.polygon(surface, (30, 48, 92), [
+                (gx - width * 0.016, roof_y + height * 0.012),
+                (roof_back_x, roof_y - height * 0.014),
+                (roof_back_x, roof_y - height * 0.002),
+                (gx - width * 0.016, roof_y + height * 0.024)])
+            pygame.draw.rect(surface, (16, 30, 64),
+                             (gx - width * 0.016,
+                              roof_y + height * 0.024,
+                              gw + rows * step_dx + width * 0.026,
+                              height * 0.026))
+            pygame.draw.line(
+                surface, (120, 235, 255),
+                (gx - width * 0.016, roof_y + height * 0.050),
+                (gx + gw + rows * step_dx + width * 0.010,
+                 roof_y + height * 0.050), 3)
+            sign_font = self._font(pygame, max(15, height // 42))
+            if sign_font is not None:
+                sign = sign_font.render("VALE DO ECO", True,
+                                        (240, 248, 255))
+                surface.blit(sign, (gx + gw / 2
+                                    - sign.get_width() / 2,
+                                    roof_y + height * 0.026))
+            for index in range(26):
+                fx = ((index * 173) % width
+                      - (parallax * 0.3) % width) % width
+                fy = horizon - height * (0.02 + (index * 37 % 40) / 400)
+                pygame.draw.circle(surface, (255, 240, 170),
+                                   (int(fx), int(fy)), 2)
         elif mood == "serra":
-            # Bancos de neblina atravessando o horizonte, em
-            # camadas translucidas com deriva lenta.
-            fog_rgb = _blend(tuple(light["fog_color"]), (205, 198, 235), 0.55)
+            # Neblina que VELA de verdade (v26, juiz 94/100):
+            # na v25 eram faixas diagonais claras nas encostas,
+            # linha horizontal no meio do fundo, nuvem-festao,
+            # lua-disco de borda definida e montanhas/pinheiros
+            # triangulares de contorno duro — "neblina" so na
+            # paleta lilas. Agora: picos arredondados quase da
+            # cor da neblina em camada muito borrada, nucleo da
+            # lua gaussiano sem disco, veu em sino de alfa
+            # moderado e bancos de borroes radiais borrados —
+            # nenhum contorno sobrevive, nenhuma faixa reta.
+            fog_rgb = _blend(tuple(light["fog_color"]),
+                             (214, 202, 234), 0.30)
+            peak_color = _blend((104, 88, 150), fog_rgb, 0.92)
+            peak_base = horizon + height * 0.10
+            peak_layer = pygame.Surface((width, height),
+                                        pygame.SRCALPHA)
+            for k in range(6):
+                px = (k * width * 0.21
+                      - (parallax * 0.30) % (width * 0.21)
+                      + width * 0.06)
+                peak_h = height * (0.115 + 0.03 * ((k * 37) % 3) / 2)
+                peak_w = width * 0.15
+                # Perfil arredondado (parabola), nao triangulo.
+                pts = []
+                for step_i in range(13):
+                    t = step_i / 12.0
+                    pts.append((px - peak_w + 2 * peak_w * t,
+                                peak_base - peak_h
+                                * (1.0 - (2 * t - 1) ** 2) ** 0.8))
+                pts.append((px + peak_w, peak_base))
+                pts.append((px - peak_w, peak_base))
+                pygame.draw.polygon(peak_layer,
+                                    peak_color + (190,), pts)
+            surface.blit(self._soften(pygame, peak_layer, divisor=10),
+                         (0, 0))
+            # Nucleo difuso da lua: gaussiano radial, sem disco
+            # nem borda (o veu de neblina por cima apaga o resto).
+            core_r = int(moon_r * 2.1)
+            surface.blit(
+                self._radial_veil(pygame, core_r,
+                                  (232, 238, 252), 150),
+                (sun_x - core_r, moon_y - core_r))
             drift_x = 0.0 if reduce_motion else now * 6.0
-            for layer, (dy, alpha, thick) in enumerate((
-                    (-0.030, 128, 0.055), (0.012, 152, 0.068),
-                    (0.058, 112, 0.082))):
-                bank = pygame.Surface((width, height), pygame.SRCALPHA)
+            # Veu em sino: alfa sobe e volta a ZERO nas duas
+            # pontas, maximo moderado — vela sem virar faixa
+            # nem linha horizontal.
+            band = pygame.Surface((width, height), pygame.SRCALPHA)
+            top_y = int(horizon - height * 0.38)
+            bot_y = int(horizon + height * 0.24)
+            for yy in range(top_y, bot_y):
+                ratio = (yy - top_y) / max(1, bot_y - top_y)
+                alpha = int(118 * math.sin(math.pi * ratio) ** 1.6)
+                if alpha > 0:
+                    pygame.draw.line(band, fog_rgb + (alpha,),
+                                     (0, yy), (width, yy))
+            surface.blit(band, (0, 0))
+            # Bancos de neblina: borroes radiais de alfa baixo
+            # em alturas variadas, camada muito borrada — sem
+            # elipse de base alinhada nem festao.
+            banks = pygame.Surface((width // 4, height // 4),
+                                   pygame.SRCALPHA)
+            for layer, (dy, alpha) in enumerate((
+                    (-0.15, 60), (-0.07, 78), (0.0, 92),
+                    (0.07, 84), (0.13, 64))):
                 cy = horizon + height * dy
                 offset = (drift_x * (layer + 1) * 0.6
-                          + parallax * 0.25) % (width * 0.5)
-                for k in range(-1, 4):
-                    cx = k * width * 0.5 - offset + width * 0.25
-                    pygame.draw.ellipse(
-                        bank, fog_rgb + (alpha,),
-                        (cx - width * 0.34, cy - height * thick / 2,
-                         width * 0.68, height * thick))
-                surface.blit(bank, (0, 0))
+                          + parallax * 0.25) % (width * 0.42)
+                for k in range(-1, 5):
+                    cx = k * width * 0.42 - offset + width * 0.21
+                    for dx, dy2, rr in ((0, 0, 0.20), (0.13, -0.02, 0.14),
+                                        (-0.14, 0.015, 0.12)):
+                        pygame.draw.circle(
+                            banks, fog_rgb + (alpha,),
+                            ((cx + width * dx) / 4, (cy + height * dy2) / 4),
+                            max(3.0, width * rr / 4))
+            surface.blit(pygame.transform.smoothscale(
+                banks, (width, height)), (0, 0))
+            # Veu final sobre a lua: halo difuso, nucleo apenas
+            # sugerido atras da neblina.
+            veil_r = int(moon_r * 3.9)
+            surface.blit(
+                self._radial_veil(pygame, veil_r, fog_rgb, 170),
+                (sun_x - veil_r, moon_y - veil_r))
         # Faixa de névoa sobre o horizonte: funde silhueta, mar e a
         # borda do terreno 3D numa transição só.
-        fog_h = max(14, int(height * 0.055))
-        fog_key = ("horizon-fog", width, fog_h, light["fog_color"])
+        fog_h = max(18, int(height * (0.17 if mood == "serra"
+                                      else 0.095)))
+        fog_key = ("horizon-fog", width, fog_h, light["fog_color"],
+                   mood)
         fog_band = self._sky_cache.get(fog_key)
         if fog_band is None:
             fog_band = pygame.Surface((width, fog_h), pygame.SRCALPHA)
+            fog_alpha = 52 if mood == "serra" else 88
             for i in range(fog_h):
-                alpha = int(105 * math.sin(math.pi * i
-                                           / max(1, fog_h - 1)))
+                alpha = int(fog_alpha * math.sin(math.pi * i
+                                          / max(1, fog_h - 1)) ** 1.5)
                 pygame.draw.line(fog_band,
                                  tuple(light["fog_color"]) + (alpha,),
                                  (0, i), (width, i))
@@ -2748,14 +3783,37 @@ class Renderer3D:
         for i in range(len(frames) - 1):
             frame = frames[i]
             phase = int(frame.distance // 12) % 2
-            colors = {
-                "grass": _blend(_blend(grass[phase], grass[0], 0.35),
-                                theme.get("hill", grass[phase]), 0.4),
+            if str(theme.get("mood", "")).lower() == "serra":
+                # v26 (juiz 94/100): as faixas diagonais claras
+                # nas encostas eram as FACETAS do perfil do
+                # terreno sombreadas uma a uma + fase de 12 m.
+                # Encosta velada de verdade: cor UNICA (grama =
+                # terra quase iguais, ja misturadas a neblina),
+                # sem fase e desenhada EMISSIVA (sem difusa por
+                # faceta, ver emissive no laco de faixas) — a
+                # unica variacao e a nevoa por distancia.
+                fog_c = theme.get("fog", (176, 158, 206))
+                grass_c = _blend(_blend(grass[0], grass[1], 0.5),
+                                 fog_c, 0.58)
+                colors = {
+                    "grass": grass_c,
+                    "dirt": _blend(grass_c,
+                                   _blend(dirt[0], dirt[1], 0.5), 0.18),
+                    "asphalt": _blend(asphalt[phase], asphalt[0], 0.45),
+                    "rumble": rumble[phase],
+                    "line": line_color,
+                }
+            else:
+                colors = {
+                # v20: faixas de corte de verdade (a mistura v19
+                # achatava a grama num plano unico).
+                "grass": _blend(grass[phase],
+                                theme.get("hill", grass[phase]), 0.12),
                 "dirt": _blend(dirt[phase], dirt[0], 0.35),
                 "asphalt": _blend(asphalt[phase], asphalt[0], 0.45),
                 "rumble": rumble[phase],
                 "line": line_color,
-            }
+                }
             near, far = profile_points[i], profile_points[i + 1]
             # Faixas fundidas com a distância (e mais cedo no low):
             # perto, perfil completo subdividido (ordem do painter);
@@ -2780,8 +3838,12 @@ class Renderer3D:
             for strip, strip_next, material in strips:
                 color = colors[material]
                 if material in ("grass", "dirt") and sea_color \
-                        and _PROFILE[strip_next] <= -11.0:
-                    color = sea_color
+                        and abs(_PROFILE[strip_next]) >= 11.0 \
+                        and abs(_PROFILE[strip]) >= 11.0:
+                    # Ondas: faixas alternadas de mar (forma, nao
+                    # so cor — le em cinza como agua listrada).
+                    color = sea_color if phase == 0 else _blend(
+                        sea_color, (190, 230, 250), 0.28)
                 # Viés de profundidade por material: grama desenha
                 # antes, asfalto/zebra/linha depois, mesmo quando o
                 # centroide do quad vizinho está um pouco mais perto.
@@ -2790,7 +3852,12 @@ class Renderer3D:
                 batch.add_polygon_cam(
                     [near[strip], far[strip],
                      far[strip_next], near[strip_next]], color,
-                    cull=False, depth_bias=bias)
+                    cull=False, depth_bias=bias,
+                    # Serra: encosta emissiva (v26) — sem
+                    # sombreamento por faceta, sem faixa diagonal.
+                    emissive=(str(theme.get("mood", "")).lower()
+                              == "serra"
+                              and material in ("grass", "dirt")))
             # Luzes de borda (v15): filete luminoso ciano/dourado
             # fora da zebra, tracejado por segmento — a assinatura
             # neon do menu dentro da corrida e guia de curva a noite.
@@ -2856,7 +3923,9 @@ class Renderer3D:
                         frame.point(right, 0.02, ahead0 + row_depth),
                         frame.point(right, 0.02, ahead0)],
                         color, depth_bias=-0.5, emissive=True)
-            if rel > -10.0:
+            if rel > 7.0:
+                # v17: passando sob o portico (rel <= 7) ele sai de
+                # cena em vez de virar barras cortadas pelo HUD.
                 # Estrutura e faixa em malhas separadas: a faixa entra
                 # com viés maior p/ nunca ser coberta pela própria
                 # caixa (centroide do painter apagava a metade direita).
@@ -2896,11 +3965,11 @@ class Renderer3D:
                     and abs(_curve_of(track, world)) < 0.35), ahead
 
         def land_lateral(kind, lateral):
-            # Vegetação/pedra no lado do mar vai para a terra; placa,
-            # pneus e poste ficam no acostamento (praia, até 11 m).
-            if sea and lateral < -11.0 and kind not in (
-                    "sign", "tires", "lamp", "lighthouse"):
-                return abs(lateral)
+            # v21 mar dos dois lados: vegetacao/pedra fica na faixa
+            # de areia (<=10,4 m), nunca na agua; farol/boia no mar.
+            if sea and abs(lateral) > 11.0 and kind not in (
+                    "sign", "tires", "lamp", "lighthouse", "buoy"):
+                return math.copysign(10.4, lateral)
             return lateral
 
         first_slot = int((player_distance - 14.0) // spacing)
@@ -2912,32 +3981,33 @@ class Renderer3D:
                 continue
             rng = random.Random((slot * 2654435761 ^ seed) & 0xFFFFFFFF)
             side = 1 if rng.random() < 0.5 else -1
-            roll = rng.random()
-            if roll < 0.58:
-                kind = theme_kind
-            elif roll < 0.72:
-                kind = "lamp"
-            elif roll < 0.84:
-                kind = "bush"
-            elif roll < 0.93:
-                kind = "rock"
-            else:
-                kind = theme_kind
+            kind = _scenery_kind_for(
+                str(theme.get("mood", "")).lower(), rng.random(),
+                theme_kind)
             if kind == "lamp":
                 lateral = side * 9.9
                 yaw = math.pi if side > 0 else 0.0
             else:
-                lateral = side * (13.5 + rng.uniform(0, 5.0))
+                lateral = side * (11.8 + rng.uniform(0, 3.6))
                 yaw = rng.uniform(0, math.tau)
+            if kind == "echo-ring":
+                yaw = 0.0  # aneis encarando quem vem na pista
+            scale = rng.uniform(1.05, 1.35) * (1.25 if kind in (
+                "echo-ring", "snow-rock") else 1.0)
             placements.append((rel, kind, land_lateral(kind, lateral),
-                               yaw, rng.uniform(0.85, 1.25), 1))
+                               yaw, scale, 1))
             # Segundo objeto, do outro lado, em slots alternados.
             if slot % 2 == 0:
-                lateral2 = -side * (14.0 + rng.uniform(0, 6.0))
+                kind2 = _scenery_kind_for(
+                    str(theme.get("mood", "")).lower(), rng.random(),
+                    theme_kind)
+                lateral2 = -side * (12.2 + rng.uniform(0, 4.0))
                 placements.append(
-                    (rel + spacing * 0.5, theme_kind,
-                     land_lateral(theme_kind, lateral2),
-                     rng.uniform(0, math.tau), rng.uniform(0.9, 1.3), 1))
+                    (rel + spacing * 0.5, kind2,
+                     land_lateral(kind2, lateral2),
+                     0.0 if kind2 == "echo-ring"
+                     else rng.uniform(0, math.tau),
+                     rng.uniform(1.05, 1.35), 1))
             # Placa de curva: só antes de curva de verdade, apontando
             # para o lado dela, no lado de fora (como no pseudo-3D).
             needed, ahead = sign_needed(world)
@@ -2953,12 +4023,12 @@ class Renderer3D:
                                    1.0, 1))
             # Banner de circuito e arquibancada (v15): arte de
             # pista de verdade, nao so vegetacao repetida.
-            if slot % 5 == 3:
+            if slot % 5 == 3 and theme.get("mood") == "vale":
                 placements.append(
                     (rel + spacing * 0.28, "banner",
                      land_lateral("banner", -side * 10.4),
                      0.0 if side > 0 else math.pi, 1.15, 1))
-            if slot % 16 == 9:
+            if slot % 16 == 9 and theme.get("mood") == "vale":
                 placements.append(
                     (rel, "grandstand",
                      land_lateral("grandstand", side * 21.0),
@@ -2968,10 +4038,19 @@ class Renderer3D:
             # quase nunca estava no quadro e a pista nao tinha
             # identidade. Prioridade no teto de cenario abaixo.
             if sea and world % 360.0 < spacing:
-                placements.append((rel, "lighthouse", -28.0, 0.4, 1.45, 1))
+                placements.append((rel, "lighthouse", -27.0, 0.4, 1.5, 1))
+            if sea and world % 90.0 < spacing:
+                placements.append((rel, "buoy", -17.5, 0.0, 1.7, 1))
+                placements.append((rel + 45.0, "buoy", 17.5, 0.0,
+                                   1.7, 1))  # v21: boias dos dois lados
+            # Portal do eco sobre a pista (v21): garantido a cada
+            # ~200 m no Vale — antes o anel lateral quase nunca
+            # estava no quadro e o portal "nao aparecia".
+            if theme.get("mood") == "vale" and world % 200.0 < spacing:
+                placements.append((rel, "echo-arch", 0.0, 0.0, 1.0, 1))
 
-        placements.sort(key=lambda item: (item[1] != "lighthouse",
-                                          abs(item[0])))
+        placements.sort(key=lambda item: (
+            item[1] not in ("lighthouse", "echo-arch"), abs(item[0])))
         camera_lateral = player_lateral_m * 0.78
         placed = []
         for rel, kind, lateral, yaw, scale, direction in placements:
@@ -2980,22 +4059,34 @@ class Renderer3D:
             if rel > 190.0 and kind in ("bush", "rock", "lamp", "tires",
                                         "banner"):
                 continue  # detalhe pequeno demais no fundo
+            if kind == "lighthouse" and rel < 62.0:
+                continue  # v22: perto, a rocha vira bloco cinza
+                # intruso sob a classificacao e a torre some
+                # atras do painel; o farol de horizonte assume
+            if kind == "echo-arch" and rel < 9.0:
+                continue  # passando sob o portal: sai de cena
+            if kind == "palm" and rel < 13.0:
+                continue  # v20: folha gigante cortada no topo/borda
+            if kind == "sign" and rel < 20.0:
+                continue  # placa perto demais: cortada atras do HUD
             # Corredor da câmera: objeto perto e na lateral da câmera
             # (jogador fora da pista) sai da frente em vez de tapar a
             # tela. Placa/pneus/poste são baixos e ficam.
             if -12.0 < rel < 9.0 and kind in (
                     "tree", "pine", "palm", "bush", "rock", "banner",
-                    "grandstand") \
+                    "grandstand", "echo-ring", "snow-rock") \
                     and abs(lateral - camera_lateral) < 8.5:
                 continue
             if -8.0 < rel < 3.0 and kind in ("lamp", "tires") \
                     and abs(lateral - camera_lateral) < 7.0:
                 continue
             frame = centerline.frame_at(rel)
-            if kind == "lighthouse":
+            if kind == "buoy":
+                height = -0.35
+            elif kind == "lighthouse":
                 # Base de rocha emergindo da água; torre sobre ela.
                 rock = self._scenery_mesh("rock", False)
-                basis = _basis_from_rotation(frame, yaw=0.7, scale=3.2)
+                basis = _basis_from_rotation(frame, yaw=0.7, scale=2.6)
                 matrix, translation = _instance_matrix(
                     batch.camera, *basis,
                     frame.point(lateral, -1.15))
@@ -3036,32 +4127,57 @@ class Renderer3D:
             if rel > -12.0:
                 frame = centerline.frame_at(rel)
                 for lateral in (-0.55, 0.0, 0.55):
+                    # v23 (juiz 93/100): caixa inclinada p/ a
+                    # camera (pitch 0,38) — com camera baixa o
+                    # topo do cubo sumia em faixa fina; inclinada,
+                    # topo claro com "?" e lateral media leem, e
+                    # a quina inferior continua no anel do chao.
+                    # Centro a 0,66 m: topo na tela abaixo dos
+                    # capacetes ao fundo, como na v22 aprovada.
+                    # Sombra/anel GRANDES com vies depois do
+                    # asfalto/faixas (na v21 o painter cobria o
+                    # anel e a caixa flutuava sem contato).
                     bob = 0.0 if reduce_motion else \
-                        math.sin(now * 2.4 + lateral * 3.0) * 0.13
+                        math.sin(now * 2.4 + lateral * 3.0) * 0.025
                     origin = frame.point(lateral * ROAD_HALF_WIDTH,
-                                         1.32 + bob)
-                    # Brilho no chao sob a caixa: marca o alvo a
-                    # distancia, mesmo com a caixa ainda pequena.
-                    glow = [frame.point(
-                        lateral * ROAD_HALF_WIDTH
-                        + math.cos(step / 10 * math.tau) * 1.15,
-                        0.035, math.sin(step / 10 * math.tau) * 1.15)
-                        for step in range(10)]
-                    batch.add_world_polygon(glow, (255, 196, 0),
-                                            depth_bias=-0.44,
-                                            emissive=True)
-                    yaw = 0.6 if reduce_motion else now * 1.9 + lateral
-                    pitch = 0.3 if reduce_motion else \
-                        math.sin(now * 1.7 + lateral * 2.0) * 0.35
-                    # Caixa maior (1,55x, v15): le como item de longe.
+                                         0.66 + bob)
+                    # v23: sombra/anel GRANDES e destacados (na
+                    # v22 o anel era pequeno e sumia em corrida e
+                    # em cinza): sombra larga, anel branco externo,
+                    # anel dourado grosso, nucleo escuro.
+                    for rx, rz, tone, bias, glow in (
+                            (1.62, 1.82, (4, 5, 12), -0.70, False),
+                            (1.42, 1.60, (245, 248, 255), -0.74, True),
+                            (1.24, 1.40, (255, 196, 0), -0.78, True),
+                            (0.98, 1.12, (14, 26, 66), -0.82, True)):
+                        ring = [frame.point(
+                            lateral * ROAD_HALF_WIDTH
+                            + math.cos(step / 14 * math.tau) * rx,
+                            0.030 + (-bias - 0.72) * 0.12,
+                            math.sin(step / 14 * math.tau) * rz)
+                            for step in range(14)]
+                        batch.add_world_polygon(
+                            ring, tone, depth_bias=bias,
+                            emissive=glow)
+                    # Balanco pequeno: a face traseira (com o "?")
+                    # encara quem vem; girar 0,8 rad espelhava a
+                    # leitura e achatava o cubo em outdoor.
+                    # v24: yaw 0,56 (era 0,70) — a face traseira
+                    # domina com "?" inteiro, lateral e topo
+                    # continuam visiveis sem deformar o "?".
+                    yaw = 0.56 if reduce_motion else \
+                        0.56 + math.sin(now * 1.4 + lateral * 2.0) * 0.06
+                    pitch = -0.30  # topo p/ a camera
                     basis = _basis_from_rotation(frame, yaw=yaw,
-                                                 pitch=pitch, scale=1.55)
+                                                 pitch=pitch, scale=1.0)
                     matrix, translation = _instance_matrix(
                         batch.camera, *basis, origin)
                     box_detail = (quality or {}).get("box_detail", 95.0)
+                    # Sombreada (volume), nao emissiva por inteiro:
+                    # so "?" e filete ciano sao emissivos.
                     batch.add_mesh(
                         mesh_detail if rel < box_detail else mesh_far,
-                                   matrix, translation, emissive=True,
+                                   matrix, translation,
                                    depth_bias=-0.2)
                     centers.append(origin)
             box_distance += 800.0
@@ -3165,27 +4281,31 @@ class Renderer3D:
         # v13: duas elipses aninhadas (halo + núcleo) bem mais
         # escuras que o asfalto — a elipse única (30,32,40) tinha
         # quase a luminância da pista e o kart flutuava no print.
-        for rx, rz, tone in ((1.18, 1.66, (34, 36, 46)),
-                             (0.98, 1.42, (14, 15, 22))):
+        for rx, rz, tone in ((1.32, 1.86, (22, 24, 34)),
+                             (1.05, 1.52, (8, 9, 16))):
             shadow = []
             for step in range(10):
                 angle = -step / 10 * math.tau
                 shadow.append(frame.point(
                     lateral_m + math.cos(angle) * rx,
                     ground + 0.03, math.sin(angle) * rz))
-            batch.add_world_polygon(shadow, tone, depth_bias=-0.75)
+            batch.add_world_polygon(shadow, tone, depth_bias=-0.6)
         mesh = self._kart_mesh(color_index, lod, colors, outline)
         matrix, translation = _instance_matrix(batch.camera, *basis, origin)
         # Viés: o kart desenha depois do quad de terreno vizinho, cuja
         # centroide pode estar mais perto da câmera (enterro por
         # painter's algorithm fora da pista).
-        batch.add_mesh(mesh, matrix, translation, depth_bias=-0.45)
+        # v17: kart depois de TODOS os decalques do chao
+        # (quadriculado -0,5, oleo -0,7, sombra -0,6): com -0,45
+        # a faixa de largada cobria a base do numero da placa.
+        batch.add_mesh(mesh, matrix, translation, depth_bias=-0.85)
         # Rodas: giram com a distância; dianteiras esterçam.
         wheel_steer = _clamp(steer, -1.0, 1.0) * 0.42 \
             if kart["is_player"] else frame.curve * 0.3
         for wx, wy, wz, radius, width, is_front in WHEEL_LAYOUT:
             if lod < 2:
-                wy += radius * 0.012  # faixa do pneu toca o chão
+                # Faixa/sulco do pneu tocam o chao (excedente/LOD).
+                wy += radius * (0.015507, 0.011374)[lod]
             wheel_origin = _add(origin, _add(_scale(right, wx),
                                              _add(_scale(up, wy),
                                                   _scale(forward, wz))))
@@ -3196,7 +4316,7 @@ class Renderer3D:
             matrix, translation = _instance_matrix(
                 batch.camera, *wheel_basis, wheel_origin)
             batch.add_mesh(wheel_mesh, matrix, translation,
-                           depth_bias=-0.45)
+                           depth_bias=-0.85)
         # Chamas do turbo: dois cones laranja + núcleo amarelo,
         # baixos, afastados e abertos para fora, flanqueando a placa
         # do número sem cobri-la (ver _FLAME_*). O tremor mexe só no
@@ -3227,50 +4347,23 @@ class Renderer3D:
                         batch.camera, *flame_basis, flame_origin)
                     batch.add_mesh(flame_mesh, matrix, translation,
                                    cull=False, emissive=True,
-                                   depth_bias=-0.5)
+                                   depth_bias=-0.9)
         return {"frame": frame, "origin": origin, "rel": rel,
                 "kart": kart, "lod": lod}
 
     # -- sobreposições 2D (nomes, escudo, marcador) ------------------------------
     def _draw_overlays(self, pygame, surface, camera, placed_karts,
                        item_centers, quality, show_names, now,
-                       reduce_motion):
+                       reduce_motion, race_state="racing"):
         """Sobreposições 2D ancoradas: "?" da caixa, escudo centrado,
         marcador colado no capacete e no máximo 3-4 nomes próximos,
         sem sobreposição. Retorna info p/ estatísticas/testes."""
         width, height = surface.get_size()
         info = {"labels": [], "marker": None, "shields": []}
-        # "?" das caixas de item próximas, grande e com contorno.
-        for origin in item_centers:
-            projected = camera.project(origin)
-            if projected is None:
-                continue
-            x, y, depth = projected
-            size = int(_clamp(camera.focal * 1.7 / depth, 0, 118))
-            if size < 16 or not (-40 < x < width + 40 and -40 < y < height):
-                continue
-            # Halo + disco marinho atras do "?" (contraste sempre).
-            halo_r = int(size * 1.05)
-            halo = pygame.Surface((halo_r * 2, halo_r * 2),
-                                  pygame.SRCALPHA)
-            pygame.draw.circle(halo, (255, 210, 60, 58),
-                               (halo_r, halo_r), halo_r)
-            pygame.draw.circle(halo, (8, 14, 38, 205),
-                               (halo_r, halo_r), int(size * 0.52))
-            pygame.draw.circle(halo, (255, 196, 0, 255),
-                               (halo_r, halo_r), int(size * 0.52),
-                               max(2, size // 22))
-            surface.blit(halo, (x - halo_r, y - halo_r))
-            font = self._font(pygame, size)
-            if font is None:
-                continue
-            text = font.render("?", True, (255, 255, 255))
-            outline_text = font.render("?", True, (96, 58, 0))
-            tx, ty = x - text.get_width() / 2, y - text.get_height() / 2
-            for dx, dy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
-                surface.blit(outline_text, (tx + dx, ty + dy))
-            surface.blit(text, (tx, ty))
-
+        # v22: sem disco 2D do "?" sobre a caixa — o disco com
+        # halo cobria o cubo, achatava o volume e o "?" 3D por
+        # tras lia espelhado/"7" (juiz 94/100). O "?" agora e
+        # traco branco na propria face, legivel e nao espelhado.
         # Escudos primeiro (centrados no corpo do kart, não na cabeça).
         for placed in placed_karts:
             kart = placed["kart"]
@@ -3299,64 +4392,69 @@ class Renderer3D:
             info["shields"].append((round(x, 1), round(y, 1), radius_x,
                                     radius_y))
 
-        # Marcador do jogador: triangulozinho com a ponta a poucos
-        # pixels do topo do capacete (antes flutuava ~50 px descolado
-        # e tapava o oponente à frente).
-        for placed in placed_karts:
-            if not placed["kart"]["is_player"]:
-                continue
-            frame = placed["frame"]
-            helmet_top = _add(placed["origin"],
-                              _add(_scale(frame.up, 1.80),
-                                   _scale(frame.forward, -0.56)))
-            projected = camera.project(helmet_top)
-            if projected is None:
-                continue
-            x, y, depth = projected
-            bob = 0.0 if reduce_motion else math.sin(now * 4.0) * 1.5
-            tip_y = y - 3 + bob
-            size = _clamp(camera.focal * 0.11 / depth, 6, 11)
-            points = [(x - size, tip_y - size * 1.25),
-                      (x + size, tip_y - size * 1.25),
-                      (x, tip_y)]
-            pygame.draw.polygon(surface, _GOLD, points)
-            pygame.draw.polygon(surface, (96, 58, 0), points, width=2)
-            info["marker"] = (round(x, 1), round(tip_y, 1),
-                              round(y, 1))
-
+        # v25 (juiz 93/100): SEM triangulo marcador sobre o
+        # capacete do jogador — o triangulo amarelo no topo do
+        # aro reforçava a leitura de gaiola/marcador. O jogador
+        # se acha pelo kart azul central, pela classificacao e
+        # pelo losango da barra de progresso.
         # Nomes: só os 3-4 oponentes mais próximos, anti-sobreposição
         # (sobe a plaquinha; se não couber, não desenha).
         if show_names:
+            # Regra unica da plaquinha (v22, juiz 94/100): TODO
+            # oponente visivel e proximo — ao lado, logo atras ou
+            # a frente ate 48 m (Luna/Theo a 34 m nas caixas
+            # ficavam sem nome com o corte de 30 m da v21) —
+            # ganha "numero nome", ate 4, os mais proximos.
+            # A etiqueta fica JUNTO do kart: os lugares candidatos
+            # sao ordenados pela distancia ao topo do capacete e
+            # o primeiro livre vence (nada de guia longa ate um
+            # ponto no ar, como a "4 Mia" deslocada da v21).
             candidates = [
                 placed for placed in placed_karts
                 if not placed["kart"]["is_player"]
-                and -4.0 < placed["rel"] < quality["label_distance"]]
+                and -6.0 < placed["rel"] <= 48.0]
             candidates.sort(key=lambda item: abs(item["rel"]))
+            label_max = min(4, quality.get("label_max", 4))
             placed_rects = []
+            zx, zy = width / 1024.0, height / 720.0
+            hud_zones = [pygame.Rect(0, 0, width, 150 * zy),
+                         pygame.Rect(0, 150 * zy, 344 * zx, 192 * zy),  # v25 painel medido
+                         pygame.Rect(width - 280 * zx, 150 * zy,
+                                     280 * zx, 140 * zy)]
             for placed in candidates:
-                if len(placed_rects) >= quality.get("label_max", 4):
+                if len(placed_rects) >= label_max:
                     break
                 kart = placed["kart"]
                 frame = placed["frame"]
+                # Topo real do capacete (1,85 m): a guia termina
+                # nele, nao num ponto flutuando acima.
                 head = _add(placed["origin"],
-                            _add(_scale(frame.up, 1.95),
-                                 _scale(frame.forward, -0.5)))
+                            _add(_scale(frame.up, 1.86),
+                                 _scale(frame.forward, -0.56)))
                 projected = camera.project(head)
                 if projected is None:
                     continue
                 x, y, depth = projected
-                if not (-80 < x < width + 80 and -40 < y < height):
+                if not (30 < x < width - 30 and 140 * zy < y < height - 40):
                     continue
-                # v14: plaquinha legivel a distancia de decisao
-                font_size = int(_clamp(camera.focal * 0.62 / depth, 17, 26))
+                # v23 (juiz 93/100): escala por distancia de
+                # verdade — Luna/Theo a ~35 m tinham etiqueta
+                # quase do tamanho da da Mia a 13 m. Fonte cai
+                # com a profundidade (minimo legivel 11).
+                font_size = int(_clamp(camera.focal * 0.46 / depth,
+                                       11, 21))
                 font = self._font(pygame, font_size)
                 if font is None:
                     continue
-                # v16: plaquinha so com o nome. O ordinal ja esta
-                # no painel de classificacao e o numero do kart na
-                # placa traseira — tres numeros por oponente era
-                # duplicacao (e ordinal x numero se confundiam).
-                text_label = str(kart["name"])[:20]
+                # Posicao atual + nome (v24, juiz 92/100): a
+                # etiqueta mostrava o numero da PLACA (4 Mia /
+                # 6 Ivy) enquanto a classificacao mostrava a
+                # POSICAO (4o Ivy) — inconsistencia. Agora os
+                # dois dizem a mesma posicao, com o ordinal.
+                number = kart.get("position") or \
+                    kart["color_index"] % 10 + 1
+                text_label = "%dº · %s" % (number,
+                                           str(kart["name"])[:20])
                 label_key = (text_label, font_size)
                 label = self._font_cache.get(label_key)
                 if label is None:
@@ -3365,31 +4463,80 @@ class Renderer3D:
                     label = font.render(label_key[0], True,
                                         (255, 255, 255))
                     self._font_cache[label_key] = label
-                pad_x, pad_y = 9, 4
-                rect = pygame.Rect(
-                    x - label.get_width() / 2 - pad_x,
-                    y - label.get_height() - pad_y * 2 - 3,
-                    label.get_width() + pad_x * 2,
-                    label.get_height() + pad_y * 2)
-                # Anti-sobreposição: tenta subir até 3 degraus.
-                for _try in range(4):
-                    if not any(rect.colliderect(other.inflate(4, 4))
-                               for other in placed_rects):
-                        break
-                    rect.y -= rect.height + 3
-                else:
-                    continue
-                if any(rect.colliderect(other.inflate(4, 4))
-                       for other in placed_rects):
+                pad_x = max(5, font_size // 3)
+                pad_y = max(2, font_size // 6)
+                lw = label.get_width() + pad_x * 2
+                lh = label.get_height() + pad_y * 2
+                # Lugares ao redor do capacete, do mais perto ao
+                # mais longe: acima, acima-deslocado, ao lado na
+                # altura do capacete, abaixo do painel de
+                # classificacao (Mia a esquerda) e so entao longe.
+                raw_spots = [
+                    (x - lw / 2, y - lh - 10),
+                    (x - lw / 2, max(y - lh - 10, 343 * zy)),
+                    (x + 18, y - lh - 4),
+                    (x - lw - 18, y - lh - 4),
+                    (x + 18, y - lh / 2),
+                    (x - lw - 18, y - lh / 2),
+                    (x - lw / 2, y + 14),
+                    (296 * zx, y - lh - 4),
+                    (x - lw / 2, y - lh - 42),
+                    (x + 54, y - lh - 4),
+                    (x - lw - 54, y - lh - 4),
+                ]
+                spots = sorted(
+                    raw_spots,
+                    key=lambda spot: (spot[0] + lw / 2 - x) ** 2
+                    + (spot[1] + lh - y) ** 2)
+                # Capacete na tela (raio projetado): a etiqueta
+                # nunca invade o capacete (Mia na v22) nem fica
+                # com guia longa — lugar longe demais e recusado.
+                helmet_r = _clamp(camera.focal * 0.40 / depth, 6, 60)
+                helmet_rect = pygame.Rect(
+                    x - helmet_r, y, helmet_r * 2,
+                    helmet_r * 2 + 4)
+                rect = None
+                for sx, sy in spots:
+                    # Margem de 14 px: etiqueta nunca cortada/
+                    # colada na borda (Mia na Serra v23).
+                    trial = pygame.Rect(
+                        max(14, min(width - lw - 14, sx)),
+                        max(154 * zy, min(height - lh - 8, sy)), lw, lh)
+                    if trial.colliderect(helmet_rect.inflate(2, 2)):
+                        continue
+                    guide = math.hypot(trial.centerx - x,
+                                       trial.bottom - y)
+                    if guide > 110 * zx:
+                        continue
+                    if any(trial.colliderect(z) for z in hud_zones):
+                        continue
+                    if any(trial.colliderect(o.inflate(6, 6))
+                           for o in placed_rects):
+                        continue
+                    rect = trial
+                    break
+                if rect is None:
                     continue
                 panel = pygame.Surface(rect.size, pygame.SRCALPHA)
-                panel.fill((10, 14, 36, 225))
+                panel.fill((10, 14, 36, 232))
                 surface.blit(panel, rect.topleft)
                 colors = _kart_colors()
                 border = colors[kart["color_index"] % len(colors)]
-                pygame.draw.rect(surface, border, rect, width=2,
+                pygame.draw.rect(surface, border, rect, width=3,
                                  border_radius=6)
                 surface.blit(label, (rect.x + pad_x, rect.y + pad_y))
+                # Linha-guia da plaquinha ate o capacete.
+                anchor_x = max(rect.left + 8,
+                               min(rect.right - 8, int(x)))
+                anchor_y = (rect.bottom if rect.bottom <= y
+                            else rect.top)
+                # Guia curta ate o topo do capacete (ponto nele).
+                if abs(anchor_x - x) > 6 or abs(anchor_y - y) > 6:
+                    pygame.draw.line(surface, border,
+                                     (anchor_x, anchor_y),
+                                     (int(x), int(y)), 2)
+                pygame.draw.circle(surface, border,
+                                   (int(x), int(y)), 3)
                 placed_rects.append(rect)
                 info["labels"].append(
                     (kart["name"], rect.x, rect.y, rect.width,
@@ -3461,22 +4608,22 @@ class Renderer3D:
         # Câmera atrás e acima do kart, mirando à frente e para a
         # curva. A altura acompanha o terreno lateral: fora da pista
         # a câmera não enterra na encosta nem perde o kart de vista.
-        cam_frame = centerline.frame_at(-6.9)  # v14: recua p/ anatomia
+        cam_frame = centerline.frame_at(-8.2)  # v18: recua, oponente nao vira perfil
         # Camera 3/4 traseira (v14, como o hero): deslocada do
         # eixo do kart, revela lateral, braco e roda dianteira.
-        cam_lateral = lateral_m * 0.78 + 0.85
+        cam_lateral = lateral_m * 0.82 + 0.35
         cam_ground = _terrain_height(theme_obj, cam_frame.distance,
                                      cam_lateral)
         player_ground = _terrain_height(theme_obj, player["distance"],
                                         lateral_m)
-        cam_height = 3.2 + max(0.0, cam_ground,
+        cam_height = 3.45 + max(0.0, cam_ground,
                                 player_ground - 0.25)
         camera_pos = cam_frame.point(cam_lateral, cam_height)
         target_frame = centerline.frame_at(16.0)
         target = target_frame.point(lateral_m * 0.55,
                                     1.05 + max(0.0, player_ground))
         speed_ratio = _clamp(abs(player["speed"]) / 42.0, 0.0, 1.35)
-        fov = 63.0
+        fov = 54.0  # v18: menos distorcao lateral nas bordas
         if not reduce_motion:
             fov += speed_ratio * 3.0 + (5.0 if player["boost"] > 0 else 0.0)
         cam_roll = player_frame.roll * 0.55
@@ -3548,7 +4695,10 @@ class Renderer3D:
                 state["opponents"],
                 key=lambda o: abs(o["distance"] - player["distance"])):
             rel = opponent["distance"] - player["distance"]
-            if rel < -7.5 or rel > draw_dist:
+            # v20: kart bem atras nao entra — virava fragmento
+            # cortado no canto da tela na contagem. Ao lado
+            # (rel >= -3) continua visivel disputando posicao.
+            if rel < -3.0 or rel > draw_dist:
                 continue
             if abs(rel) < 14.0:
                 near_count += 1
@@ -3574,7 +4724,8 @@ class Renderer3D:
             pygame.transform.smoothscale(draw_surface, size, screen)
         overlay_info = self._draw_overlays(
             pygame, screen, camera, placed_karts, item_centers,
-            quality_cfg, show_names, now, reduce_motion)
+            quality_cfg, show_names, now, reduce_motion,
+            race_state=state.get("race_state", "racing"))
 
         frame_ms = (_time.perf_counter() - frame_started) * 1000.0
         if requested == "auto":

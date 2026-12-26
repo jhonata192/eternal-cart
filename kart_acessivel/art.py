@@ -217,42 +217,44 @@ LOGO_MIN_SLOGAN_SIZE = 50
 TRACK_THEMES = [
     {  # Vale do Eco: noite marinho/ciano sob refletores (v15)
         "name": "Vale do Eco",
-        "sky_top": (5, 11, 36), "sky_bottom": (26, 78, 112),
+        "sky_top": (4, 26, 54), "sky_bottom": (14, 104, 124),
         "sun": (232, 240, 255), "sun_y": 212,
-        "mountain": (17, 46, 68), "hill": (22, 74, 62),
-        "grass": ((32, 96, 70), (24, 80, 58)),
+        "mountain": (20, 84, 96), "hill": (26, 116, 84),
+        "grass": ((44, 132, 84), (34, 110, 70)),
         "dirt": ((78, 66, 50), (66, 55, 42)),
         "asphalt": ((46, 50, 64), (37, 41, 55)),
         "rumble": ((214, 64, 64), (232, 238, 244)),
-        "accent": (255, 196, 0), "fog": (30, 68, 94),
+        "accent": (255, 196, 0), "fog": (24, 88, 104),
         "edge_light": (0, 186, 255), "mood": "vale",
         "scenery": "tree", "sea": None,
     },
     {  # Serra da Neblina: noite roxa, lua e pinheiros com neve (v15)
         "name": "Serra da Neblina",
-        "sky_top": (9, 8, 34), "sky_bottom": (82, 50, 100),
+        "sky_top": (24, 18, 64), "sky_bottom": (158, 104, 158),
         "sun": (238, 238, 252), "sun_y": 218,
-        "mountain": (40, 36, 76), "hill": (24, 50, 54),
-        "grass": ((28, 68, 56), (21, 56, 46)),
-        "dirt": ((82, 72, 66), (68, 60, 56)),
-        "asphalt": ((36, 36, 50), (29, 29, 42)),
+        # v22: terreno VIOLETA (o verde-acinzentado v21 nao lia
+        # Serra) e neblina clara lavanda.
+        "mountain": (104, 86, 152), "hill": (82, 68, 128),
+        "grass": ((78, 84, 130), (64, 72, 114)),
+        "dirt": ((104, 92, 112), (88, 78, 98)),
+        "asphalt": ((46, 42, 66), (37, 34, 55)),
         "rumble": ((214, 64, 64), (232, 238, 244)),
-        "accent": (255, 170, 90), "fog": (66, 54, 98),
+        "accent": (255, 170, 90), "fog": (176, 158, 206),
         "edge_light": (255, 170, 90), "mood": "serra",
         "scenery": "pine", "sea": None,
     },
     {  # Circuito do Farol: noite costeira, mar ciano e lua (v15)
         "name": "Circuito do Farol",
-        "sky_top": (4, 15, 44), "sky_bottom": (20, 74, 108),
+        "sky_top": (3, 20, 58), "sky_bottom": (16, 96, 138),
         "sun": (235, 242, 255), "sun_y": 208,
-        "mountain": (22, 54, 80), "hill": (98, 86, 64),
-        "grass": ((122, 106, 76), (104, 90, 66)),
-        "dirt": ((96, 82, 58), (82, 70, 50)),
+        "mountain": (26, 88, 116), "hill": (36, 110, 100),
+        "grass": ((64, 128, 94), (52, 110, 82)),
+        "dirt": ((172, 148, 104), (150, 128, 90)),
         "asphalt": ((47, 51, 65), (38, 42, 56)),
         "rumble": ((0, 150, 220), (232, 238, 244)),
         "accent": (0, 186, 255), "fog": (32, 76, 106),
         "edge_light": (255, 196, 0), "mood": "farol",
-        "scenery": "palm", "sea": (10, 66, 98),
+        "scenery": "palm", "sea": (12, 96, 140),
     },
 ]
 
@@ -334,21 +336,42 @@ def _pg():
     return pygame
 
 
+#: Pilha tipográfica oficial (v19): Arial no Windows, Liberation Sans
+#: (métrica compatível com Arial) no Linux, DejaVu/Noto como reserva.
+#: A freesansbold embutida do pygame (v18) tinha desenho cramped, só
+#: peso bold de verdade e o "º" sublinhado/sobrescrito ilegível; e o
+#: tamanho nominal dela mente: 25 nominais rendem 17 px de altura.
+#: Os tamanhos pedidos no código foram calibrados nessa escala, por
+#: isso a pilha nova recebe 0,68x do nominal — mesma ocupação na
+#: tela, desenho de letra profissional, regular e bold reais.
+FONT_STACK = "arial,liberationsans,dejavusans,notosans"
+_FONT_SCALE = 0.68
+
+
 def get_font(size, bold=True):
     """Fonte oficial do jogo, grande e legível, com cache seguro.
 
-    É a fonte embutida do próprio pygame (``freesansbold.ttf``, pedida com
-    ``pygame.font.SysFont(None, ...)``) — NÃO é uma fonte do sistema
-    operacional. Ela viaja com o pygame no Windows e no Linux, então o
-    jogo não baixa nem embute fonte de terceiros e renderiza igual nas
-    duas plataformas. O cache é invalidado automaticamente no
-    ``pygame.quit()`` (ver ``_invalidate_font_cache``).
+    Pilha do sistema (ver ``FONT_STACK``), sem baixar nem embutir
+    fonte de terceiros; sem nenhuma da pilha, cai para a embutida do
+    pygame no tamanho nominal original. O cache é invalidado
+    automaticamente no ``pygame.quit()`` (ver
+    ``_invalidate_font_cache``).
     """
     pygame = _pg()
     size = max(8, int(size))
     key = (size, bool(bold))
     if key not in _FONT_CACHE:
-        _FONT_CACHE[key] = pygame.font.SysFont(None, size, bold=bool(bold))
+        try:
+            found = pygame.font.match_font(FONT_STACK, bold=bool(bold))
+        except Exception:
+            found = None
+        if found:
+            real = max(9, int(round(size * _FONT_SCALE)))
+            _FONT_CACHE[key] = pygame.font.SysFont(
+                FONT_STACK, real, bold=bool(bold))
+        else:
+            _FONT_CACHE[key] = pygame.font.SysFont(
+                None, size, bold=bool(bold))
     return _FONT_CACHE[key]
 
 
@@ -1789,7 +1812,10 @@ def draw_hud_panel(surface, rect, title=None, alpha=248, border=None):
     """
     pygame = _pg()
     rect = _rect(pygame, rect)
-    alpha = 255  # painel opaco: nada vaza atrás de texto (v5)
+    # v24: respeita o alpha pedido (piso 168 p/ contraste) — a
+    # classificacao translucida (176) le no HUD sem o texto
+    # perder contraste sobre o marinho. Padrao continua 248.
+    alpha = max(168, min(255, int(alpha)))
     panel = pygame.Surface(rect.size, pygame.SRCALPHA)
     radius = max(6, min(22, rect.height // 5))
     pygame.draw.rect(panel, COLORS["navy"] + (alpha,),
@@ -2423,8 +2449,8 @@ HERO_KART_GEOM = {
     "front_hidden_hub_x": 70,
     "exhaust_center": (92, -106), "exhaust_r": 7,
     "motor_box": (62, -120, 28, 36),
-    "seat_half": 60, "steering_center": (-20, -108),
-    "steering_rx": 62, "steering_ry": 16,
+    "seat_half": 60, "steering_center": (0, -98),
+    "steering_rx": 68, "steering_ry": 20,
 }
 
 
@@ -2578,35 +2604,46 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
                        max(1, int(3.5 * s)))
     line((88, -100), (84, -90), shade(metal, 0.9), 4)
 
-    # Aro do volante espiando à esquerda do banco: elipse
-    # inclinada pelo 3/4, desenhada antes do banco, que cobre o
-    # centro e o lado direito do aro. Só o arco esquerdo aparece.
+    # Aro do volante espiando dos DOIS lados do banco (v26,
+    # menor do juiz 94/100: as luvas seguravam o nada, volante
+    # invisivel atras do tronco): elipse centrada desenhada
+    # antes do banco, que cobre o centro; os arcos laterais
+    # aparecem alem do banco (rx=68 > seat_half=60) exatamente
+    # onde as luvas seguram (+-63,-98).
     rim_box = pygame.Rect(
         x + (g["steering_center"][0] - g["steering_rx"]) * s,
         y + (g["steering_center"][1] - g["steering_ry"]) * s,
         g["steering_rx"] * 2 * s, g["steering_ry"] * 2 * s)
-    pygame.draw.ellipse(surface, ink, rim_box, max(2, int(8 * s)))
-    pygame.draw.ellipse(surface, (128, 146, 172), rim_box,
-                         max(1, int(4.5 * s)))
+    pygame.draw.ellipse(surface, ink, rim_box, max(2, int(9 * s)))
+    pygame.draw.ellipse(surface, (232, 240, 252), rim_box,
+                         max(1, int(5.5 * s)))  # aro claro v24
 
     # Banco mais largo que o tronco: encosto, almofada interna e
     # abas dos dois lados.
-    poly([(-60, -46), (-56, -136), (-38, -146), (38, -146),
-          (56, -136), (60, -46)], seat_c, 3.5)
-    poly([(-47, -52), (-43, -128), (43, -128), (47, -52)], seat_in)
+    poly([(-60, -46), (-56, -128), (-38, -138), (38, -138),
+          (56, -128), (60, -46)], seat_c, 3.5)
+    poly([(-47, -52), (-43, -120), (43, -120), (47, -52)], seat_in)
     for side in (-1, 1):
-        poly([(side * 60, -46), (side * 56, -132), (side * 42, -124),
+        poly([(side * 60, -46), (side * 56, -124), (side * 42, -116),
               (side * 44, -52)], seat_in)
-        line((side * 57, -128), (side * 59, -52), light_c, 3)
+        line((side * 57, -120), (side * 59, -52), light_c, 3)
 
     # Tronco/costas em macacão distinto da carroceria, ombros
     # dentro do banco, sem faixa branca central (a v11 lia como
     # costelas) e sem trapézio largo: ombro +-33, cintura +-29.
-    poly([(-29, -52), (-31, -104), (-20, -124), (20, -124),
-          (31, -104), (29, -52)], suit, 3.5)
-    poly([(16, -124), (20, -124), (31, -104), (29, -52),
+    poly([(-30, -52), (-36, -100), (-24, -126), (24, -126),
+          (36, -100), (30, -52)], suit, 3.5)
+    poly([(16, -126), (24, -126), (36, -100), (30, -52),
           (16, -52)], suit_light)
-    line((30, -102), (29, -56), warm, 3.5)
+    # Faixa central do macacao na cor do kart + ombros redondos:
+    # costas de piloto, nao retangulo com capacete em cima.
+    poly([(-5, -52), (-6, -124), (6, -124), (5, -52)], color)
+    for side in (-1, 1):
+        pygame.draw.circle(surface, suit, pt(side * 31, -112),
+                           max(1, int(14 * s)))
+        pygame.draw.circle(surface, ink, pt(side * 31, -112),
+                           max(1, int(14 * s)), max(1, int(3 * s)))
+    line((34, -100), (30, -56), warm, 3.5)
 
     # Braços convergindo para a frente, onde está o volante:
     # esquerdo com cotovelo para fora e luva sobre o arco visível
@@ -2614,23 +2651,24 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
     # oculta atrás do tronco, espiando à direita dele. Luvas em
     # forma de mão em escorço, punho conectado ao antebraço, sem
     # círculo/anel interno (o anel da v11 lia como olho).
-    limb((-28, -114), (-52, -90), suit, 16)
-    limb((-52, -90), (-60, -102), suit, 13)
-    poly([(-48, -96), (-60, -118), (-70, -112), (-68, -98),
-          (-56, -92)], COLORS["white"], 3)
-    line((-66, -108), (-57, -104), shade(suit, 0.7), 3)
-    line((-65, -101), (-56, -98), shade(suit, 0.7), 3)
-    limb((28, -114), (50, -92), suit, 16)
-    limb((50, -92), (42, -102), suit, 13)
-    poly([(36, -96), (44, -112), (54, -108), (52, -94),
-          (42, -90)], COLORS["white"], 3)
-    line((50, -104), (42, -101), shade(suit, 0.7), 3)
+    limb((-30, -112), (-54, -88), suit, 20)
+    limb((-54, -88), (-63, -98), suit_light, 16)
+    poly([(-52, -92), (-62, -114), (-74, -108), (-72, -92),
+          (-60, -86)], (26, 32, 52), 3)  # luva sobre o arco v26
+    line((-70, -104), (-63, -98), COLORS["white"], 4)
+    line((-63, -98), (-56, -104), COLORS["white"], 4)
+    limb((30, -112), (54, -88), suit, 20)
+    limb((54, -88), (63, -98), suit_light, 16)
+    poly([(52, -92), (62, -114), (74, -108), (72, -92),
+          (60, -86)], (26, 32, 52), 3)  # luva sobre o arco v26
+    line((56, -104), (63, -98), COLORS["white"], 4)
+    line((63, -98), (70, -104), COLORS["white"], 4)
 
     # Pescoço curto e gola entre a base do capacete e os ombros,
     # sem bloco alto atravessado.
-    poly([(-9, -142), (9, -142), (10, -120), (-10, -120)],
+    poly([(-11, -140), (11, -140), (13, -122), (-13, -122)],
          (206, 148, 104), 3)
-    poly([(-17, -124), (17, -124), (20, -112), (-20, -112)],
+    poly([(-22, -128), (22, -128), (26, -112), (-26, -112)],
          shade(suit, 0.75), 3)
 
     # Capacete oval em gradiente contínuo (v12): faixas verticais
@@ -2654,7 +2692,11 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
         bw = int(layer_w * (i + 1) / bands) - bx + 1
         pygame.draw.rect(layer, col + (255,), (bx, 0, bw, layer_h))
     pygame.draw.rect(layer, stripe + (255,),
-                     (layer_w / 2 - 9 * s, 0, 18 * s, layer_h))
+                     (layer_w / 2 - 7 * s, 0, 14 * s, layer_h))
+    # Borda inferior do capacete: faixa escura na base, como o
+    # acabamento de um capacete de verdade (nao bola lisa).
+    pygame.draw.rect(layer, (24, 28, 44, 255),
+                     (0, layer_h - 7 * s, layer_w, 7 * s))
     if detail:
         glow = pygame.Surface((layer_w, layer_h), pygame.SRCALPHA)
         pygame.draw.ellipse(
@@ -2750,6 +2792,27 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
     pygame.draw.circle(surface, shade(metal, 1.35),
                        pt(g["front_hub"][0] - 2, g["front_hub"][1] - 2),
                        max(1, int(2 * s)))
+
+    # Acabamento hero v24 (juiz 92/100: hero abaixo dos menus):
+    # cinto de seguranca sobre o tronco, costuras do banco,
+    # respiros do painel traseiro e filete quente nos flancos —
+    # volume e detalhe de ilustracao, nao formas chapadas.
+    if detail:
+        for side in (-1, 1):
+            line((side * 25, -124), (side * 7, -86),
+                 shade(suit, 0.45), 13)
+            line((side * 25, -124), (side * 7, -86),
+                 shade(suit, 0.75), 5)
+            line((side * 40, -116), (side * 43, -58),
+                 shade(seat_in, 1.35), 2.5)
+            for i in range(3):
+                line((side * 34, -64 + i * 9),
+                     (side * 46, -64 + i * 9), dark, 4)
+        pygame.draw.circle(surface, metal, pt(0, -82),
+                           max(1, int(6 * s)))
+        pygame.draw.circle(surface, ink, pt(0, -82),
+                           max(1, int(6 * s)), max(1, int(2 * s)))
+        line((-48, -70), (48, -70), light_c, 3)
 
     # Para-choque tubular com suportes e placa montada por hastes.
     for side in (-1, 1):
