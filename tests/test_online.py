@@ -538,16 +538,21 @@ class ServerClientTest(unittest.TestCase):
         self.assertEqual(guest.snapshot.get("laps"), 5)
 
     @staticmethod
-    def _state_rate(timestamps):
-        """Taxa (Hz) de uma sequência de chegadas de ``state``.
+    def _state_rate(samples):
+        """Taxa (Hz) do broadcast a partir de amostras (tempo, seq).
 
-        Usa (n - 1) / (último - primeiro) para a borda da janela de
-        medição não enviesar a taxa.
+        Usa o ``seq`` do snapshot, não a contagem de mensagens do
+        poll(): o cliente coalesce estados atrasados na fila (só o
+        mais novo importa para dirigir), então sob carga de CI a
+        contagem de mensagens subestima o broadcast real do servidor
+        e o teste falhava sem o servidor estar lento. O seq avança
+        um por tick, coalescido ou não.
         """
-        if len(timestamps) < 2:
+        if len(samples) < 2:
             return 0.0
-        span = timestamps[-1] - timestamps[0]
-        return (len(timestamps) - 1) / span if span > 0 else 0.0
+        span = samples[-1][0] - samples[0][0]
+        ticks = samples[-1][1] - samples[0][1]
+        return ticks / span if span > 0 and ticks > 0 else 0.0
 
     def test_join_finished_room_and_rematch_includes_newcomer(self):
         # Regressão: durante a corrida ninguém entra (erro falável, a
@@ -703,16 +708,18 @@ class ServerClientTest(unittest.TestCase):
         host.poll()  # descarta o que já chegou; mede daqui em diante
 
         window = 2.5
-        timestamps = []
+        timestamps = []  # amostras (tempo, seq do snapshot)
         deadline = time.monotonic() + window + 5.0
         last_input = 0.0
         while time.monotonic() < deadline:
             now = time.monotonic()
             for message in host.poll():
                 if message.get("type") == "state":
-                    timestamps.append(now)
+                    seq = message["snapshot"].get("seq")
+                    if isinstance(seq, int):
+                        timestamps.append((now, seq))
             guest.poll()  # drena o convidado, como o jogo faria
-            if timestamps and now - timestamps[0] >= window:
+            if timestamps and now - timestamps[0][0] >= window:
                 break
             if now - last_input >= 0.25:
                 last_input = now
@@ -721,18 +728,21 @@ class ServerClientTest(unittest.TestCase):
                                       brake=False, use_item=False)
             time.sleep(0.005)
 
+        ticks = (timestamps[-1][1] - timestamps[0][1]
+                 if len(timestamps) >= 2 else 0)
         self.assertGreaterEqual(
-            len(timestamps), 35,
-            f"poucos state em {window} s: {len(timestamps)}")
+            ticks, 35,
+            f"poucos ticks em {window} s: {ticks} "
+            f"({len(timestamps)} mensagens após coalescer)")
         rate = self._state_rate(timestamps)
         self.assertGreaterEqual(
             rate, 15.0,
             f"broadcast lento demais: {rate:.1f} Hz "
-            f"({len(timestamps)} state)")
+            f"({ticks} ticks)")
         self.assertLessEqual(
             rate, 25.0,
             f"broadcast rápido demais: {rate:.1f} Hz "
-            f"({len(timestamps)} state)")
+            f"({ticks} ticks)")
 
     def test_slow_client_is_cut_without_hurting_host_broadcast(self):
         # Regressão: cliente que entra na sala e para de ler (socket cru
@@ -781,7 +791,9 @@ class ServerClientTest(unittest.TestCase):
                         {"Ana", "Lento"},
                     )
                 elif message.get("type") == "state":
-                    timestamps.append(now)
+                    seq = message["snapshot"].get("seq")
+                    if isinstance(seq, int):
+                        timestamps.append((now, seq))
                     names = [p["name"]
                              for p in message["snapshot"]["players"]]
                     if started and names == ["Ana"] and removed_at is None:
@@ -806,18 +818,20 @@ class ServerClientTest(unittest.TestCase):
         # Taxa do anfitrião enquanto o lento ainda estava na sala (até
         # o corte): perto dos 20 Hz, com folga para CI carregado. Se o
         # broadcast travasse no cliente lento, cairia para perto de 0.
-        before_cut = [t for t in timestamps if t <= removed_at]
+        before_cut = [t for t in timestamps if t[0] <= removed_at]
+        ticks_before = (before_cut[-1][1] - before_cut[0][1]
+                        if len(before_cut) >= 2 else 0)
         self.assertGreaterEqual(
-            len(before_cut), 5,
-            f"anfitrião recebeu só {len(before_cut)} state até o corte")
+            ticks_before, 5,
+            f"anfitrião recebeu só {ticks_before} ticks até o corte")
         rate = self._state_rate(before_cut)
         self.assertGreaterEqual(
             rate, 14.0,
             f"broadcast do anfitrião caiu com o cliente lento: "
-            f"{rate:.1f} Hz ({len(before_cut)} state até o corte)")
+            f"{rate:.1f} Hz ({ticks_before} ticks até o corte)")
         # E continua recebendo depois do corte, ainda na corrida.
         self.assertTrue(
-            any(t > removed_at for t in timestamps),
+            any(t[0] > removed_at for t in timestamps),
             "anfitrião parou de receber state depois do corte")
         self.assertTrue(host.connected)
 
