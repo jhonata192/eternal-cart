@@ -53,9 +53,9 @@ class DesignV10Test(unittest.TestCase):
         self.assertEqual(center.a, 255)
 
     def test_grid_depth_pole_far_protagonist_last(self):
-        # Topos dos capacetes escalonados pela profundidade e placas
-        # na ordem real: 1 longe (y 370), 2 no meio (398), 3 perto
-        # (430). A faixa da placa de cada kart fica na cor dele.
+        # Topos dos capacetes escalonados pela profundidade.
+        # Identidade v15: Luna vermelha longe, Theo laranja no
+        # meio, jogador ciano/estrela perto.
         # Topo da faixa do capacete de cada kart, pela cor da faixa.
         def stripe_top(cx, match):
             for y in range(260, 340):
@@ -65,20 +65,22 @@ class DesignV10Test(unittest.TestCase):
         tops = {
             "kart1": stripe_top(685, lambda c: c.r > 150 and c.g < 110),
             "kart2": stripe_top(
-                572, lambda c: c.r > 180 and c.g > 140 and c.b < 110),
+                572, lambda c: c.r > 180 and 90 < c.g < 190 and c.b < 110),
             "kart3": stripe_top(815, lambda c: c.b > 150 and c.r < 110),
         }
         self.assertLess(tops["kart3"], tops["kart2"])
         self.assertLess(tops["kart2"], tops["kart1"])
-        # Placa do kart 1 (vermelho) acima da do 2 (amarelo), acima
-        # da do 3 (azul): quem está na frente está mais alto na tela.
+        # Faixa da placa: Luna vermelha, Theo laranja, jogador
+        # dourada (placa-estrela v15, sem numero).
         plate1 = self.hero.get_at((685, 362))
         plate2 = self.hero.get_at((572, 373))
         plate3 = self.hero.get_at((815, 373))
         self.assertGreater(plate1.r, plate1.b)   # faixa vermelha
-        self.assertGreater(plate2.r, 150)        # faixa amarela
-        self.assertGreater(plate2.g, 120)
-        self.assertGreater(plate3.b, plate3.r)   # faixa azul
+        self.assertGreater(plate2.r, 150)        # faixa laranja
+        self.assertGreater(plate2.g, 80)
+        self.assertLess(plate2.g, 190)
+        self.assertGreater(plate3.r, plate3.b)   # faixa dourada
+        self.assertGreater(plate3.g, 120)
 
     def test_grid_slot_front_margin_from_finish_line(self):
         # Linha de chegada em y 308-322; borda dianteira da vaga do

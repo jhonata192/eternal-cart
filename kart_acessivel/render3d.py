@@ -891,11 +891,13 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         band = _WHITE
     else:
         helmet = _WHITE
-        band = body
+        # Saturada, mas escurecida no kart claro (amarelo) p/ a
+        # banda nao fundir com o capacete branco.
+        band = _shade(body, 0.72) if body_lum > 170 else body
     # v15 anti-blob: macacao e banda saturados na cor do piloto,
     # asa com faixa da cor e lanterna emissiva — de tras e longe
     # leem piloto+capacete+asa+placa, nao um bloco escuro.
-    suit = _blend(body, (16, 20, 40), 0.42)
+    suit = _blend(body, (16, 20, 40), 0.68 if body_lum > 205 else 0.58 if body_lum > 170 else 0.42)
     wing = (20, 24, 38)  # aerofólio carbono, não placa da cor do kart
     outline = tuple(outline[:3]) if outline else (16, 18, 28)
     if number is None and color_index % len(_kart_colors()) != 0:
