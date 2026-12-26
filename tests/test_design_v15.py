@@ -111,11 +111,13 @@ class GameV15Test(unittest.TestCase):
         self.assertTrue(any(sum(px) > 60 for px in pixels), pixels)
 
     def test_empty_item_chip_is_compact(self):
-        # O chip vazio tem 64px de altura no codigo (nao 178).
+        # Superado na v16 (juiz 6,3: HUD redundante): sem item nao
+        # ha chip nenhum e o progresso perdeu rotulo/percentual.
+        # O que fica da v15 e o rotulo VELOCIDADE do velocimetro.
         import inspect
         source = inspect.getsource(self.gm.Game._draw_hud)
-        self.assertIn("chip_h = int(64 * scale)", source)
-        self.assertIn("PROGRESSO DA CORRIDA", source)
+        self.assertNotIn("chip_h", source)
+        self.assertNotIn("PROGRESSO DA CORRIDA", source)
         self.assertIn("VELOCIDADE", source)
 
 

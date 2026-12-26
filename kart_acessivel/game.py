@@ -5916,6 +5916,35 @@ class Game:
             self._draw_hud(view)
             self._draw_race_banners(view)
 
+    def _speed_cluster_layout(self, width, bar_h, speed_text):
+        """Retangulos do velocimetro (v16), sem colisao por construcao.
+
+        Coluna esquerda: rotulo VELOCIDADE e a legenda da zona turbo
+        (amostra dourada + texto). Coluna direita: numero grande +
+        km/h. A barra ocupa a base do cluster. Na v15 o rotulo
+        "VELOCIDADE - zona turbo" atravessava o numero (146/151 por
+        cima do texto); aqui os retangulos sao disjuntos ate com
+        numero de 4 digitos, o que o teste v16 confere.
+        """
+        label_font = self._font(25)
+        tag_font = self._font(22)
+        speed_font = self._font(68)
+        cluster_x = width - 330
+        unit_w = self.font_small.size("km/h")[0]
+        number_w = speed_font.size(speed_text)[0]
+        number_x = width - 30 - unit_w - 8 - number_w
+        return {
+            "label": (cluster_x, 6, label_font.size("VELOCIDADE")[0],
+                      label_font.get_height()),
+            "tag": (cluster_x + 18, 30,
+                    tag_font.size("zona turbo")[0],
+                    tag_font.get_height()),
+            "number": (number_x, 4, number_w, speed_font.get_height()),
+            "unit": (width - 30 - unit_w, 30, unit_w,
+                     self.font_small.get_height()),
+            "bar": (cluster_x, bar_h - 18, 300, 12),
+        }
+
     def _draw_hud(self, view):
         width = WINDOW_SIZE[0]
         total_laps = view["total_laps"]
@@ -5960,20 +5989,30 @@ class Game:
         self._text_center(f"{minutes}:{seconds:02d}.{tenths}", 22,
                           self.font_medium, (205, 218, 240),
                           shadow=False)
-        # Velocidade à direita, com barrinha e selo de ré.
+        # Velocimetro a direita (v16): rotulo e legenda da zona
+        # turbo na coluna esquerda, numero + km/h na direita, barra
+        # na base — nenhum retangulo encosta no outro (na v15 o
+        # numero cobria o rotulo). Zona turbo = trecho dourado da
+        # barra, com a mesma amostra dourada ao lado da legenda.
         speed_text = f"{kmh}"
+        layout = self._speed_cluster_layout(width, bar_h, speed_text)
+        label_font = self._font(25)
+        self._draw_text("VELOCIDADE", layout["label"][1], label_font,
+                        (255, 220, 120), x=layout["label"][0])
+        pygame.draw.rect(
+            self.screen, (255, 170, 50),
+            (layout["label"][0], layout["tag"][1] + 3, 12, 10),
+            border_radius=3)
+        self._draw_text("zona turbo", layout["tag"][1], self._font(22),
+                        (255, 205, 90), x=layout["tag"][0])
         speed_font = self._font(68)
         surface = speed_font.render(speed_text, True, (255, 255, 255))
-        self.screen.blit(surface, (width - 118 - surface.get_width(), 8))
-        self._draw_text("km/h", 30, self.font_small,
-                        (255, 255, 255), x=width - 108)
+        self.screen.blit(surface, (layout["number"][0],
+                                   layout["number"][1]))
+        self._draw_text("km/h", layout["unit"][1], self.font_small,
+                        (255, 255, 255), x=layout["unit"][0])
         ratio = max(0.0, min(1.0, abs(view["speed"]) / (MAX_SPEED * 1.45)))
-        # Semantica da barra (v15): rotulo VELOCIDADE + marcas
-        # 0 / TURBO, zona de turbo dourada a direita.
-        label_font = self._font(25)
-        self._draw_text("VELOCIDADE · zona turbo", 4, label_font, (255, 220, 120),
-                        x=width - 330)
-        bar_rect = (width - 330, bar_h - 18, 300, 12)
+        bar_rect = layout["bar"]
         pygame.draw.rect(self.screen, (45, 50, 70), bar_rect,
                          border_radius=6)
         turbo_x = bar_rect[0] + int(300 / 1.45)
@@ -5983,17 +6022,12 @@ class Game:
                          border_radius=6)
         pygame.draw.rect(self.screen,
                          (80, 220, 110) if ratio < 0.75 else (255, 170, 50),
-                         (width - 330, bar_h - 18, int(300 * ratio), 12),
+                         (bar_rect[0], bar_rect[1], int(300 * ratio), 12),
                          border_radius=6)
-        for tick_ratio, tick_label in ((0.0, "0"), (1 / 1.45, "")):
-            tick_x = bar_rect[0] + int(300 * tick_ratio)
-            pygame.draw.line(self.screen, (255, 255, 255),
-                             (tick_x, bar_rect[1] - 4),
-                             (tick_x, bar_rect[1] + 12), 2)
-            tick_w = label_font.size(tick_label)[0]
-            label_x = tick_x + 4 if tick_ratio == 0 else tick_x - tick_w - 6
-            self._draw_text(tick_label, bar_rect[1] - 30, label_font,
-                            (205, 218, 240), x=label_x)
+        # Marca do inicio da zona turbo (a legenda ja diz o que e).
+        pygame.draw.line(self.screen, (255, 255, 255),
+                         (turbo_x, bar_rect[1] - 4),
+                         (turbo_x, bar_rect[1] + 12), 2)
         if reverse:
             seal_font = self.font_medium
             seal_w = seal_font.size("RÉ")[0] + 36
@@ -6005,25 +6039,12 @@ class Game:
             self._text_center("RÉ", seal[1] + 5, seal_font,
                               (255, 255, 255), x=seal[0] + seal_w // 2,
                               shadow=False)
-        # Barra de progresso da corrida (minimapa linear) com os karts.
-        # Progresso colado na faixa superior (v14): sem painel
-        # proprio roubando uma fileira inteira da cena.
-        # Semantica (v15): rotulo + percentual + bandeira no fim;
-        # marcas sao as voltas. Nada de barra anonima.
-        total_distance0 = max(1.0, view["total_distance"])
-        pct = int(round(100 * max(0.0, min(
-            1.0, view["distance"] / total_distance0))))
-        prog_font = self._font(25)
-        prog_y = bar_h + 6
-        pygame.draw.rect(self.screen, (10, 14, 36),
-                         (20, prog_y - 2, width - 40, 34),
-                         border_radius=12)
-        self._draw_text("PROGRESSO DA CORRIDA", prog_y, prog_font,
-                        (255, 220, 120), x=32)
-        pct_text = f"{pct}% da corrida"
-        self._draw_text(pct_text, prog_y, prog_font, (255, 255, 255),
-                        x=width - 32 - prog_font.size(pct_text)[0])
-        bar_x, bar_y, bar_w = 26, prog_y + 30, width - 52
+        # Progresso da corrida (v16): faixa fina colada na barra
+        # superior, so marcadores + marcas de volta + chegada.
+        # Sem rotulo nem percentual: volta e posicao ja estao na
+        # faixa, e o rotulo da v15 era HUD redundante roubando
+        # uma fileira da cena.
+        bar_x, bar_y, bar_w = 26, bar_h + 10, width - 52
         pygame.draw.rect(self.screen, (10, 14, 36),
                          (bar_x - 6, bar_y - 5, bar_w + 12, 20),
                          border_radius=10)
@@ -6075,12 +6096,13 @@ class Game:
         panel_y = bar_y + 24
         panel_w = int(204 * scale)
         row_h = self.font_tiny.get_height() + 7
-        panel_h = 42 + row_h * len(standings)
-        self._panel((16, panel_y, panel_w, panel_h), alpha=248, radius=16,
+        # v16: sem titulo POSICOES — as linhas com ordinal ja dizem
+        # o que o painel e; titulo era redundancia e altura a mais
+        # sobre a pista.
+        panel_h = 16 + row_h * len(standings)
+        self._panel((16, panel_y, panel_w, panel_h), alpha=232, radius=16,
                     border=None)
-        self._draw_text("POSIÇÕES", panel_y + 8, self.font_tiny,
-                        (255, 220, 120), x=30)
-        y = panel_y + 42
+        y = panel_y + 10
         for pos, name, color_index, is_player in standings:
             if is_player:
                 # Linha do jogador com fundo próprio (v13): achar-se
@@ -6109,18 +6131,10 @@ class Game:
         item_x = width - 16 - item_w
         item_cx = item_x + item_w // 2
         if not has_item:
-            # Vazio = chip compacto (v15): nao tapa oponente nem
-            # rouba a cena; ensina onde pegar em uma linha.
-            chip_h = int(64 * scale)
-            self._panel((item_x, panel_y, item_w, chip_h), alpha=248,
-                        radius=16, border=(72, 122, 172))
-            self._text_center("ITEM: nenhum", panel_y + 6,
-                              self.font_tiny, (205, 218, 240),
-                              x=item_cx, shadow=False)
-            self._text_center("nas caixas ?",
-                              panel_y + 6 + self.font_tiny.get_linesize(),
-                              self.font_tiny, (160, 178, 205),
-                              x=item_cx, shadow=False)
+            # v16: sem item, sem painel. O chip de item vazio da
+            # v15 era HUD redundante permanente sobre a pista; o
+            # painel so aparece quando ha item/escudo/turbo, e as
+            # caixas "?" na pista ja ensinam onde pegar.
             return
         item_h = int(178 * scale)
         self._panel((item_x, panel_y, item_w, item_h), alpha=248,
@@ -6167,6 +6181,15 @@ class Game:
         self.screen.blit(surface, (512 - surface.get_width() // 2, y + 13))
         return pill
 
+    @staticmethod
+    def _countdown_rect():
+        """Pilula da contagem (v16): topo-centro, 392x104.
+
+        Termina em y=222, acima dos karts da grade e do centro da
+        pista — nao cobre a cena como o painel de 250px da v15.
+        """
+        return (512 - 196, 118, 392, 104)
+
     def _draw_race_banners(self, view):
         """Contagem, VAI!, última volta, fora da pista, curva e ré."""
         now = time.monotonic()
@@ -6177,43 +6200,50 @@ class Game:
                                             (int, float)):
                 value = int(view["countdown"]) + 1
             if value:
-                # v15: sem painel opaco tapando grade/pista. Semaforo
-                # no topo-centro + numero grande com contorno sobre
-                # veu translucido; karts e linha seguem visiveis.
+                # v16: contagem compacta no topo-centro, logo abaixo
+                # do HUD — semaforo + numero + PREPARE-SE lado a
+                # lado numa pilula translucida de 104px. A v15 tinha
+                # 250px de altura e cobria grade, pista e oponentes.
                 value = max(1, min(3, int(value)))
-                veil = pygame.Surface((380, 250), pygame.SRCALPHA)
-                pygame.draw.rect(veil, (6, 10, 30, 148),
-                                 veil.get_rect(), border_radius=28)
+                pill = self._countdown_rect()
+                veil = pygame.Surface((pill[2], pill[3]), pygame.SRCALPHA)
+                pygame.draw.rect(veil, (6, 10, 30, 158),
+                                 veil.get_rect(), border_radius=24)
                 pygame.draw.rect(veil, (0, 186, 255, 190),
                                  veil.get_rect(), width=3,
-                                 border_radius=28)
-                self.screen.blit(veil, (512 - 190, 150))
+                                 border_radius=24)
+                self.screen.blit(veil, (pill[0], pill[1]))
+                cy = pill[1] + pill[3] // 2
                 for lamp in range(3):
-                    lx = 512 + (lamp - 1) * 74
+                    lx = pill[0] + 52 + lamp * 44
                     lit = lamp < (4 - value)
                     pygame.draw.circle(
                         self.screen,
                         (255, 64, 54) if lit else (70, 40, 48),
-                        (lx, 196), 26)
+                        (lx, cy), 17)
                     pygame.draw.circle(self.screen, (255, 255, 255),
-                                       (lx, 196), 26, 3)
+                                       (lx, cy), 17, 3)
                     if lit:
                         pygame.draw.circle(self.screen, (255, 205, 185),
-                                           (lx - 8, 188), 7)
-                font = self._font(190 if self._reduce_motion() else 210)
+                                           (lx - 5, cy - 5), 5)
+                font = self._font(104)
                 number = str(value)
-                for dx, dy in ((-4, 0), (4, 0), (0, -4), (0, 4),
-                               (-3, -3), (3, 3)):
-                    self._text_center(number, 224 + dy, font,
+                num_y = cy - font.get_height() // 2
+                for dx, dy in ((-3, 0), (3, 0), (0, -3), (0, 3)):
+                    self._text_center(number, num_y + dy, font,
                                       (8, 10, 24), x=512 + dx,
                                       shadow=False)
-                self._text_center(number, 224, font, (255, 220, 70),
+                self._text_center(number, num_y, font, (255, 220, 70),
                                   shadow=False)
-                self._text_center("PREPARE-SE!", 356, self.font_medium,
-                                  (255, 255, 255), shadow=True)
+                self._text_center(
+                    "PREPARE-SE!",
+                    cy - self.font_medium.get_height() // 2,
+                    self.font_medium, (255, 255, 255),
+                    x=pill[0] + pill[2] - 86, shadow=True)
             return
         if now < self._go_flash_until:
-            self._banner_pill("VAI!", 240, self._font(150), (90, 255, 130))
+            self._banner_pill("VAI!", 168, self._font(104),
+                              (90, 255, 130))
             return
         # Última volta: banner ao entrar nela (e selo no HUD o tempo todo).
         lap = view.get("lap") or 1
@@ -6248,19 +6278,38 @@ class Game:
         except Exception:
             curve = 0.0
         if abs(curve) >= 0.45 and view["race_state"] == "racing":
+            # v16: placa de curva fincada — poste ate o chao com
+            # base e sombra, losango menor, fora dos paineis do HUD.
+            # Na v15 era um losango de 104px flutuando no ar, por
+            # cima do painel de item/classificacao.
             direction = 1 if curve > 0 else -1
-            cx = width // 2 + direction * 300
-            cy = 250
+            cx = width // 2 + direction * 292
+            cy = 302
+            ground_y = cy + 158
+            pygame.draw.ellipse(self.screen, (6, 8, 18),
+                                (cx - 30, ground_y - 7, 60, 14))
+            pygame.draw.rect(self.screen, (52, 58, 72),
+                             (cx - 4, cy + 24, 8, ground_y - cy - 24))
+            pygame.draw.rect(self.screen, (140, 148, 164),
+                             (cx - 4, cy + 24, 3, ground_y - cy - 24))
+            pygame.draw.rect(self.screen, (40, 44, 58),
+                             (cx - 16, ground_y - 10, 32, 10),
+                             border_radius=3)
+            radius = 40
             pygame.draw.polygon(self.screen, (250, 205, 45), [
-                (cx, cy - 52), (cx + 52, cy), (cx, cy + 52), (cx - 52, cy)])
+                (cx, cy - radius), (cx + radius, cy),
+                (cx, cy + radius), (cx - radius, cy)])
             pygame.draw.polygon(self.screen, (30, 30, 30), [
-                (cx, cy - 52), (cx + 52, cy), (cx, cy + 52), (cx - 52, cy)],
-                width=4)
+                (cx, cy - radius), (cx + radius, cy),
+                (cx, cy + radius), (cx - radius, cy)], width=4)
             pygame.draw.polygon(self.screen, (25, 25, 25), [
-                (cx - direction * 26, cy - 10), (cx + direction * 8, cy - 10),
-                (cx + direction * 8, cy - 22), (cx + direction * 30, cy),
-                (cx + direction * 8, cy + 22), (cx + direction * 8, cy + 10),
-                (cx - direction * 26, cy + 10)])
+                (cx - direction * 20, cy - 8),
+                (cx + direction * 6, cy - 8),
+                (cx + direction * 6, cy - 17),
+                (cx + direction * 23, cy),
+                (cx + direction * 6, cy + 17),
+                (cx + direction * 6, cy + 8),
+                (cx - direction * 20, cy + 8)])
 
     # -- desenho: telas de menu ------------------------------------------------------
     def _draw_background(self, scroll=None, theme_index=None,
