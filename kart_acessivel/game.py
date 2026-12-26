@@ -4297,6 +4297,8 @@ class Game:
             self.speak("Conexão caiu. Tentando reconectar e retomar "
                        "sua vaga...", priority="urgent")
         elif mtype == "reconnected":
+            if self.state == ST_ONLINE_FINISHED:
+                return  # resultados já anunciados; não fala por cima
             self.play("lap")
             latency = message.get("latency_ms")
             extra = (f" Latência de {round(latency)} milissegundos."

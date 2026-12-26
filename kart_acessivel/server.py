@@ -440,7 +440,8 @@ class _Room:
     __slots__ = ("code", "track_index", "difficulty", "laps", "state",
                  "players", "host_id", "race", "lock", "tick_thread",
                  "closed", "finish_times", "finish_deadline", "dnf_ids",
-                 "finished_entries", "snapshot_seq")
+                 "finished_entries", "dnf_entries", "snapshot_seq",
+                 "last_results", "last_snapshot", "last_dnf")
 
     def __init__(self, code: str, track_index: int, difficulty: str,
                  laps: int) -> None:
@@ -464,7 +465,18 @@ class _Room:
         # para quem termina e desconecta continuar nos resultados (e o
         # prazo dos demais continuar valendo sem ele na corrida).
         self.finished_entries: dict[str, dict] = {}
+        # player_id -> resultado DNF de quem saiu/caiu sem terminar
+        # durante a corrida (graça expirada, leave, corte por
+        # lentidão): sem isto ele sumia dos resultados finais.
+        self.dnf_entries: dict[str, dict] = {}
         self.snapshot_seq = 0  # sequência dos snapshots (latência/ordem)
+        # Resultado da última corrida encerrada, guardado para quem
+        # estava offline em graça quando ela terminou retomar e
+        # receber race_finished (antes: resumed sem snapshot nem
+        # resultados e o jogo ficava preso na corrida encerrada).
+        self.last_results: list[dict] | None = None
+        self.last_snapshot: dict | None = None
+        self.last_dnf: list[str] = []
 
     def info(self) -> dict:
         """Dicionário público da sala (chamar com ``lock`` adquirido)."""
@@ -1183,6 +1195,10 @@ class KartServer:
             room.finish_deadline = None
             room.dnf_ids = set()
             room.finished_entries = {}
+            room.dnf_entries = {}
+            room.last_results = None
+            room.last_snapshot = None
+            room.last_dnf = []
             room.snapshot_seq = 0
             snapshot = self._enrich_snapshot(
                 room, race.snapshot(), now=now)
@@ -1314,6 +1330,19 @@ class KartServer:
             finish_times = dict(room.finish_times)
             dnf_ids = set(room.dnf_ids)
             finished_entries = dict(room.finished_entries)
+            dnf_entries = dict(room.dnf_entries)
+            results = None
+            if finished:
+                # Calcula e guarda já dentro do lock: uma retomada
+                # (resume) entre o fim e o broadcast encontra os
+                # resultados prontos, nunca um "finished" vazio.
+                results = self._results(snapshot, players, finish_times,
+                                        dnf_ids, finished_entries,
+                                        dnf_entries)
+                room.last_results = results
+                room.last_snapshot = snapshot
+                room.last_dnf = sorted(
+                    {r["id"] for r in results if r.get("dnf")})
         if not isinstance(events_by_player, dict):
             events_by_player = {}
         global_events = events_by_player.get("_global") or []
@@ -1364,14 +1393,14 @@ class KartServer:
                 else:
                     player._closed_window_ticks = 0
         if finished:
-            results = self._results(snapshot, players, finish_times,
-                                    dnf_ids, finished_entries)
             log.info("Corrida encerrada na sala %s%s", room.code,
                      " (DNF por prazo)" if dnf_forced else "")
             finished_msg = _dumps({"type": "race_finished",
                                    "results": results,
                                    "snapshot": snapshot,
-                                   "dnf": sorted(dnf_ids)})
+                                   "dnf": sorted(
+                                       {r["id"] for r in results
+                                        if r.get("dnf")})})
             for player in players:
                 player.send_bytes(finished_msg)
             self._broadcast_room(room)
@@ -1422,7 +1451,8 @@ class KartServer:
     def _results(snapshot: object, players: list[_Client],
                  finish_times: dict | None = None,
                  dnf_ids: set | frozenset = frozenset(),
-                 finished_entries: dict | None = None) -> list[dict]:
+                 finished_entries: dict | None = None,
+                 dnf_entries: dict | None = None) -> list[dict]:
         finish_times = finish_times or {}
         names = {p.player_id: p.name for p in players}
         entries = []
@@ -1452,33 +1482,44 @@ class KartServer:
                     "time": (None if dnf or finish_time is None
                              else round(finish_time, 3)),
                     "dnf": dnf,
+                    "_distance": entry.get("distance"),
                 })
         # Quem terminou e desconectou não está mais no snapshot, mas
         # continua nos resultados com a posição/tempo da chegada.
         seen = {e["id"] for e in entries}
-        for player_id, retained in (finished_entries or {}).items():
+        retained_all = dict(dnf_entries or {})
+        retained_all.update(finished_entries or {})
+        for player_id, retained in retained_all.items():
             if player_id not in seen:
                 entry = dict(retained)
                 if isinstance(entry.get("time"), (int, float)):
                     entry["time"] = round(float(entry["time"]), 3)
+                entry["_distance"] = entry.pop("distance", None)
                 entries.append(entry)
         if not entries:  # snapshot inesperado: usa a ordem da sala
             entries = [{"id": p.player_id, "name": p.name,
-                        "position": i + 1, "time": None, "dnf": False}
+                        "position": i + 1, "time": None, "dnf": False,
+                        "_distance": None}
                        for i, p in enumerate(players)]
         # Quem terminou vem antes, ordenado pelo tempo de chegada (a
         # posição no snapshot muda quando alguém sai da corrida); entre
         # DNF, vale a posição na pista no momento do corte.
         def order(entry: dict) -> tuple:
             if entry["dnf"]:
-                return (True, entry["position"] is None,
-                        entry["position"] or 0)
+                # Entre DNF vale quem foi mais longe na pista (quem
+                # saiu no meio guarda a distância da saída); posição
+                # do snapshot só desempata quem não tem distância.
+                distance = entry.get("_distance")
+                if isinstance(distance, (int, float)):
+                    return (True, 0, -float(distance))
+                return (True, 1, float(entry["position"] or 0))
             if entry["time"] is not None:
-                return (False, False, entry["time"])
-            return (False, True, entry["position"] or 0)
+                return (False, 0, float(entry["time"]))
+            return (False, 1, float(entry["position"] or 0))
         entries.sort(key=order)
         for index, entry in enumerate(entries):
             entry["position"] = index + 1
+            entry.pop("_distance", None)
         return entries
 
     # -- saída / desconexão ------------------------------------------------
@@ -1494,6 +1535,30 @@ class KartServer:
                 room.players.remove(client)
             if (room.race is not None and room.state == "racing"
                     and client.player_id is not None):
+                # Retém o resultado de quem sai no meio: terminou ->
+                # posição/tempo; não terminou (graça expirada, leave,
+                # corte) -> DNF com a distância alcançada. Sem isto
+                # ele simplesmente sumia dos resultados finais.
+                try:
+                    snap = room.race.snapshot()
+                    mine = next(
+                        (e for e in snap.get("players") or []
+                         if isinstance(e, dict)
+                         and e.get("id") == client.player_id), None)
+                except Exception:
+                    mine = None
+                if mine is not None and mine.get("finished"):
+                    room.finished_entries.setdefault(client.player_id, {
+                        "id": client.player_id, "name": client.name,
+                        "position": mine.get("position"),
+                        "time": room.finish_times.get(client.player_id),
+                        "dnf": False})
+                elif mine is not None:
+                    room.dnf_entries.setdefault(client.player_id, {
+                        "id": client.player_id, "name": client.name,
+                        "position": mine.get("position"),
+                        "time": None, "dnf": True,
+                        "distance": mine.get("distance")})
                 try:
                     room.race.remove_player(client.player_id)
                 except Exception:
@@ -1578,7 +1643,16 @@ class KartServer:
                     info = room.info()
                     is_host = client.player_id == room.host_id
                     snapshot = None
-                    if room.state == "racing" and room.race is not None:
+                    results = None
+                    dnf_list: list[str] = []
+                    if room.state == "finished":
+                        # Corrida terminou enquanto ele estava em
+                        # graça: entrega snapshot final + resultados,
+                        # senão o cliente retoma sem saber o fim.
+                        snapshot = room.last_snapshot
+                        results = room.last_results
+                        dnf_list = list(room.last_dnf)
+                    elif room.state == "racing" and room.race is not None:
                         try:
                             snapshot = self._enrich_snapshot(
                                 room, room.race.snapshot())
@@ -1600,7 +1674,8 @@ class KartServer:
                      "name": client.name, "resume_token": new_token,
                      "reconnect_grace": self.reconnect_grace,
                      "version": PROTOCOL_VERSION, "room": info,
-                     "state": state, "snapshot": snapshot})
+                     "state": state, "snapshot": snapshot,
+                     "results": results, "dnf": dnf_list})
         self._broadcast_room(room)
 
     def _expire_resume(self, room: _Room, client: _Client) -> None:

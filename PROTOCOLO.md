@@ -175,7 +175,14 @@ durante a queda. Para retomar, o cliente reconecta e envia `resume` com
 o `resume_token` recebido em `room_created`/`joined` (só o dono recebe;
 o servidor guarda apenas o hash). A resposta é `resumed` com a sala, o
 estado e — se a corrida estiver rolando — o snapshot atual, além de um
-**token novo** (o usado não serve de novo). Token errado conta no mesmo
+**token novo** (o usado não serve de novo). Se a corrida **terminou**
+enquanto o jogador estava em graça, o `resumed` traz `state: "finished"`,
+o snapshot final e `results`/`dnf` da classificação (o `NetClient`
+reemite isso como `race_finished` na fila, para o jogo mostrar o
+resultado pelo caminho normal). Quem não termina e sai no meio —
+graça expirada, `leave` ou corte por lentidão — continua nos
+`results` como DNF (`"dnf": true`, `"time": null`), ordenado entre os
+DNF pela distância alcançada. Token errado conta no mesmo
 limite anti-força-bruta do `join_room`. Expirada a graça sem retomada, o
 jogador é removido de verdade e o anfitrião migra. Cliente cortado pelo
 servidor por ser lento demais (não lê os estados) **não** ganha graça.

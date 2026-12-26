@@ -736,6 +736,14 @@ class NetClient:
                     pass
         self._update_state(message)
         self._enqueue(message)
+        if message.get("type") == "resumed" and message.get("results"):
+            # Retomada depois do fim da corrida: o servidor manda os
+            # resultados no resumed; reemite como race_finished para
+            # o jogo mostrar a classificação pelo caminho normal.
+            self._enqueue({"type": "race_finished",
+                           "results": message["results"],
+                           "snapshot": message.get("snapshot"),
+                           "dnf": message.get("dnf") or []})
 
     def _is_legacy_hello_error(self, message: dict) -> bool:
         if message.get("type") != "error" or self.server_version is not None:
@@ -845,6 +853,10 @@ class NetClient:
             if isinstance(message.get("snapshot"), dict):
                 self._last_snapshot_seq = None
                 self._apply_snapshot(message["snapshot"])
+            if message.get("results"):
+                self.results = message["results"]
+            elif message.get("state") == "racing":
+                self.results = None  # revanche já rolando: limpa o velho
         elif kind in ("room_created", "joined"):
             if "player_id" in message:
                 self.player_id = message["player_id"]
@@ -871,6 +883,7 @@ class NetClient:
         elif kind in ("race_started", "state"):
             if kind == "race_started":
                 self._last_snapshot_seq = None
+                self.results = None  # corrida nova, resultado velho fora
             if self.player_id is not None and isinstance(
                     message.get("snapshot"), dict):
                 self._apply_snapshot(message["snapshot"])

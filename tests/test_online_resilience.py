@@ -302,6 +302,100 @@ class ResilienceTest(unittest.TestCase):
         self.assertEqual(host._reconnect_grace, 6.0)
         self.assertEqual(guest._reconnect_grace, 6.0)
 
+    def _start_race(self, host, guest):
+        guest.send_ready()
+        host.send_start()
+        started = host.wait_for(["race_started", "error"], timeout=3.0)
+        self.assertEqual(started["type"], "race_started", started)
+        host.poll(); guest.poll()
+
+    def _teleport_near_finish(self, player_id):
+        with self.server._lock:
+            room = next(iter(self.server._rooms.values()))
+        # Espera a contagem acabar (o grid reposiciona no "vai").
+        ok = wait_until(lambda: room.race is not None
+                        and room.race.state == "racing", timeout=6.0)
+        self.assertTrue(ok)
+        with room.lock:
+            kart = room.race.players[player_id]
+            kart.distance = room.race.total_distance - 5.0
+            kart.speed = 50.0
+        return room
+
+    def _drive_until_finished(self, client, timeout=10.0):
+        messages = []
+        def tick():
+            client.send_input(0.0, True, False, False)
+            messages.extend(client.poll())
+        ok = wait_until(
+            lambda: any(m.get("type") == "race_finished" for m in messages),
+            timeout=timeout, tick=tick)
+        self.assertTrue(ok, messages[-5:])
+        return next(m for m in messages
+                    if m.get("type") == "race_finished")
+
+    def test_resume_after_finish_receives_results(self):
+        # B2: corrida termina com o convidado offline em graça; ao
+        # retomar ele recebe snapshot final + resultados (e o cliente
+        # reemite race_finished), não um resumed vazio.
+        self.server.stop()
+        self.server = KartServer(host=HOST, port=0, reconnect_grace=20.0,
+                                 dnf_timeout=1.0)
+        self.server.start()
+        host, guest, code = self.make_room()
+        token, guest_id = guest.resume_token, guest.player_id
+        self._start_race(host, guest)
+        self._teleport_near_finish(host.player_id)
+        guest.resume_token = None  # sem retomada automática
+        self.drop_connection(guest)
+        finished = self._drive_until_finished(host)
+        self.assertEqual({r["name"] for r in finished["results"]},
+                         {"Ana", "Bruno"})
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "version": 1})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        self.assertEqual(reply["state"], "finished")
+        self.assertIsNotNone(reply["snapshot"])
+        self.assertEqual(reply["snapshot"]["state"], "finished")
+        self.assertEqual({r["name"] for r in reply["results"]},
+                         {"Ana", "Bruno"})
+        self.assertEqual(back.results, reply["results"])
+        # E o race_finished reemitido chega pela fila do poll().
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(back.poll()),
+                     any(m.get("type") == "race_finished"
+                         for m in messages))[1], timeout=3.0)
+        self.assertTrue(ok, messages)
+
+    def test_grace_expiry_unfinished_is_dnf_in_results(self):
+        # B2: graça expira sem reconexão e sem terminar -> continua
+        # nos resultados como DNF, não some da classificação.
+        self.server.stop()
+        self.server = KartServer(host=HOST, port=0, reconnect_grace=1.0,
+                                 dnf_timeout=30.0)
+        self.server.start()
+        host, guest, _code = self.make_room()
+        self._start_race(host, guest)
+        room = self._teleport_near_finish(host.player_id)
+        guest.resume_token = None
+        self.drop_connection(guest)
+        # Espera a graça expirar e o convidado sair da sala.
+        ok = wait_until(
+            lambda: len(room.players) == 1, timeout=6.0, tick=host.poll)
+        self.assertTrue(ok, [p.name for p in room.players])
+        finished = self._drive_until_finished(host)
+        by_name = {r["name"]: r for r in finished["results"]}
+        self.assertEqual(set(by_name), {"Ana", "Bruno"})
+        self.assertFalse(by_name["Ana"]["dnf"])
+        self.assertTrue(by_name["Bruno"]["dnf"])
+        self.assertIsNone(by_name["Bruno"]["time"])
+        self.assertEqual(by_name["Bruno"]["position"], 2)
+        self.assertIn(by_name["Bruno"]["id"], finished["dnf"])
+
 
 if __name__ == "__main__":
     unittest.main()
