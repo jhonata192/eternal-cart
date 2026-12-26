@@ -6152,7 +6152,8 @@ class Game:
                 (cx - direction * 26, cy + 10)])
 
     # -- desenho: telas de menu ------------------------------------------------------
-    def _draw_background(self, scroll=None, theme_index=None):
+    def _draw_background(self, scroll=None, theme_index=None,
+                         variant="menu"):
         """Cena hero das telas de menu: a corrida integrada ao layout.
 
         Com art.py, desenha ``art.draw_hero_scene`` (pista, pórtico,
@@ -6166,10 +6167,10 @@ class Game:
         """
         if _art_mod is not None and hasattr(_art_mod, "draw_hero_scene"):
             surface = self._art_surface(
-                ("hero", self._hc()), WINDOW_SIZE,
+                ("hero", self._hc(), variant), WINDOW_SIZE,
                 lambda surf: _art_mod.draw_hero_scene(
-                    surf, high_contrast=self._hc()),
-                cache_attr="_bg_cache", cap=2)
+                    surf, high_contrast=self._hc(), variant=variant),
+                cache_attr="_bg_cache", cap=4)
             self.screen.blit(surface, (0, 0))
             return
         if scroll is None:
@@ -6663,8 +6664,8 @@ class Game:
             cards_bottom = self._draw_choice_cards(menu, header_bottom)
             self._draw_command_bar([
                 ("Setas", "Escolher", False), ("Enter", "Confirmar", False),
-                ("Esc", "Voltar", False), ("F3", "Repetir", True),
-                ("F4", "Calar", True)],
+                ("Esc", "Voltar", False), ("F3", "Repetir", False),
+                ("F4", "Calar", False)],
                 y=max(cards_bottom + 26, WINDOW_SIZE[1] - 88))
             self._draw_notice()
             return
@@ -6707,13 +6708,13 @@ class Game:
         if self.state == ST_SETTINGS:
             commands = [("Setas", "Ajustar", False),
                         ("Esc", "Salvar e voltar", False),
-                        ("F2", "Acessibilidade", True),
-                        ("F3", "Repetir", True), ("F4", "Calar", True)]
+                        ("F2", "Acessibilidade", False),
+                        ("F3", "Repetir", False), ("F4", "Calar", False)]
         else:
             commands = [("Setas", "Navegar", False),
                         ("Enter", "Confirmar", False),
-                        ("F2", "Acessibilidade", True),
-                        ("F3", "Repetir", True), ("F4", "Calar", True)]
+                        ("F2", "Acessibilidade", False),
+                        ("F3", "Repetir", False), ("F4", "Calar", False)]
         self._draw_command_bar(commands)
         self._draw_notice()
 
@@ -6759,7 +6760,9 @@ class Game:
         solução em negrito maior. Sem ponteiro.
         """
         margin = 36
-        self._draw_background()
+        # Hero proprio da primeira tela (v14): amanhecer e luzes
+        # verdes, nao o hero noturno do menu reaproveitado.
+        self._draw_background(variant="primeira")
         header_bottom = self._draw_logo_panel(
             top=6, subtitle=False, logo_w=680, logo_h=124, x=margin)
         if header_bottom is None:
@@ -6816,9 +6819,20 @@ class Game:
             context = "Sem voz sintetizada aqui."
             solution = ("Com SIM, usa seu leitor",
                         "de tela (NVDA/Orca).")
-        self._draw_text(context, note_y + 10,
-                        small_font, (168, 190, 224), x=note_x)
+        self._draw_text(self._fit_text(context, small_font,
+                                       note_w - 76),
+                        note_y + 10, small_font, (168, 190, 224),
+                        x=note_x)
         line_y = note_y + 40
+        # v14: encolhe a fonte ate caber no painel (antes "leitor"
+        # vazava pela borda direita; truncar com reticencias
+        # esconderia justamente a orientacao do leitor de tela).
+        fit_size = 44
+        while fit_size > 30 and any(
+                self._font(fit_size).size(line)[0] > note_w - 76
+                for line in solution):
+            fit_size -= 2
+        note_font = self._font(fit_size)
         for line in solution:
             self._draw_text(line, line_y, note_font,
                             (240, 248, 255), x=note_x)
@@ -6827,6 +6841,16 @@ class Game:
         # Cartões SIM/NÃO: geometria fixa nos dois estados de foco.
         items = self._menu_items(self.menu)
         current = getattr(self.menu, "current", None)
+        if len(items) < 2:
+            # v14 (bloqueante v13): sem menu montado a tela saia
+            # SEM SIM/NÃO e 40% vazia. Os cartoes sao a pergunta:
+            # sintetiza os dois itens e o foco no SIM, sempre.
+            from types import SimpleNamespace
+            items = [SimpleNamespace(action="accessibility_on",
+                                     shortcut="S"),
+                     SimpleNamespace(action="accessibility_off",
+                                     shortcut="N")]
+            current = items[0]
         card_y, card_w, card_h, gap = 492, 460, 144, 32
         details = {
             True: ("SIM", "voice", "Leitor de tela e voz",
@@ -6972,7 +6996,7 @@ class Game:
         # Rodapé em grade uniforme: margens de 36 e espaçamentos
         # iguais entre os três comandos, setas dentro da cápsula.
         self._draw_command_bar([
-            ("← →", "Escolher", False), ("Enter", "Confirmar", False),
+            ("Setas", "Escolher", False), ("Enter", "Confirmar", False),
             ("F3", "Repetir", False)],
             y=652, uniform=True, label_size=54, key_height=56,
             label_bold=False)

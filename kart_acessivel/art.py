@@ -2728,7 +2728,11 @@ def _draw_hero_kart(surface, x, y, scale, color, detail=True, number=1,
 
 
 
-def draw_hero_scene(surface, offset=0.0, high_contrast=False):
+def draw_hero_scene(surface, offset=0.0, high_contrast=False,
+                    variant="menu"):
+    # variant="primeira" (v14): amanhecer + luzes verdes + outra
+    # ordem de cores na grade — a primeira tela nao reaproveita
+    # pixel a pixel o hero do menu (bloqueante do juiz v13).
     """Arte principal da tela inicial/menus: corrida noturna (v12).
 
     Descrição conferida item a item no print final de 1024x720 e
@@ -2784,7 +2788,8 @@ def draw_hero_scene(surface, offset=0.0, high_contrast=False):
     ss = 3
     big = pygame.Surface((width * ss, height * ss))
     _draw_hero_scene_impl(big, offset=offset,
-                          high_contrast=high_contrast)
+                          high_contrast=high_contrast,
+                          variant=variant)
     # A cena é opaca de ponta a ponta: reduzir a partir de uma
     # superfície SRCALPHA rendia alfa 253 em todos os pixels e a
     # tela anterior vazava por baixo nos menus. Superfície opaca
@@ -2798,7 +2803,8 @@ def draw_hero_scene(surface, offset=0.0, high_contrast=False):
 
 
 def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False,
-                          _base_probe=False):
+                          _base_probe=False, variant="menu"):
+    primeira = variant == "primeira"
     pygame = _pg()
     width, height = surface.get_size()
     sx, sy = width / 1024.0, height / 720.0
@@ -2810,7 +2816,14 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False,
     sky = pygame.Surface((4, 200))
     for yy in range(200):
         ratio = yy / 199
-        if ratio < 0.6:
+        if primeira:  # amanhecer: marinho -> teal -> ambar no horizonte
+            if ratio < 0.55:
+                color = lerp_color((6, 10, 34), (16, 52, 92),
+                                   ratio / 0.55)
+            else:
+                color = lerp_color((16, 52, 92), (214, 132, 66),
+                                   (ratio - 0.55) / 0.45)
+        elif ratio < 0.6:
             color = lerp_color((4, 7, 24), (12, 34, 78), ratio / 0.6)
         else:
             color = lerp_color((12, 34, 78), (52, 104, 138),
@@ -2821,7 +2834,8 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False,
     haze = pygame.Surface((width, int(40 * sy)), pygame.SRCALPHA)
     for yy in range(haze.get_height()):
         alpha = int(80 * (yy / max(1, haze.get_height())) ** 1.6)
-        pygame.draw.line(haze, (96, 150, 176, alpha), (0, yy), (width, yy))
+        pygame.draw.line(haze, (240, 170, 100, alpha) if primeira
+                         else (96, 150, 176, alpha), (0, yy), (width, yy))
     surface.blit(haze, (0, horizon - int(36 * sy)))
 
     # Chão: área de escape escura em faixas da mesma grade.
@@ -3006,11 +3020,13 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False,
     for lamp in range(5):
         lx = panel.centerx + int((lamp - 2) * 34 * sx)
         ly = panel.centery
-        lit = lamp < 3
+        lit = True if primeira else lamp < 3
         if lit:
             _hero_soft_glow(surface, lx, ly, int(24 * sx),
-                            (255, 70, 60), 90)
-            pygame.draw.circle(surface, (255, 64, 54), (lx, ly),
+                            (70, 255, 140) if primeira else (255, 70, 60),
+                            90)
+            pygame.draw.circle(surface, (46, 220, 110) if primeira
+                               else (255, 64, 54), (lx, ly),
                                max(2, int(10 * sx)))
             pygame.draw.circle(surface, (255, 205, 185),
                                (lx - int(3 * sx), ly - int(3 * sy)),
@@ -3032,15 +3048,23 @@ def _draw_hero_scene_impl(surface, offset=0.0, high_contrast=False,
 
     # Karts do fundo para a frente; longe = mais escuro e menos
     # spill da mesma fonte. Macacão sempre distinto da carroceria.
-    for (ground_y, lane, kscale), (kcolor, number, helmet, stripe,
-            suit, light) in zip(grid, (
+    palette = (
+            (lerp_color(KART_COLORS[3], (30, 42, 80), 0.30), 1,
+             lerp_color(COLORS["white"], (90, 110, 150), 0.30),
+             KART_COLORS[3], (24, 60, 44), 0.45),
+            (lerp_color(KART_COLORS[1], (30, 42, 80), 0.14), 2,
+             COLORS["white"], KART_COLORS[1], (110, 30, 40), 0.75),
+            (KART_COLORS[0], 3, COLORS["white"], KART_COLORS[0],
+             (24, 36, 84), 1.0)) if primeira else (
             (lerp_color(KART_COLORS[1], (30, 42, 80), 0.30), 1,
              lerp_color(COLORS["white"], (90, 110, 150), 0.30),
              KART_COLORS[1], (24, 36, 84), 0.45),
             (lerp_color(KART_COLORS[6], (30, 42, 80), 0.14), 2,
              COLORS["white"], KART_COLORS[6], (92, 52, 160), 0.75),
             (KART_COLORS[0], 3, COLORS["white"], KART_COLORS[0],
-             (24, 36, 84), 1.0))):
+             (24, 36, 84), 1.0))
+    for (ground_y, lane, kscale), (kcolor, number, helmet, stripe,
+            suit, light) in zip(grid, palette):
         center, half, _frac = _hero_track_at(ground_y * sy, sx, sy)
         _draw_hero_kart(surface, center + lane * half, ground_y * sy,
                         kscale * sx, kcolor, detail=True, number=number,

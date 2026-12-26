@@ -160,7 +160,7 @@ class DesignV10Test(unittest.TestCase):
         game = game_module.Game(smoke=True)
         try:
             bar = game._draw_command_bar(
-                [("← →", "Escolher", False),
+                [("Setas", "Escolher", False),
                  ("Enter", "Confirmar", False),
                  ("F3", "Repetir", False)],
                 y=652, uniform=True, label_size=54, key_height=56,
@@ -170,7 +170,7 @@ class DesignV10Test(unittest.TestCase):
             label_font = game._font(54, bold=False)
             key_font = game._font(max(27, int(56 * 0.80)))
             widths = []
-            for key, label in (("← →", "Escolher"),
+            for key, label in (("Setas", "Escolher"),
                                ("Enter", "Confirmar"),
                                ("F3", "Repetir")):
                 key_w = max(56, key_font.size(key)[0] + 20)
