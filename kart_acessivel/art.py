@@ -188,14 +188,14 @@ LOGO_MIN_SLOGAN_SIZE = 50
 TRACK_THEMES = [
     {  # Vale do Eco: dia verde entre colinas
         "name": "Vale do Eco",
-        "sky_top": (52, 130, 215), "sky_bottom": (175, 225, 250),
+        "sky_top": (22, 70, 138), "sky_bottom": (138, 198, 224),  # v14 marinho/ciano do hero
         "sun": (255, 235, 130), "sun_y": 86,
-        "mountain": (86, 135, 110), "hill": (58, 150, 76),
-        "grass": ((76, 172, 76), (60, 150, 64)),
-        "dirt": ((152, 112, 72), (138, 100, 64)),
+        "mountain": (48, 102, 104), "hill": (38, 114, 78),
+        "grass": ((50, 138, 82), (40, 116, 68)),
+        "dirt": ((132, 102, 70), (118, 90, 60)),
         "asphalt": ((62, 64, 74), (50, 52, 62)),
         "rumble": ((235, 55, 55), (245, 245, 245)),
-        "accent": (255, 196, 0), "fog": (175, 225, 250),
+        "accent": (255, 196, 0), "fog": (146, 198, 220),
         "scenery": "tree", "sea": None,
     },
     {  # Serra da Neblina: entardecer roxo na montanha
