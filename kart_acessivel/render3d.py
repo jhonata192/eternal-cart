@@ -126,16 +126,17 @@ _FALLBACK_KART_COLORS = [
     (40, 200, 90), (255, 90, 180), (250, 210, 40), (0, 200, 190),
     (240, 240, 240), (120, 200, 60),
 ]
-_FALLBACK_THEME = {
+_FALLBACK_THEME = {  # v15: mesma noite de corrida do menu/hero
     "name": "Vale do Eco",
-    "sky_top": (22, 70, 138), "sky_bottom": (138, 198, 224),  # v14 marinho/ciano do hero
-    "sun": (255, 235, 130), "sun_y": 86,
-    "mountain": (48, 102, 104), "hill": (38, 114, 78),
-    "grass": ((50, 138, 82), (40, 116, 68)),
-    "dirt": ((132, 102, 70), (118, 90, 60)),
-    "asphalt": ((62, 64, 74), (50, 52, 62)),
-    "rumble": ((235, 55, 55), (245, 245, 245)),
-    "accent": (255, 196, 0), "fog": (146, 198, 220),
+    "sky_top": (5, 11, 36), "sky_bottom": (26, 78, 112),
+    "sun": (232, 240, 255), "sun_y": 212,
+    "mountain": (17, 46, 68), "hill": (22, 74, 62),
+    "grass": ((32, 96, 70), (24, 80, 58)),
+    "dirt": ((78, 66, 50), (66, 55, 42)),
+    "asphalt": ((46, 50, 64), (37, 41, 55)),
+    "rumble": ((214, 64, 64), (232, 238, 244)),
+    "accent": (255, 196, 0), "fog": (30, 68, 94),
+    "edge_light": (0, 186, 255), "mood": "vale",
     "scenery": "tree", "sea": None,
 }
 
@@ -1064,7 +1065,7 @@ def build_item_box_mesh(detail=True):
 def _tree(b, detail):
     b.cylinder((0, 1.1, 0), 0.27, 2.2, (105, 72, 42), "tronco",
                segments=7 if detail else 5, radius_top=0.15)
-    greens = [(44, 140, 62), (56, 162, 72), (38, 124, 56)]
+    greens = [(24, 96, 66), (32, 116, 74), (20, 84, 58)]  # v15 noite
     if detail:
         b.icosahedron((0, 3.5, 0), 1.75, greens[0], "copa",
                       scale=(1.12, 1.0, 1.12))
@@ -1083,8 +1084,11 @@ def _pine(b, detail):
     layers = ((2.0, 2.2, 2.4), (1.55, 3.6, 2.2), (1.05, 4.9, 2.0)) \
         if detail else ((1.9, 3.2, 4.6),)
     for i, (radius, y, height) in enumerate(layers):
-        b.cone((0, y, 0), radius, height, _shade((34, 110, 58),
+        b.cone((0, y, 0), radius, height, _shade((22, 82, 62),
                1.0 + i * 0.16), "copa", segments=9 if detail else 7)
+    # Neve no topo (Serra): cone claro pequeno, assinatura da pista.
+    b.cone((0, 5.55 if detail else 5.15, 0), 0.42, 0.85,
+           (232, 238, 250), "neve", segments=8)
 
 
 def _palm(b, detail):
@@ -1102,20 +1106,24 @@ def _palm(b, detail):
         angle = math.tau * i / fronds
         direction = (math.cos(angle), -0.52, math.sin(angle))
         center = _add(top, _scale(_norm(direction), 1.2))
-        b.cone(center, 0.5, 2.6, (42, 160, 78), "folha",
+        b.cone(center, 0.5, 2.6, (26, 112, 70), "folha",
                axis=direction, segments=5)
     b.octahedron(_add(top, (0, -0.25, 0)), 0.32, (130, 90, 45), "coco")
 
 
 def _lamp(b, detail):
-    b.cylinder((0, 0.25, 0), 0.3, 0.5, (70, 74, 84), "base", segments=8)
-    b.cylinder((0, 2.6, 0), 0.11, 4.8, (70, 74, 84), "poste",
+    """Refletor de circuito (v15): poste alto, cabeca com 3 lampadas
+    emissivas e filete ciano — a fonte de luz do hero, na pista."""
+    b.cylinder((0, 0.25, 0), 0.32, 0.5, (52, 60, 78), "base", segments=8)
+    b.cylinder((0, 3.1, 0), 0.11, 5.8, (52, 60, 78), "poste",
                segments=7 if detail else 5)
-    b.box((0.55, 5.0, 0), (1.25, 0.12, 0.12), (70, 74, 84), "braco")
-    b.sphere((1.15, 4.85, 0), 0.3, (255, 240, 170), "luminaria",
-             segments=7 if detail else 6, rings=4)
-    b.cone((1.15, 5.22, 0), 0.42, 0.3, (50, 54, 64), "chapeu",
-           segments=8)
+    b.box((0.62, 6.0, 0), (1.4, 0.13, 0.13), (52, 60, 78), "braco")
+    b.box((1.32, 5.92, 0), (0.78, 0.42, 0.2), (24, 30, 48), "cabeca",
+          pitch=0.5)
+    for dx in (-0.24, 0.0, 0.24):
+        b.sphere((1.32 + dx, 5.8, -0.13), 0.13, (255, 242, 190),
+                 "luminaria", segments=6, rings=3)
+    b.box((0, 4.4, 0), (0.3, 0.1, 0.3), (0, 186, 255), "neon")
 
 
 def _sign(b, detail, direction=1):
@@ -1160,10 +1168,10 @@ def _rock(b, detail):
 
 
 def _bush(b, detail):
-    b.icosahedron((0, 0.6, 0), 0.95, (52, 150, 70), "arbusto",
+    b.icosahedron((0, 0.6, 0), 0.95, (28, 104, 64), "arbusto",
                   scale=(1.25, 0.75, 1.05))
     if detail:
-        b.icosahedron((0.8, 0.45, 0.3), 0.62, (64, 168, 80), "arbusto",
+        b.icosahedron((0.8, 0.45, 0.3), 0.62, (36, 122, 72), "arbusto",
                       scale=(1.1, 0.75, 1.0))
 
 
@@ -1192,6 +1200,9 @@ def _lighthouse(b, detail):
                segments=10 if detail else 8)
     b.cone((0, y + 2.05, 0), 1.05, 1.0, (200, 45, 45), "telhado",
            segments=10 if detail else 8)
+    # Feixe de luz emissivo varrendo o mar (assinatura do Farol).
+    b.cone((4.6, y + 1.05, 0), 1.5, 9.0, (255, 236, 170), "feixe",
+           axis=(1, -0.06, 0), segments=8)
 
 
 def _gantry_banner(b):
@@ -1242,10 +1253,48 @@ def _gantry(b, detail, banner=True):
         _gantry_banner(b)
 
 
+def _banner(b, detail):
+    """Banner vertical de circuito: poste, faixa na cor da marca,
+    quadriculado no pe e filete dourado (arte, nao caixa vazia)."""
+    b.cylinder((0, 2.2, 0), 0.09, 4.4, (52, 60, 78), "poste", segments=6)
+    b.box((0.62, 3.35, 0), (1.15, 2.5, 0.08), (14, 30, 74), "banner")
+    b.box((0.62, 4.42, 0), (1.15, 0.34, 0.1), (255, 196, 0), "neon")
+    b.box((0.62, 3.62, -0.06), (0.8, 0.5, 0.04), (0, 186, 255), "neon")
+    for i in range(4):
+        for row in range(2):
+            color = (248, 248, 250) if (i + row) % 2 == 0 else (14, 14, 20)
+            b.box((0.2 + i * 0.28, 2.32 + row * 0.28, -0.06),
+                  (0.26, 0.26, 0.04), color, "quadriculado")
+
+
+def _grandstand(b, detail):
+    """Arquibancada: degraus, cobertura, filete neon e publico
+    pontilhado nas cores dos karts."""
+    for i in range(4):
+        b.box((0, 0.5 + i * 0.85, -i * 0.9), (11.0, 0.85, 1.1),
+              _shade((44, 56, 88), 1.0 + i * 0.12), "degrau")
+    for side in (-1, 1):
+        b.cylinder((side * 5.2, 2.6, -2.4), 0.14, 5.2, (52, 60, 78),
+                   "poste", segments=6)
+    b.box((0, 5.45, -2.2), (11.6, 0.22, 3.6), (18, 28, 58), "cobertura",
+          pitch=0.16)
+    b.box((0, 5.28, -0.55), (11.6, 0.16, 0.1), (0, 186, 255), "neon")
+    crowd = [(235, 55, 55), (255, 196, 0), (0, 186, 255),
+             (255, 90, 180), (240, 240, 240), (40, 200, 90)]
+    for row in range(4):
+        for i in range(14):
+            if (i * 7 + row * 3) % 5 == 0:
+                continue
+            b.box((-4.9 + i * 0.75, 1.12 + row * 0.85, -row * 0.9),
+                  (0.42, 0.5, 0.3), crowd[(i + row * 2) % len(crowd)],
+                  "publico")
+
+
 _SCENERY_BUILDERS = {
     "tree": _tree, "pine": _pine, "palm": _palm, "lamp": _lamp,
     "rock": _rock, "bush": _bush, "tires": _tires,
     "lighthouse": _lighthouse, "gantry": _gantry,
+    "banner": _banner, "grandstand": _grandstand,
     # Partes do pórtico p/ o renderizador ordenar faixa após estrutura.
     "gantry-frame": lambda b, detail: _gantry(b, detail, banner=False),
     "gantry-banner": lambda b, detail: _gantry_banner(b),
@@ -1851,40 +1900,37 @@ def _normalize_view(view, race, track, track_index, player_id):
 # ---------------------------------------------------------------------------
 
 def _theme_light(theme):
-    """Luz por tema: direção do sol, ambiente, difusa, tinta e névoa.
+    """Luz v15: noite de corrida nas tres pistas, como o menu.
 
-    Antes a mesma luz diurna valia para as três pistas: a Serra
-    noturna tinha pista de meio-dia e a névoa do fundo virava lava.
-    ``sun_y`` do tema (86 dia / 190 pôr do sol / 205 noite) manda.
+    O menu/hero e marinho/ciano/dourado sob refletor; a corrida
+    diurna generica quebrava a identidade (bloqueante v14). Agora
+    cada pista e uma noite propria: Vale ciano sob refletores,
+    Serra roxa de lua/neblina, Farol costeira com mar escuro.
+    Ambiente suficiente para o kart nao virar blob, tinta e nevoa
+    na cor do tema, nunca lava nem meio-dia.
     """
-    sun_y = _finite(theme.get("sun_y"), 86)
     name = str(theme.get("name", "")).lower()
-    if sun_y >= 198 or "serra" in name or "neblina" in name:
-        # Entardecer/noite na montanha: ambiente baixo e frio, sol
-        # rasante quente, névoa roxa contida (não lava o fundo).
-        return {"sun_dir": _norm((-0.72, 0.30, 0.42)),
-                "ambient": 0.40, "diffuse": 0.52,
-                "tint": (0.86, 0.82, 1.02),
-                "fog_start": 55.0, "fog_max": 0.72,
-                "fog_color": _blend(theme.get("fog", (200, 160, 170)),
-                                    theme.get("sky_top", (48, 44, 105)),
-                                    0.35),
+    mood = str(theme.get("mood", "")).lower()
+    if mood == "serra" or "serra" in name or "neblina" in name:
+        return {"sun_dir": _norm((-0.72, 0.42, 0.42)),
+                "ambient": 0.52, "diffuse": 0.46,
+                "tint": (0.92, 0.88, 1.06),
+                "fog_start": 60.0, "fog_max": 0.78,
+                "fog_color": theme.get("fog", (66, 54, 98)),
                 "night": True}
-    if sun_y >= 150 or theme.get("sea"):
-        # Pôr do sol à beira-mar: luz quente e baixa, névoa dourada.
-        return {"sun_dir": _norm((-0.66, 0.42, 0.40)),
-                "ambient": 0.46, "diffuse": 0.56,
-                "tint": (1.05, 0.94, 0.82),
-                "fog_start": 70.0, "fog_max": 0.78,
-                "fog_color": theme.get("fog", (255, 210, 160)),
-                "night": False}
-    return {"sun_dir": _norm(_SUN_DIR),
-            "ambient": 0.58, "diffuse": 0.52,
-            "tint": (1.0, 1.0, 1.0),
-            "fog_start": 80.0, "fog_max": 0.85,
-            "fog_color": theme.get("fog", theme.get("sky_bottom",
-                                                     (175, 225, 250))),
-            "night": False}
+    if mood == "farol" or theme.get("sea"):
+        return {"sun_dir": _norm((-0.66, 0.5, 0.4)),
+                "ambient": 0.54, "diffuse": 0.48,
+                "tint": (0.94, 1.0, 1.08),
+                "fog_start": 70.0, "fog_max": 0.8,
+                "fog_color": theme.get("fog", (32, 76, 106)),
+                "night": True}
+    return {"sun_dir": _norm((-0.5, 0.72, 0.4)),
+            "ambient": 0.56, "diffuse": 0.48,
+            "tint": (0.92, 1.0, 1.08),
+            "fog_start": 75.0, "fog_max": 0.82,
+            "fog_color": theme.get("fog", (30, 68, 94)),
+            "night": True}
 
 
 # v14: capacete/lanterna/faixa do pneu emissivos — a identidade
@@ -1893,7 +1939,8 @@ def _theme_light(theme):
 _EMISSIVE_MATERIALS = frozenset(
     ("placa-numero", "numero", "placa", "seta", "filete",
      "quadriculado", "quadriculado-claro", "capacete", "lanterna",
-     "pneu-faixa", "capacete-padrao"))
+     "pneu-faixa", "capacete-padrao", "luminaria", "feixe",
+     "neon", "fruta", "lampada"))
 
 
 class _FaceBatch:
@@ -2383,47 +2430,46 @@ class Renderer3D:
         pygame.draw.rect(surface, ground,
                          (0, int(horizon), width,
                           height - int(horizon) + 2))
-        # Sol (ou lua, na Serra noturna) com paralaxe do rumo.
-        sun_x = width * 0.78 - parallax * 0.35
+        # v15: lua nas tres pistas (noite de corrida do menu),
+        # crescente com brilho, estrelas e brilho de horizonte na
+        # cor de destaque da pista — nunca sol de meio-dia.
+        sun_x = width * 0.66 - parallax * 0.35
         sun_x = ((sun_x + width * 0.3) % (width * 1.6)) - width * 0.3
-        if light["night"]:
-            moon_y = horizon - height * 0.30
-            radius = max(30, height // 9)
-            surface.blit(self._sun_glow(pygame, radius, (190, 200, 235)),
-                         (sun_x - radius, moon_y - radius))
-            pygame.draw.circle(surface, (232, 236, 248),
-                               (int(sun_x), int(moon_y)),
-                               max(11, height // 34))
-            pygame.draw.circle(surface, (205, 212, 232),
-                               (int(sun_x) + 6, int(moon_y) - 4),
-                               max(3, height // 110))
-            for frac_x, frac_y in _STARS:
-                x = (frac_x * (width + 200) - parallax * 0.2) \
-                    % (width + 200) - 100
-                y = frac_y * max(30.0, horizon - height * 0.22)
-                pygame.draw.circle(surface, (235, 238, 255),
-                                   (int(x), int(y)), 1)
-        else:
-            sun_y = horizon - height * 0.34 \
-                + _finite(theme.get("sun_y"), 90) * height / 720.0
-            radius = max(46, height // 7)
-            surface.blit(self._sun_glow(pygame, radius, theme["sun"]),
-                         (sun_x - radius, sun_y - radius))
-            pygame.draw.circle(surface, theme["sun"],
-                               (int(sun_x), int(sun_y)),
-                               max(14, height // 22))
-            pygame.draw.circle(surface, _blend(theme["sun"],
-                                               (255, 255, 255), 0.45),
-                               (int(sun_x), int(sun_y)),
-                               max(9, height // 34))
-        # Nuvens com paralaxe e deriva lenta (escuras à noite).
+        moon_y = horizon - height * 0.40
+        radius = max(34, height // 8)
+        surface.blit(self._sun_glow(pygame, radius, (170, 200, 240)),
+                     (sun_x - radius, moon_y - radius))
+        moon_r = max(15, height // 26)
+        pygame.draw.circle(surface, (238, 243, 255),
+                           (int(sun_x), int(moon_y)), moon_r)
+        pygame.draw.circle(surface, (206, 216, 238),
+                           (int(sun_x) - moon_r // 3,
+                            int(moon_y) + moon_r // 4),
+                           max(3, moon_r // 4))
+        pygame.draw.circle(surface, (218, 226, 244),
+                           (int(sun_x) + moon_r // 3,
+                            int(moon_y) - moon_r // 3),
+                           max(2, moon_r // 6))
+        for index, (frac_x, frac_y) in enumerate(_STARS):
+            x = (frac_x * (width + 200) - parallax * 0.2) \
+                % (width + 200) - 100
+            y = frac_y * max(30.0, horizon - height * 0.20)
+            twinkle = 1 if (index % 5 or reduce_motion) else 2
+            pygame.draw.circle(surface, (225, 235, 255),
+                               (int(x), int(y)), twinkle)
+        # Brilho do circuito no horizonte (refletores da pista).
+        accent = theme.get("accent", (255, 196, 0))
+        glow_h = max(18, int(height * 0.07))
+        glow = pygame.Surface((width, glow_h), pygame.SRCALPHA)
+        for i in range(glow_h):
+            alpha = int(64 * (i / max(1, glow_h - 1)) ** 2)
+            pygame.draw.line(glow, tuple(accent) + (alpha,),
+                             (0, i), (width, i))
+        surface.blit(glow, (0, int(horizon - glow_h)))
+        # Nuvens silhueta noturna com filete de luz da lua.
         drift = 0.0 if reduce_motion else now * 3.0
-        if light["night"]:
-            cloud_color = (96, 88, 128)
-        elif _finite(theme.get("sun_y")) < 170:
-            cloud_color = (255, 255, 255)
-        else:
-            cloud_color = (255, 222, 200)
+        cloud_color = _blend(theme["sky_top"], theme["sky_bottom"], 0.55)
+        cloud_rim = _blend(theme["sky_bottom"], (200, 220, 255), 0.35)
         for frac_x, frac_y, cloud_scale in _CLOUDS:
             base_x = frac_x * (width + 320)
             cloud_y = horizon - height * frac_y
@@ -2431,6 +2477,11 @@ class Renderer3D:
             x = (base_x - drift - parallax * 0.45) % (width + 320) - 160
             for dx, dy, radius in ((0, 0, 34), (38, 7, 27), (-38, 9, 24),
                                    (13, -14, 26)):
+                pygame.draw.ellipse(
+                    surface, cloud_rim,
+                    (x + (dx - radius) * scale,
+                     cloud_y + (dy - radius * 0.55 - 2.5) * scale,
+                     radius * 2 * scale, radius * 1.1 * scale))
                 pygame.draw.ellipse(
                     surface, cloud_color,
                     (x + (dx - radius) * scale, cloud_y + (dy - radius * 0.55)
@@ -2463,6 +2514,51 @@ class Renderer3D:
                 x += 42.0
             points.append((width + 20, horizon + height * 0.09))
             pygame.draw.polygon(surface, color, points)
+        # Arte de horizonte por pista (v15): fileira de silhuetas
+        # (arvores/pinheiros/palmeiras) com paralaxe, neve nos
+        # picos da Serra e reflexo da lua no mar do Farol.
+        mood = str(theme.get("mood", "")).lower()
+        sil = _shade(theme.get("hill", (20, 60, 52)), 0.55)
+        step = max(46, width // 16)
+        base_y = horizon + height * 0.035
+        for i in range(-1, width // step + 2):
+            cx = i * step - (parallax * 0.85) % step + step // 2
+            hgt = height * (0.055 + 0.03 * ((i * 37) % 5) / 4)
+            if mood == "serra":
+                pygame.draw.polygon(surface, sil, [
+                    (cx - step * 0.30, base_y), (cx, base_y - hgt),
+                    (cx + step * 0.30, base_y)])
+                pygame.draw.polygon(surface, (226, 232, 248), [
+                    (cx - step * 0.10, base_y - hgt * 0.68),
+                    (cx, base_y - hgt),
+                    (cx + step * 0.10, base_y - hgt * 0.68)])
+            elif mood == "farol":
+                pygame.draw.line(surface, sil, (cx, base_y),
+                                 (cx + step * 0.12, base_y - hgt),
+                                 max(2, width // 340))
+                top_x, top_y = cx + step * 0.12, base_y - hgt
+                for ang in (-1.15, -0.7, -0.3, 0.3, 0.7, 1.15):
+                    mid = (top_x + math.sin(ang) * step * 0.30,
+                           top_y - hgt * 0.22 + abs(ang) * hgt * 0.10)
+                    end = (top_x + math.sin(ang) * step * 0.48,
+                           top_y + abs(ang) * hgt * 0.30)
+                    pygame.draw.lines(surface, sil, False,
+                                      [(top_x, top_y), mid, end],
+                                      max(2, width // 420))
+            else:
+                pygame.draw.circle(surface, sil,
+                                   (int(cx), int(base_y - hgt * 0.62)),
+                                   int(hgt * 0.46))
+                pygame.draw.rect(surface, sil,
+                                 (cx - 2, base_y - hgt * 0.35, 4,
+                                  hgt * 0.35))
+        if theme.get("sea"):
+            for i in range(9):
+                yy = horizon + 4 + i * max(3, int(height * 0.008))
+                seg = 26 - i * 2
+                xx = sun_x + ((i * 53) % 41) - 20
+                pygame.draw.line(surface, (190, 220, 245),
+                                 (xx - seg, yy), (xx + seg, yy), 2)
         # Faixa de névoa sobre o horizonte: funde silhueta, mar e a
         # borda do terreno 3D numa transição só.
         fog_h = max(14, int(height * 0.055))
@@ -2556,6 +2652,20 @@ class Renderer3D:
                     [near[strip], far[strip],
                      far[strip_next], near[strip_next]], color,
                     cull=False, depth_bias=bias)
+            # Luzes de borda (v15): filete luminoso ciano/dourado
+            # fora da zebra, tracejado por segmento — a assinatura
+            # neon do menu dentro da corrida e guia de curva a noite.
+            if frame.offset < 150.0 and phase == 0:
+                edge = theme.get("edge_light", (0, 186, 255))
+                for side in (-1, 1):
+                    inner = side * 7.62
+                    outer = side * 7.86
+                    batch.add_world_polygon([
+                        frames[i].point(inner, 0.02),
+                        frames[i + 1].point(inner, 0.02),
+                        frames[i + 1].point(outer, 0.02),
+                        frames[i].point(outer, 0.02)],
+                        edge, depth_bias=-0.46, emissive=True)
             # Faixas tracejadas (só onde ainda têm tamanho na tela).
             if -6.0 < frame.offset < 95.0 \
                     and int(frame.distance // 9) % 2 == 0:
@@ -2702,6 +2812,18 @@ class Renderer3D:
                 placements.append((rel, "tires",
                                    -math.copysign(9.8, curve_here), 0.0,
                                    1.0, 1))
+            # Banner de circuito e arquibancada (v15): arte de
+            # pista de verdade, nao so vegetacao repetida.
+            if slot % 5 == 3:
+                placements.append(
+                    (rel + spacing * 0.28, "banner",
+                     land_lateral("banner", -side * 10.4),
+                     0.0 if side > 0 else math.pi, 1.15, 1))
+            if slot % 16 == 9:
+                placements.append(
+                    (rel, "grandstand",
+                     land_lateral("grandstand", side * 21.0),
+                     math.pi if side > 0 else 0.0, 1.25, 1))
             # Farol à beira-mar, um a cada ~720 m, sobre rocha no mar.
             if sea and world % 720.0 < spacing:
                 placements.append((rel, "lighthouse", -27.0, 0.4, 1.5, 1))
@@ -2712,13 +2834,15 @@ class Renderer3D:
         for rel, kind, lateral, yaw, scale, direction in placements:
             if len(placed) >= quality["max_scenery"]:
                 break
-            if rel > 190.0 and kind in ("bush", "rock", "lamp", "tires"):
+            if rel > 190.0 and kind in ("bush", "rock", "lamp", "tires",
+                                        "banner"):
                 continue  # detalhe pequeno demais no fundo
             # Corredor da câmera: objeto perto e na lateral da câmera
             # (jogador fora da pista) sai da frente em vez de tapar a
             # tela. Placa/pneus/poste são baixos e ficam.
             if -12.0 < rel < 9.0 and kind in (
-                    "tree", "pine", "palm", "bush", "rock") \
+                    "tree", "pine", "palm", "bush", "rock", "banner",
+                    "grandstand") \
                     and abs(lateral - camera_lateral) < 8.5:
                 continue
             if -8.0 < rel < 3.0 and kind in ("lamp", "tires") \
