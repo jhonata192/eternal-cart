@@ -6327,11 +6327,18 @@ class Game:
             if str(key) == "← →":
                 key_w = max(key_w, 92)
             widths.append(key_w + gap_key + label_font.size(label)[0])
+        gaps = None
         if uniform and len(commands) > 1:
             # Grade: margens laterais iguais às da tela (36) e
-            # espaçamentos iguais entre os comandos.
-            gap_cmd = max(24, (952 - sum(widths)) // (len(commands) - 1))
-        total = sum(widths) + gap_cmd * (len(commands) - 1)
+            # espaçamentos iguais entre os comandos; o resto da
+            # divisao vai para o ultimo vao, para a barra fechar
+            # exatamente em 952 (margens 36/36 em qualquer fonte).
+            rest = 952 - sum(widths)
+            gap_cmd = max(24, rest // (len(commands) - 1))
+            gaps = [gap_cmd] * (len(commands) - 1)
+            gaps[-1] += rest - gap_cmd * (len(commands) - 1)
+        total = sum(widths) + (sum(gaps) if gaps
+                               else gap_cmd * (len(commands) - 1))
         if total > 960 and label_size < 50:
             gap_cmd = 18
             total = sum(widths) + gap_cmd * (len(commands) - 1)
@@ -6354,14 +6361,16 @@ class Game:
                 pygame.transform.smoothscale(bg, (total + 56, bar_h)),
                 (bar.x - 28, y))
         x = bar.x
-        for (key, label, accent), width in zip(commands, widths):
+        for index, ((key, label, accent), width) in enumerate(
+                zip(commands, widths)):
             key_w = self._draw_keycap(
                 x, y + (bar_h - key_height) // 2, key,
                 accent=accent and not uniform, height=key_height)
             label_y = y + bar_h // 2 - label_font.get_height() // 2
             self._draw_text(label, label_y, label_font,
                             (255, 255, 255), x=x + key_w + gap_key)
-            x += width + gap_cmd
+            x += width + (gaps[index] if gaps and index < len(gaps)
+                          else gap_cmd)
         return bar
 
     def _draw_hint(self, text, y=None):

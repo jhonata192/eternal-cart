@@ -178,7 +178,7 @@ class DesignV10Test(unittest.TestCase):
                     key_w = max(key_w, 92)
                 widths.append(key_w + 12 + label_font.size(label)[0])
             gaps = (952 - sum(widths)) // 2
-            self.assertEqual(gaps, 94)
+            self.assertEqual(gaps, 75)  # v14: tecla Setas
             # Selo y 440-476, anel a partir de 482: folga de 6 px.
             card_y, seal_h = 492, 36
             seal_bottom = card_y - 52 + seal_h
