@@ -6338,7 +6338,10 @@ class Game:
         bar_h = key_height if label_size >= 50 else (60 if slim else 62)
         if y is None:
             y = WINDOW_SIZE[1] - 24 - bar_h
-        bar = pygame.Rect(512 - total // 2, y, total, bar_h)
+        # Grade uniforme comeca exatamente na margem da tela (36),
+        # sem depender da paridade das larguras (v14: "Setas").
+        bar = pygame.Rect(36 if uniform else 512 - total // 2,
+                          y, total, bar_h)
         if label_size < 50:
             ss = 3
             bg = pygame.Surface(((total + 56) * ss, bar_h * ss),
