@@ -1975,7 +1975,9 @@ def _theme_light(theme):
         return {"sun_dir": _norm((-0.72, 0.42, 0.42)),
                 "ambient": 0.43, "diffuse": 0.44,
                 "tint": (0.92, 0.88, 1.06),
-                "fog_start": 60.0, "fog_max": 0.78,
+                # v16: neblina de verdade — comeca mais perto e
+                # fecha mais; na v15 a Serra lia como noite limpa.
+                "fog_start": 42.0, "fog_max": 0.86,
                 "fog_color": theme.get("fog", (66, 54, 98)),
                 "night": True}
     if mood == "farol" or theme.get("sea"):
@@ -2495,11 +2497,15 @@ class Renderer3D:
         # cor de destaque da pista — nunca sol de meio-dia.
         sun_x = width * 0.66 - parallax * 0.35
         sun_x = ((sun_x + width * 0.3) % (width * 1.6)) - width * 0.3
-        moon_y = horizon - height * 0.27
+        # v16: lua abaixo do HUD (na v15 ficava atras da faixa
+        # superior) e maior na Serra, onde ela e a identidade.
+        mood = str(theme.get("mood", "")).lower()
+        moon_y = horizon - height * (0.205 if mood == "serra" else 0.225)
         radius = max(34, height // 8)
         surface.blit(self._sun_glow(pygame, radius, (170, 200, 240)),
                      (sun_x - radius, moon_y - radius))
-        moon_r = max(15, height // 26)
+        moon_r = max(15, height // 17 if mood == "serra"
+                     else height // 24)
         pygame.draw.circle(surface, (238, 243, 255),
                            (int(sun_x), int(moon_y)), moon_r)
         pygame.draw.circle(surface, (206, 216, 238),
@@ -2619,6 +2625,71 @@ class Renderer3D:
                 xx = sun_x + ((i * 53) % 41) - 20
                 pygame.draw.line(surface, (190, 220, 245),
                                  (xx - seg, yy), (xx + seg, yy), 2)
+        # Identidade de pista no horizonte (v16): o juiz nao via
+        # farol no Farol nem neblina na Serra — o farol 3D so
+        # aparecia a cada ~720 m e a nevoa era so cor de fundo.
+        if mood == "farol":
+            # Farol listrado sobre rocha, a esquerda sobre o mar,
+            # com feixe varrendo — presente em qualquer trecho.
+            lx = width * 0.17 - parallax * 0.18
+            lx = max(width * 0.08, min(width * 0.30, lx))
+            base_y = horizon + height * 0.045
+            tower_h = height * 0.235
+            tower_w = max(26.0, width * 0.034)
+            pygame.draw.ellipse(
+                surface, (24, 30, 44),
+                (lx - tower_w * 1.5, base_y - height * 0.018,
+                 tower_w * 3.0, height * 0.045))
+            stripes = ((238, 240, 244), (214, 52, 52)) * 2
+            for i, color in enumerate(stripes):
+                y1 = base_y - tower_h * i / 4
+                y0 = base_y - tower_h * (i + 1) / 4
+                w1 = tower_w * (1.0 - 0.10 * i)
+                w0 = tower_w * (1.0 - 0.10 * (i + 1))
+                pygame.draw.polygon(surface, color, [
+                    (lx - w1 / 2, y1), (lx + w1 / 2, y1),
+                    (lx + w0 / 2, y0), (lx - w0 / 2, y0)])
+            lamp_y = base_y - tower_h
+            pygame.draw.rect(surface, (34, 40, 58),
+                             (lx - tower_w * 0.42, lamp_y - height * 0.016,
+                              tower_w * 0.84, height * 0.016))
+            pygame.draw.rect(surface, (255, 240, 170),
+                             (lx - tower_w * 0.30, lamp_y - height * 0.042,
+                              tower_w * 0.60, height * 0.026))
+            pygame.draw.polygon(surface, (200, 45, 45), [
+                (lx - tower_w * 0.46, lamp_y - height * 0.042),
+                (lx + tower_w * 0.46, lamp_y - height * 0.042),
+                (lx, lamp_y - height * 0.075)])
+            sweep = 0.0 if reduce_motion else math.sin(now * 0.45)
+            beam = pygame.Surface((width, height), pygame.SRCALPHA)
+            tip_y = lamp_y - height * 0.03 + sweep * height * 0.05
+            pygame.draw.polygon(beam, (255, 236, 170, 52), [
+                (lx, lamp_y - height * 0.04),
+                (lx + width * 0.42, tip_y - height * 0.055),
+                (lx + width * 0.42, tip_y + height * 0.075)])
+            surface.blit(beam, (0, 0))
+            glow_r = int(height * 0.055)
+            surface.blit(self._sun_glow(pygame, glow_r, (255, 230, 150)),
+                         (lx - glow_r, lamp_y - height * 0.03 - glow_r))
+        elif mood == "serra":
+            # Bancos de neblina atravessando o horizonte, em
+            # camadas translucidas com deriva lenta.
+            fog_rgb = tuple(light["fog_color"])
+            drift_x = 0.0 if reduce_motion else now * 6.0
+            for layer, (dy, alpha, thick) in enumerate((
+                    (-0.030, 96, 0.050), (0.012, 122, 0.062),
+                    (0.058, 88, 0.075))):
+                bank = pygame.Surface((width, height), pygame.SRCALPHA)
+                cy = horizon + height * dy
+                offset = (drift_x * (layer + 1) * 0.6
+                          + parallax * 0.25) % (width * 0.5)
+                for k in range(-1, 4):
+                    cx = k * width * 0.5 - offset + width * 0.25
+                    pygame.draw.ellipse(
+                        bank, fog_rgb + (alpha,),
+                        (cx - width * 0.34, cy - height * thick / 2,
+                         width * 0.68, height * thick))
+                surface.blit(bank, (0, 0))
         # Faixa de névoa sobre o horizonte: funde silhueta, mar e a
         # borda do terreno 3D numa transição só.
         fog_h = max(14, int(height * 0.055))
@@ -2884,11 +2955,15 @@ class Renderer3D:
                     (rel, "grandstand",
                      land_lateral("grandstand", side * 21.0),
                      math.pi if side > 0 else 0.0, 1.25, 1))
-            # Farol à beira-mar, um a cada ~720 m, sobre rocha no mar.
-            if sea and world % 720.0 < spacing:
-                placements.append((rel, "lighthouse", -27.0, 0.4, 1.5, 1))
+            # Farol a beira-mar sobre rocha no mar (v16): um a
+            # cada ~360 m, mais perto e maior — a cada 720 m ele
+            # quase nunca estava no quadro e a pista nao tinha
+            # identidade. Prioridade no teto de cenario abaixo.
+            if sea and world % 360.0 < spacing:
+                placements.append((rel, "lighthouse", -24.0, 0.4, 1.9, 1))
 
-        placements.sort(key=lambda item: abs(item[0]))
+        placements.sort(key=lambda item: (item[1] != "lighthouse",
+                                          abs(item[0])))
         camera_lateral = player_lateral_m * 0.78
         placed = []
         for rel, kind, lateral, yaw, scale, direction in placements:

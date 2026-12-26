@@ -105,5 +105,22 @@ class KartIdentityV16Test(unittest.TestCase):
         self.assertNotIn("º {kart", source)
 
 
+class TrackIdentityV16Test(unittest.TestCase):
+    def test_serra_fog_is_stronger_than_other_tracks(self):
+        serra = render3d._theme_light(art.TRACK_THEMES[1])
+        vale = render3d._theme_light(art.TRACK_THEMES[0])
+        self.assertLess(serra["fog_start"], vale["fog_start"])
+        self.assertGreater(serra["fog_max"], vale["fog_max"])
+
+    def test_lighthouse_and_fog_banks_in_sky(self):
+        import inspect
+        sky = inspect.getsource(render3d.Renderer3D._draw_sky)
+        self.assertIn('mood == "farol"', sky)
+        self.assertIn('mood == "serra"', sky)
+        scenery = inspect.getsource(render3d.Renderer3D._add_scenery)
+        self.assertIn("world % 360.0", scenery)
+        self.assertNotIn("world % 720.0", scenery)
+
+
 if __name__ == "__main__":
     unittest.main()
