@@ -2462,7 +2462,7 @@ class Renderer3D:
         return glow
 
     def _draw_sky(self, pygame, surface, theme, camera, heading, now,
-                  reduce_motion, high_contrast):
+                  reduce_motion, high_contrast, player_distance=None):
         width, height = surface.get_size()
         light = _theme_light(theme)
         key = (width, height, theme.get("name"), high_contrast)
@@ -2632,7 +2632,11 @@ class Renderer3D:
         # Identidade de pista no horizonte (v16): o juiz nao via
         # farol no Farol nem neblina na Serra — o farol 3D so
         # aparecia a cada ~720 m e a nevoa era so cor de fundo.
-        if mood == "farol":
+        # Um farol so: o de horizonte some quando o farol 3D
+        # (a cada ~360 m) esta no quadro, senao sao duas torres.
+        phase = (player_distance % 360.0
+                 if player_distance is not None else 140.0)
+        if mood == "farol" and 80.0 < phase < 200.0:
             # Farol listrado sobre rocha, a esquerda sobre o mar,
             # com feixe varrendo — presente em qualquer trecho.
             lx = width * 0.30 - parallax * 0.18
@@ -3518,7 +3522,8 @@ class Renderer3D:
                        player_frame.heading
                        + math.atan2(target[0] - camera_pos[0],
                                     target[2] - camera_pos[2]),
-                       now, reduce_motion, high_contrast)
+                       now, reduce_motion, high_contrast,
+                       player_distance=player["distance"])
         light = _theme_light(theme_obj)
         if len(self._color_cache) > 8192:
             self._color_cache.clear()
