@@ -53,6 +53,7 @@ não gera essa mensagem.
 from __future__ import annotations
 
 import json
+import math
 import socket
 import threading
 import time
@@ -73,6 +74,15 @@ _SOCKET_TIMEOUT = 5.0
 _KEEPALIVE_SECONDS = 25.0
 # Teto do buffer de leitura sem quebra de linha (proteção básica).
 _MAX_BUFFER_BYTES = 1024 * 1024
+# Fila de mensagens: teto com descarte dos "state" mais antigos (o jogo
+# parado num menu não acumula estados a 20 Hz sem fim na memória).
+_MAX_QUEUE_MESSAGES = 600
+# Reconexão automática após queda (não após close()/leave proposital):
+# tenta com espera crescente até perto do fim da graça do servidor.
+_RECONNECT_MAX_SECONDS = 25.0
+# Ping de medição de latência durante a corrida (estados chegam a
+# 20 Hz, então o ping de ociosidade nunca dispararia sozinho).
+_LATENCY_PING_SECONDS = 2.0
 
 
 class NetError(Exception):
@@ -131,6 +141,15 @@ class NetClient:
         self.results = None
         self.server_version: int | None = None
         self.last_error: str | None = None
+        self.latency_ms: float | None = None   # RTT suavizado (EMA)
+        self.jitter_ms: float | None = None    # variação do RTT
+        self.reconnecting: bool = False
+        self.resume_token: str | None = None
+        self._host: str | None = None
+        self._port: int = DEFAULT_PORT
+        self._input_seq = 0
+        self._last_snapshot_seq: int | None = None
+        self._resume_result: bool | None = None
 
         self._socket: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -161,6 +180,14 @@ class NetClient:
         if not host:
             raise NetError(
                 "Informe o endereço do servidor para poder conectar.")
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            raise NetError("A porta do servidor deve ser um número.") from None
+        if not 1 <= port <= 65535:
+            raise NetError("A porta do servidor está fora do intervalo "
+                           "válido (1 a 65535).")
+        self._host, self._port = host, port
         if self.connected or self._socket is not None:
             self.close()
 
@@ -169,12 +196,15 @@ class NetClient:
         self._closing = False
         self._disconnect_notified = False
         self.server_version = None
+        self.resume_token = None
+        self.latency_ms = None
+        self.jitter_ms = None
         self._reset_room_state()
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(timeout)
         try:
-            sock.connect((host, int(port)))
+            sock.connect((host, port))
         except socket.gaierror:
             sock.close()
             raise NetError(
@@ -229,8 +259,17 @@ class NetClient:
         Não enfileira mensagem de ``disconnected``: quem chamou já sabe
         que fechou.
         """
+        # Saída proposital avisa o servidor ("leave") para liberar a
+        # vaga na hora; só queda sem aviso entra no período de graça
+        # de reconexão. Sem isso, fechar o jogo seguraria a sala.
+        if self.connected and self.room_code:
+            try:
+                self._send({"type": "leave"})
+            except NetError:
+                pass
         self._closing = True
         self.connected = False
+        self.reconnecting = False
         sock, self._socket = self._socket, None
         if sock is not None:
             try:
@@ -267,12 +306,17 @@ class NetClient:
         retirada com :meth:`poll` ou :meth:`wait_for`. A dificuldade é
         guardada na sala, mas não tem efeito na corrida online.
         """
+        try:
+            track_index = int(track_index)
+            laps = int(laps)
+        except (TypeError, ValueError):
+            raise NetError("Pista e voltas devem ser números.") from None
         self._send({
             "type": "create_room",
             "name": self._clean_name(name),
-            "track_index": int(track_index),
+            "track_index": track_index,
             "difficulty": str(difficulty),
-            "laps": int(laps),
+            "laps": laps,
             "version": PROTOCOL_VERSION,
         })
 
@@ -326,10 +370,14 @@ class NetClient:
             steer_value = float(steer)
         except (TypeError, ValueError):
             steer_value = 0.0
+        if not math.isfinite(steer_value):
+            steer_value = 0.0
         steer_value = max(-1.0, min(1.0, steer_value))
+        self._input_seq += 1
         try:
             self._send({
                 "type": "input",
+                "seq": self._input_seq,
                 "steer": steer_value,
                 "accelerate": bool(accelerate),
                 "brake": bool(brake),
@@ -342,7 +390,7 @@ class NetClient:
     def send_ping(self) -> None:
         """Envia um ``ping``; o servidor responde com ``pong``."""
         self._last_ping_at = time.monotonic()
-        self._send({"type": "ping"})
+        self._send({"type": "ping", "t": self._last_ping_at})
 
     def leave(self) -> None:
         """Sai da sala atual, mantendo a conexão aberta para outra sala.
@@ -355,6 +403,7 @@ class NetClient:
                 self._send({"type": "leave"})
             except NetError:
                 pass  # a queda será avisada pela thread receptora
+        self.resume_token = None
         self._reset_room_state()
 
     # ------------------------------------------------------------------
@@ -371,7 +420,24 @@ class NetClient:
         with self._condition:
             messages = list(self._queue)
             self._queue.clear()
-        return messages
+        # Coalesce estados atrasados: se o jogo ficou um tempo sem
+        # poll() (menu, fala longa), só o snapshot mais novo importa
+        # para dirigir — mas os eventos dos antigos (curva, item,
+        # posição) são preservados, na ordem, no estado que sobra.
+        coalesced: list[dict] = []
+        pending_events: list = []
+        for index, message in enumerate(messages):
+            if message.get("type") == "state" and any(
+                    m.get("type") == "state" for m in messages[index + 1:]):
+                pending_events.extend(message.get("events") or [])
+                continue
+            if message.get("type") == "state" and pending_events:
+                message = dict(message)
+                message["events"] = pending_events + list(
+                    message.get("events") or [])
+                pending_events = []
+            coalesced.append(message)
+        return coalesced
 
     def wait_for(self, types, timeout: float = 5.0) -> dict | None:
         """Espera até chegar uma mensagem de um dos ``types`` pedidos.
@@ -430,6 +496,7 @@ class NetClient:
         self.snapshot = None
         self.results = None
         self.last_error = None
+        self._last_snapshot_seq = None
 
     def _send(self, message: dict) -> None:
         """Envia uma mensagem JSON terminada em quebra de linha."""
@@ -449,37 +516,129 @@ class NetClient:
                     "Tente conectar de novo.") from None
 
     def _receive_loop(self, sock: socket.socket) -> None:
-        """Thread receptora: lê linhas JSON e enfileira cada mensagem."""
+        """Thread receptora: lê linhas JSON e enfileira cada mensagem.
+
+        Se a conexão cair sem ser proposital e houver vaga retomável
+        (sala + token), tenta reconectar sozinha com espera crescente
+        e enfileira ``reconnecting``/``reconnected`` para o jogo
+        anunciar por voz; ``disconnected`` só vem se a retomada
+        falhar de vez (graça expirada/servidor fora).
+        """
         buffer = b""
-        try:
-            while True:
-                try:
-                    chunk = sock.recv(65536)
-                except socket.timeout:
-                    if self._closing:
-                        break
-                    # Ping de manutenção: a sala de espera pode durar
-                    # minutos sem o jogador enviar nada.
-                    if (time.monotonic() - self._last_ping_at
-                            >= _KEEPALIVE_SECONDS):
-                        try:
-                            self.send_ping()
-                        except NetError:
-                            break
-                    continue
-                if not chunk:
-                    break  # servidor fechou a conexão
-                buffer += chunk
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    self._handle_line(line)
-                if len(buffer) > _MAX_BUFFER_BYTES:
-                    break  # servidor mandando lixo sem fim: desconecta.
-        except OSError:
-            pass  # queda de rede ou close() durante a leitura
-        finally:
-            if not self._closing:
+        while True:
+            try:
+                while True:
+                    try:
+                        chunk = sock.recv(65536)
+                    except socket.timeout:
+                        if self._closing:
+                            return
+                        if (time.monotonic() - self._last_ping_at
+                                >= _KEEPALIVE_SECONDS):
+                            try:
+                                self.send_ping()
+                            except NetError:
+                                raise ConnectionError from None
+                        continue
+                    if not chunk:
+                        break  # servidor fechou a conexão
+                    buffer += chunk
+                    while b"\n" in buffer:
+                        line, buffer = buffer.split(b"\n", 1)
+                        self._handle_line(line)
+                    if len(buffer) > _MAX_BUFFER_BYTES:
+                        break  # servidor mandando lixo sem fim
+            except (OSError, ConnectionError):
+                pass  # queda de rede ou close() durante a leitura
+            if self._closing:
+                return
+            buffer = b""
+            resumed = self._try_reconnect()
+            if resumed is None:
                 self._mark_disconnected()
+                return
+            sock, buffer = resumed
+
+    def _try_reconnect(self):
+        """Tenta retomar a vaga; devolve (socket, resto do buffer)."""
+        if not (self._host and self.room_code and self.player_id
+                and self.resume_token):
+            return None
+        self.connected = False
+        self.reconnecting = True
+        self._enqueue({"type": "reconnecting"})
+        deadline = time.monotonic() + _RECONNECT_MAX_SECONDS
+        delay = 0.5
+        try:
+            while not self._closing and time.monotonic() < deadline:
+                time.sleep(delay)
+                delay = min(delay * 2, 5.0)
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.settimeout(3.0)
+                try:
+                    sock.connect((self._host, self._port))
+                    sock.settimeout(_SOCKET_TIMEOUT)
+                    try:
+                        sock.setsockopt(
+                            socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+                    self._socket = sock
+                    self.connected = True
+                    self._resume_result = None
+                    self._send({"type": "hello",
+                                "version": PROTOCOL_VERSION})
+                    self._send({"type": "resume", "code": self.room_code,
+                                "player_id": self.player_id,
+                                "resume_token": self.resume_token,
+                                "version": PROTOCOL_VERSION})
+                    buffer = b""
+                    wait_until = time.monotonic() + 3.0
+                    while (self._resume_result is None
+                           and time.monotonic() < wait_until
+                           and not self._closing):
+                        try:
+                            chunk = sock.recv(65536)
+                        except socket.timeout:
+                            break
+                        if not chunk:
+                            break
+                        buffer += chunk
+                        while b"\n" in buffer:
+                            line, buffer = buffer.split(b"\n", 1)
+                            self._handle_line(line)
+                    if self._resume_result:
+                        self._last_ping_at = time.monotonic()
+                        self._enqueue({"type": "reconnected",
+                                       "latency_ms": self.latency_ms})
+                        return sock, buffer
+                    if self._resume_result is False:
+                        return None  # servidor recusou: vaga expirou
+                except (OSError, NetError):
+                    pass
+                self.connected = False
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                if self._socket is sock:
+                    self._socket = None
+            return None
+        finally:
+            self.reconnecting = False
+
+    def _enqueue(self, message: dict) -> None:
+        """Enfileira com teto: descarta os ``state`` mais antigos."""
+        with self._condition:
+            while len(self._queue) >= _MAX_QUEUE_MESSAGES:
+                for old in list(self._queue):
+                    if old.get("type") == "state":
+                        self._queue.remove(old)
+                        break
+                else:
+                    self._queue.popleft()
+            self._queue.append(message)
+            self._condition.notify_all()
 
     def _handle_line(self, line: bytes) -> None:
         """Interpreta uma linha recebida; linhas inválidas são ignoradas."""
@@ -497,10 +656,25 @@ class NetClient:
             # tipo desconhecido, mas o resto do protocolo é o mesmo.
             # Ignora esse erro para não assustar o jogador à toa.
             return
+        # Estado velho/repetido (seq que não avança) não volta no
+        # tempo a narração nem o volante; eventos dele já foram
+        # ouvidos quando ele era o mais novo.
+        if message.get("type") == "state":
+            snap = message.get("snapshot")
+            seq = snap.get("seq") if isinstance(snap, dict) else None
+            if isinstance(seq, int) and not isinstance(seq, bool):
+                if (self._last_snapshot_seq is not None
+                        and seq <= self._last_snapshot_seq):
+                    return
+                self._last_snapshot_seq = seq
+            if (time.monotonic() - self._last_ping_at
+                    >= _LATENCY_PING_SECONDS):
+                try:
+                    self.send_ping()
+                except NetError:
+                    pass
         self._update_state(message)
-        with self._condition:
-            self._queue.append(message)
-            self._condition.notify_all()
+        self._enqueue(message)
 
     def _is_legacy_hello_error(self, message: dict) -> bool:
         if message.get("type") != "error" or self.server_version is not None:
@@ -572,6 +746,33 @@ class NetClient:
                         sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
+        elif kind == "pong":
+            stamp = message.get("t")
+            if isinstance(stamp, (int, float)) \
+                    and not isinstance(stamp, bool):
+                rtt = max(0.0, (time.monotonic() - float(stamp)) * 1000)
+                if self.latency_ms is None:
+                    self.latency_ms = rtt
+                    self.jitter_ms = 0.0
+                else:
+                    self.jitter_ms = (0.8 * (self.jitter_ms or 0.0)
+                                      + 0.2 * abs(rtt - self.latency_ms))
+                    self.latency_ms = 0.8 * self.latency_ms + 0.2 * rtt
+        elif kind == "resumed":
+            self._resume_result = True
+            if "player_id" in message:
+                self.player_id = message["player_id"]
+            if "code" in message:
+                self.room_code = message["code"]
+            if "is_host" in message:
+                self.is_host = bool(message["is_host"])
+            if isinstance(message.get("resume_token"), str):
+                self.resume_token = message["resume_token"]
+            if isinstance(message.get("room"), dict):
+                self._apply_room(message["room"])
+            if isinstance(message.get("snapshot"), dict):
+                self._last_snapshot_seq = None
+                self._apply_snapshot(message["snapshot"])
         elif kind in ("room_created", "joined"):
             if "player_id" in message:
                 self.player_id = message["player_id"]
@@ -582,6 +783,8 @@ class NetClient:
             version = message.get("version")
             if isinstance(version, int) and not isinstance(version, bool):
                 self.server_version = version
+            if isinstance(message.get("resume_token"), str):
+                self.resume_token = message["resume_token"]
             if isinstance(message.get("room"), dict):
                 self._apply_room(message["room"])
         elif kind == "room_update":
@@ -593,6 +796,8 @@ class NetClient:
                 if "is_host" in message:
                     self.is_host = bool(message["is_host"])
         elif kind in ("race_started", "state"):
+            if kind == "race_started":
+                self._last_snapshot_seq = None
             if self.player_id is not None and isinstance(
                     message.get("snapshot"), dict):
                 self._apply_snapshot(message["snapshot"])
@@ -604,6 +809,8 @@ class NetClient:
                     self._apply_snapshot(message["snapshot"])
         elif kind == "error":
             self.last_error = str(message.get("message") or "")
+            if self.reconnecting and "retomar" in self.last_error:
+                self._resume_result = False
 
     def _mark_disconnected(self) -> None:
         """Marca a queda e enfileira ``disconnected`` uma única vez."""
@@ -611,5 +818,6 @@ class NetClient:
         with self._condition:
             if not self._disconnect_notified and not self._closing:
                 self._disconnect_notified = True
-                self._queue.append({"type": "disconnected"})
+                self._queue.append({"type": "disconnected",
+                                    "latency_ms": self.latency_ms})
             self._condition.notify_all()

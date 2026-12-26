@@ -79,7 +79,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import hashlib
+import hmac
 import random
+import secrets
 import socket
 import string
 import threading
@@ -99,6 +102,7 @@ __all__ = [
     "PROTOCOL_VERSION", "DEFAULT_DNF_TIMEOUT", "DEFAULT_INPUT_TIMEOUT",
     "DEFAULT_IDLE_TIMEOUT", "DEFAULT_SEND_TIMEOUT", "MAX_CONNECTIONS",
     "MAX_ROOMS", "MAX_MESSAGES_PER_SECOND",
+    "DEFAULT_RECONNECT_GRACE", "MAX_INPUTS_PER_SECOND",
 ]
 
 log = logging.getLogger(__name__)
@@ -125,6 +129,11 @@ DEFAULT_SEND_TIMEOUT = 2.0   # s para enviar a um cliente antes de cortá-lo.
 MAX_CONNECTIONS = 64         # conexões TCP simultâneas.
 MAX_ROOMS = 32               # salas simultâneas.
 MAX_MESSAGES_PER_SECOND = 120  # por conexão (input a 20 Hz cabe folgado).
+MAX_INPUTS_PER_SECOND = 60    # inputs/s por jogador (jogo envia a 20 Hz;
+                               # excesso é descartado, sem erro falado).
+DEFAULT_RECONNECT_GRACE = 30.0  # s que a vaga/kart ficam guardados após
+                                # uma queda (não após saída proposital),
+                                # para reconectar com o token de retomada.
 JOIN_FAILURE_LIMIT = 5       # códigos errados por conexão na janela...
 JOIN_IP_FAILURE_LIMIT = 20   # ...e por IP (somando as conexões dele)...
 JOIN_FAILURE_WINDOW = 60.0   # ...nesta janela, em segundos; depois, espera.
@@ -258,7 +267,9 @@ class _Client:
                  "last_input_at", "msg_times", "join_failures",
                  "flush_closing", "_outbox", "_out_cond", "_closed",
                  "_sender_thread", "_last_rate_error_at",
-                 "_closed_window_ticks")
+                 "_closed_window_ticks", "connected", "resume_token_hash",
+                 "last_input_seq", "input_times", "offline_since",
+                 "resume_timer", "cut_by_server")
 
     def __init__(self, sock: socket.socket, addr,
                  send_timeout: float = DEFAULT_SEND_TIMEOUT) -> None:
@@ -282,6 +293,13 @@ class _Client:
         self._closed = False
         self._last_rate_error_at = 0.0
         self._closed_window_ticks = 0  # ticks seguidos com janela fechada
+        self.connected = True       # False = caiu, vaga em período de graça
+        self.resume_token_hash: str | None = None  # só o hash do token
+        self.last_input_seq: int | None = None     # anti-replay de input
+        self.input_times: deque[float] = deque()   # limite de inputs/s
+        self.offline_since: float | None = None
+        self.resume_timer: threading.Timer | None = None
+        self.cut_by_server = False  # lento demais: sem graça de retomada
         try:
             # Vale para recv (acorda p/ checar ociosidade) e sendall
             # (cliente que não lê é cortado em vez de travar a sala).
@@ -322,6 +340,8 @@ class _Client:
                 return False
             if len(self._outbox) >= MAX_OUTBOX_MESSAGES:
                 # Cliente lento demais: corta ele, não a sala inteira.
+                # Sem período de graça: retomar repetiria o problema.
+                self.cut_by_server = True
                 self._closed = True
                 self.alive = False
                 self._out_cond.notify_all()
@@ -415,7 +435,7 @@ class _Room:
     __slots__ = ("code", "track_index", "difficulty", "laps", "state",
                  "players", "host_id", "race", "lock", "tick_thread",
                  "closed", "finish_times", "finish_deadline", "dnf_ids",
-                 "finished_entries")
+                 "finished_entries", "snapshot_seq")
 
     def __init__(self, code: str, track_index: int, difficulty: str,
                  laps: int) -> None:
@@ -439,6 +459,7 @@ class _Room:
         # para quem termina e desconecta continuar nos resultados (e o
         # prazo dos demais continuar valendo sem ele na corrida).
         self.finished_entries: dict[str, dict] = {}
+        self.snapshot_seq = 0  # sequência dos snapshots (latência/ordem)
 
     def info(self) -> dict:
         """Dicionário público da sala (chamar com ``lock`` adquirido)."""
@@ -454,6 +475,7 @@ class _Room:
                     "id": p.player_id,
                     "name": p.name,
                     "ready": p.ready,
+                    "connected": p.connected,
                     "is_host": p.player_id == self.host_id,
                 }
                 for p in self.players
@@ -496,7 +518,9 @@ class KartServer:
                  max_messages_per_second: int = MAX_MESSAGES_PER_SECOND,
                  join_failure_limit: int = JOIN_FAILURE_LIMIT,
                  join_ip_failure_limit: int = JOIN_IP_FAILURE_LIMIT,
-                 join_failure_window: float = JOIN_FAILURE_WINDOW) -> None:
+                 join_failure_window: float | None = JOIN_FAILURE_WINDOW,
+                 reconnect_grace: float | None = DEFAULT_RECONNECT_GRACE
+                 ) -> None:
         self.host = host
         self.port = int(port)
         self.dnf_timeout = (float(dnf_timeout)
@@ -514,7 +538,11 @@ class KartServer:
         self.max_messages_per_second = max(1, int(max_messages_per_second))
         self.join_failure_limit = max(1, int(join_failure_limit))
         self.join_ip_failure_limit = max(1, int(join_ip_failure_limit))
-        self.join_failure_window = max(0.1, float(join_failure_window))
+        self.join_failure_window = max(
+            0.1, float(join_failure_window or JOIN_FAILURE_WINDOW))
+        self.reconnect_grace = (float(reconnect_grace)
+                                if reconnect_grace
+                                and float(reconnect_grace) > 0 else None)
         self._listen_sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
         self._stopping = threading.Event()
@@ -573,6 +601,10 @@ class KartServer:
         for room in rooms:
             with room.lock:
                 room.closed = True
+                for player in room.players:
+                    if player.resume_timer is not None:
+                        player.resume_timer.cancel()
+                        player.resume_timer = None
         for client in clients:
             client.close(force=True)
         current = threading.current_thread()
@@ -663,7 +695,6 @@ class KartServer:
                     break
                 if not chunk:
                     break  # desconexão limpa
-                client.last_seen = time.monotonic()
                 buffer += chunk
                 while True:
                     if discarding:
@@ -693,7 +724,10 @@ class KartServer:
                             "ela foi descartada.")
                         continue
                     if not line.strip():
-                        continue  # linhas vazias: keep-alive, sem custo.
+                        continue  # linhas vazias não contam como atividade
+                    # Só linha completa conta para a ociosidade: gotejar
+                    # bytes sem fechar a linha não segura a conexão.
+                    client.last_seen = time.monotonic()
                     if not self._rate_ok(client):
                         continue  # excesso descartado (erro já avisado).
                     self._handle_line(client, line)
@@ -754,6 +788,7 @@ class KartServer:
             "input": self._on_input,
             "leave": self._on_leave,
             "ping": self._on_ping,
+            "resume": self._on_resume,
         }.get(message["type"])
         if handler is None:
             client.send_error(f"Tipo de mensagem desconhecido: "
@@ -791,6 +826,26 @@ class KartServer:
             player_id = uuid.uuid4().hex[:8]
             if player_id not in taken:
                 return player_id
+
+    @staticmethod
+    def _unique_name(room: _Room, name: str) -> str:
+        """Nome único na sala (dois "Ana" confundem a narração por voz)."""
+        taken = {p.name.casefold() for p in room.players}
+        if name.casefold() not in taken:
+            return name
+        for suffix in range(2, MAX_PLAYERS + 2):
+            candidate = f"{name[:MAX_NAME_LEN - 4]} ({suffix})"
+            if candidate.casefold() not in taken:
+                return candidate
+        return name
+
+    @staticmethod
+    def _issue_resume_token(client: _Client) -> str:
+        """Token de retomada novo; o servidor guarda só o hash dele."""
+        token = secrets.token_urlsafe(24)
+        client.resume_token_hash = hashlib.sha256(
+            token.encode("utf-8")).hexdigest()
+        return token
 
     def _broadcast_room(self, room: _Room) -> None:
         with room.lock:
@@ -841,17 +896,21 @@ class KartServer:
             return
         with room.lock:
             client.player_id = self._new_player_id(room)
-            client.name = _clean_name(message.get("name"))
+            client.name = self._unique_name(
+                room, _clean_name(message.get("name")))
             client.ready = False
             client.input = dict(_NEUTRAL_INPUT)
             client.last_input_at = time.monotonic()
             client.room = room
             room.players.append(client)
             room.host_id = client.player_id
+            token = self._issue_resume_token(client)
             info = room.info()
         log.info("Sala %s criada por %s", code, client.name)
         client.send({"type": "room_created", "code": code,
                      "player_id": client.player_id, "is_host": True,
+                     "name": client.name, "resume_token": token,
+                     "reconnect_grace": self.reconnect_grace,
                      "version": PROTOCOL_VERSION, "room": info})
         self._broadcast_room(room)
 
@@ -945,7 +1004,8 @@ class KartServer:
             else:
                 error = None
                 client.player_id = self._new_player_id(room)
-                client.name = _clean_name(message.get("name"))
+                client.name = self._unique_name(
+                    room, _clean_name(message.get("name")))
                 client.ready = False
                 client.input = dict(_NEUTRAL_INPUT)
                 client.last_input_at = time.monotonic()
@@ -953,6 +1013,7 @@ class KartServer:
                 room.players.append(client)
                 if room.host_id is None:
                     room.host_id = client.player_id
+                token = self._issue_resume_token(client)
                 info = room.info()
                 is_host = client.player_id == room.host_id
         if error is not None:
@@ -963,6 +1024,8 @@ class KartServer:
         log.info("%s entrou na sala %s", client.name, code)
         client.send({"type": "joined", "code": code,
                      "player_id": client.player_id, "is_host": is_host,
+                     "name": client.name, "resume_token": token,
+                     "reconnect_grace": self.reconnect_grace,
                      "version": PROTOCOL_VERSION, "room": info})
         self._broadcast_room(room)
 
@@ -983,12 +1046,33 @@ class KartServer:
         self._remove_from_room(client)
 
     def _on_ping(self, client: _Client, message: dict) -> None:
-        client.send({"type": "pong"})
+        # Devolve o carimbo do cliente (ele mede o RTT/latência) e o
+        # relógio do servidor (diagnóstico de relógios dessincronizados).
+        pong = {"type": "pong"}
+        stamp = message.get("t")
+        if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) \
+                and math.isfinite(float(stamp)):
+            pong["t"] = stamp
+            pong["server_time_ms"] = round(time.time() * 1000)
+        client.send(pong)
 
     def _on_input(self, client: _Client, message: dict) -> None:
         room = client.room
         if room is None:
             return  # input fora de sala/corrida é ignorado, sem spam de erro
+        now = time.monotonic()
+        times = client.input_times
+        while times and times[0] <= now - 1.0:
+            times.popleft()
+        if len(times) >= MAX_INPUTS_PER_SECOND:
+            return  # flood de input: excesso descartado em silêncio
+        seq = message.get("seq")
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            if (client.last_input_seq is not None
+                    and seq <= client.last_input_seq):
+                return  # input repetido/replay: não reaplica comando
+            client.last_input_seq = seq
+        times.append(now)
         cleaned = {
             "steer": _clean_steer(message.get("steer", 0.0)),
             "accelerate": _clean_bool(message.get("accelerate", False)),
@@ -1024,6 +1108,8 @@ class KartServer:
         for key in ("time", "countdown"):
             if isinstance(enriched.get(key), float):
                 enriched[key] = round(enriched[key], 3)
+        enriched["seq"] = room.snapshot_seq
+        enriched["server_time_ms"] = round(time.time() * 1000)
         enriched["track_index"] = room.track_index
         enriched["laps"] = room.laps
         enriched["difficulty"] = room.difficulty
@@ -1045,6 +1131,15 @@ class KartServer:
                         entry[key] = round(entry[key], 3)
             players.append(entry)
         enriched["players"] = players
+        pools = []
+        for entry in snapshot.get("pools") or []:
+            if isinstance(entry, dict):
+                entry = dict(entry)
+                for key in ("distance", "lateral", "age"):
+                    if isinstance(entry.get(key), float):
+                        entry[key] = round(entry[key], 3)
+            pools.append(entry)
+        enriched["pools"] = pools
         return enriched
 
     def _on_start(self, client: _Client, message: dict) -> None:
@@ -1083,6 +1178,7 @@ class KartServer:
             room.finish_deadline = None
             room.dnf_ids = set()
             room.finished_entries = {}
+            room.snapshot_seq = 0
             snapshot = self._enrich_snapshot(
                 room, race.snapshot(), now=now)
             players = list(room.players)
@@ -1146,6 +1242,8 @@ class KartServer:
             now = time.monotonic()
             inputs = {}
             for player in players:
+                if not player.connected:
+                    player.input = dict(_NEUTRAL_INPUT)  # caiu: kart neutro
                 if (self.input_timeout is not None
                         and now - player.last_input_at > self.input_timeout):
                     # Parou de enviar comando: volta ao neutro em vez de
@@ -1154,6 +1252,10 @@ class KartServer:
                 inputs[player.player_id] = dict(player.input)
                 player.input["use_item"] = False  # consumido neste tick
             try:
+                # Física em passo fixo de 1/60 s (rodada 4): o tick de
+                # broadcast é 20 Hz (dt=0,05), mas OnlineRace.update
+                # decompõe em subpassos de <= 1/60 por dentro -- mesma
+                # física do solo a 60 FPS e dos testes.
                 events_by_player = race.update(dt, inputs) or {}
                 snapshot = race.snapshot()
             except Exception:
@@ -1163,6 +1265,7 @@ class KartServer:
                 events_by_player = {}
             if isinstance(events_by_player, dict):
                 self._record_finish_times(room, events_by_player, snapshot)
+            room.snapshot_seq += 1
             snap_players = (snapshot.get("players")
                             if isinstance(snapshot, dict) else None) or []
             finished_all = self._is_finished(snapshot)
@@ -1251,6 +1354,7 @@ class KartServer:
                     if player._closed_window_ticks >= 5:
                         log.info("Cliente %s desconectado: parou de ler "
                                  "(janela TCP fechada).", player.addr)
+                        player.cut_by_server = True
                         player.close(force=True)
                 else:
                     player._closed_window_ticks = 0
@@ -1398,8 +1502,13 @@ class KartServer:
                 room.closed = True
                 delete_room = True
             remaining = list(room.players)
+        if client.resume_timer is not None:
+            client.resume_timer.cancel()
+            client.resume_timer = None
         client.player_id = None
         client.ready = False
+        client.resume_token_hash = None
+        client.last_input_seq = None
         client.input = dict(_NEUTRAL_INPUT)
         if delete_room:
             with self._lock:
@@ -1409,7 +1518,124 @@ class KartServer:
         elif remaining:
             self._broadcast_room(room)
 
+    def _on_resume(self, client: _Client, message: dict) -> None:
+        """Retoma a vaga após uma queda, com o token emitido na entrada.
+
+        Exige código da sala + player_id + token (comparado pelo hash,
+        em tempo constante). Só retoma vaga de quem está desconectado
+        dentro do período de graça; o token roda a cada retomada, então
+        um token vazado/usado não serve de novo. Falhas contam no mesmo
+        limite anti-força-bruta do join.
+        """
+        if client.room is not None:
+            client.send_error("Você já está em uma sala.")
+            return
+        wait = self._join_lockout_wait(client)
+        if wait > 0:
+            client.send_error(
+                "Muitas tentativas inválidas. "
+                f"Aguarde {math.ceil(wait)} segundos e tente de novo.")
+            return
+        code_raw = message.get("code")
+        code = code_raw.strip().upper() if isinstance(code_raw, str) else ""
+        player_id = message.get("player_id")
+        token_raw = message.get("resume_token")
+        with self._lock:
+            room = self._rooms.get(code)
+        old = None
+        if room is not None and isinstance(player_id, str) \
+                and isinstance(token_raw, str) and token_raw:
+            digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
+            with room.lock:
+                for player in room.players:
+                    if (player.player_id == player_id
+                            and not player.connected
+                            and player.resume_token_hash is not None
+                            and hmac.compare_digest(
+                                digest, player.resume_token_hash)):
+                        old = player
+                        break
+                if old is not None:
+                    if old.resume_timer is not None:
+                        old.resume_timer.cancel()
+                        old.resume_timer = None
+                    # A nova conexão assume a vaga no mesmo lugar da
+                    # lista; o kart na corrida nem percebe (mesmo id).
+                    client.player_id = old.player_id
+                    client.name = old.name
+                    client.ready = old.ready
+                    client.last_input_seq = old.last_input_seq
+                    client.input = dict(_NEUTRAL_INPUT)
+                    client.last_input_at = time.monotonic()
+                    client.room = room
+                    room.players[room.players.index(old)] = client
+                    new_token = self._issue_resume_token(client)
+                    info = room.info()
+                    is_host = client.player_id == room.host_id
+                    snapshot = None
+                    if room.state == "racing" and room.race is not None:
+                        try:
+                            snapshot = self._enrich_snapshot(
+                                room, room.race.snapshot())
+                        except Exception:
+                            log.exception("Snapshot da retomada falhou")
+                            snapshot = None
+                    state = room.state
+        if old is None:
+            self._record_join_failure(client)
+            client.send_error(
+                "Não foi possível retomar sua vaga: ela pode ter "
+                "expirado ou o código/token não conferem. Entre na "
+                "sala de novo com o código.")
+            return
+        client.join_failures.clear()
+        log.info("%s reconectou na sala %s", client.name, code)
+        client.send({"type": "resumed", "code": code,
+                     "player_id": client.player_id, "is_host": is_host,
+                     "name": client.name, "resume_token": new_token,
+                     "reconnect_grace": self.reconnect_grace,
+                     "version": PROTOCOL_VERSION, "room": info,
+                     "state": state, "snapshot": snapshot})
+        self._broadcast_room(room)
+
+    def _expire_resume(self, room: _Room, client: _Client) -> None:
+        """Graça acabou sem reconexão: remove de verdade (e migra host)."""
+        with room.lock:
+            still = (client in room.players and not client.connected
+                     and client.room is room)
+        if still and not self._stopping.is_set():
+            log.info("Vaga de %s na sala %s expirou sem reconexão",
+                     client.name, room.code)
+            self._remove_from_room(client)
+
     def _disconnect(self, client: _Client) -> None:
+        room = client.room
+        if (room is not None and client.player_id is not None
+                and not client.cut_by_server
+                and self.reconnect_grace is not None
+                and not self._stopping.is_set()):
+            # Queda (não saída proposital: "leave" já removeu da sala):
+            # guarda vaga, kart e anfitrião pelo período de graça.
+            with room.lock:
+                held = client in room.players
+                if held:
+                    client.connected = False
+                    client.offline_since = time.monotonic()
+                    client.input = dict(_NEUTRAL_INPUT)
+                    timer = threading.Timer(
+                        self.reconnect_grace, self._expire_resume,
+                        args=(room, client))
+                    timer.daemon = True
+                    client.resume_timer = timer
+                    timer.start()
+            if held:
+                with self._lock:
+                    self._clients.discard(client)
+                client.close()
+                log.info("%s caiu da sala %s; vaga guardada por %.0fs",
+                         client.name, room.code, self.reconnect_grace)
+                self._broadcast_room(room)
+                return
         self._remove_from_room(client)
         with self._lock:
             self._clients.discard(client)
