@@ -626,6 +626,37 @@ e o painel de item sempre mostra uma linha de status (escudo,
 turbo, tecla de uso ou onde pegar item). Prints de avaliação em
 `prints-v13/` (primeira tela, menu e corrida com HUD).
 
+## 11b. Design v14 (correção da reprovação 5,2/10)
+
+- Primeira tela: cartões SIM/NÃO sempre desenhados (mesmo sem
+  menu montado — o print v13 sem cartões foi erro de captura e
+  a tela não pode sair 40% vazia), nota com fonte que cabe no
+  painel e hero próprio (amanhecer, luzes verdes, outra ordem
+  de cores), diferente do hero noturno do menu.
+- Teclas consistentes em todas as telas: "Setas" (não setas
+  desenhadas numa tela e texto noutra) e keycaps ciano em tudo,
+  sem mistura dourado/ciano nos F2/F3/F4.
+- HUD com hierarquia: posição e velocidade primárias; volta e
+  tempo secundários sem rótulos redundantes; progresso colado
+  na faixa superior; "POSIÇÕES" só com a janela em volta do
+  jogador (4 linhas); item compacto com status.
+- Kart do jogador com anatomia de trás: ombros acima do banco
+  menor, braços grossos, apoio de cabeça, grade do motor,
+  lanterna, difusor, eixo e escapamentos; asa carbono estreita
+  sem moldura dourada; placa de número discreta (0,32x0,26),
+  sem competir com a posição do HUD; câmera 3/4 traseira,
+  mais alta e recuada, como no hero.
+- Oponentes legíveis à distância: plaquinha maior com posição
+  e nome, borda na cor do piloto; capacete, lanterna e faixa
+  do pneu emissivos (identidade não vira cinza de sombra).
+- Cena 3D conectada à identidade: Vale do Eco em marinho,
+  ciano e verde profundo (paleta do hero), não azul/verde
+  saturados de outro jogo.
+- Prints em `prints-v14/` (15 arquivos: primeira tela SIM/NÃO,
+  com/sem voz, cinza, 50%, 800x600, 1280x900; menu; contagem;
+  HUD; item; Serra; Farol), gerados do jogo real por
+  `tools/gerar_prints_v14.py`.
+
 ## 12. Originalidade
 
 A identidade do Eternal Cart é original deste projeto: nome, símbolo,
