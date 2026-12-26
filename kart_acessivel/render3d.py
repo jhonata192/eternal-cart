@@ -2477,7 +2477,7 @@ class Renderer3D:
         # cor de destaque da pista — nunca sol de meio-dia.
         sun_x = width * 0.66 - parallax * 0.35
         sun_x = ((sun_x + width * 0.3) % (width * 1.6)) - width * 0.3
-        moon_y = horizon - height * 0.40
+        moon_y = horizon - height * 0.27
         radius = max(34, height // 8)
         surface.blit(self._sun_glow(pygame, radius, (170, 200, 240)),
                      (sun_x - radius, moon_y - radius))
@@ -2571,9 +2571,9 @@ class Renderer3D:
                     (cx - step * 0.30, base_y), (cx, base_y - hgt),
                     (cx + step * 0.30, base_y)])
                 pygame.draw.polygon(surface, (226, 232, 248), [
-                    (cx - step * 0.10, base_y - hgt * 0.68),
+                    (cx - step * 0.06, base_y - hgt * 0.80),
                     (cx, base_y - hgt),
-                    (cx + step * 0.10, base_y - hgt * 0.68)])
+                    (cx + step * 0.06, base_y - hgt * 0.80)])
             elif mood == "farol":
                 pygame.draw.line(surface, sil, (cx, base_y),
                                  (cx + step * 0.12, base_y - hgt),

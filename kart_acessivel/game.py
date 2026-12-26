@@ -5991,9 +5991,9 @@ class Game:
                              (tick_x, bar_rect[1] - 4),
                              (tick_x, bar_rect[1] + 12), 2)
             tick_w = label_font.size(tick_label)[0]
+            label_x = tick_x + 4 if tick_ratio == 0 else tick_x - tick_w - 6
             self._draw_text(tick_label, bar_rect[1] - 30, label_font,
-                            (205, 218, 240),
-                            x=min(tick_x + 4, width - 34 - tick_w))
+                            (205, 218, 240), x=label_x)
         if reverse:
             seal_font = self.font_medium
             seal_w = seal_font.size("RÉ")[0] + 36
@@ -6117,7 +6117,7 @@ class Game:
             self._text_center("ITEM: nenhum", panel_y + 6,
                               self.font_tiny, (205, 218, 240),
                               x=item_cx, shadow=False)
-            self._text_center("pegue nas caixas ?",
+            self._text_center("nas caixas ?",
                               panel_y + 6 + self.font_tiny.get_linesize(),
                               self.font_tiny, (160, 178, 205),
                               x=item_cx, shadow=False)
