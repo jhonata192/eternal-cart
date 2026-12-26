@@ -6673,11 +6673,118 @@ class Game:
         else:
             pygame.draw.circle(self.screen, color, (cx, cy), 6)
 
-    def _draw_menu_track_cards(self, x, y, width):
-        """Cartoes das 3 pistas na prateleira do menu (v15).
+    def _draw_track_card_scene(self, index, strip, theme):
+        """Mini-cena da pista no cartao do menu (v16).
 
-        O menu nao termina em vazio marinho: cada pista aparece com
-        seu ceu noturno, silhueta e nome; a salva ganha selo.
+        Cada cartao mostra o que a pista e — refletores e arvores
+        no Vale, lua/neblina/pinheiros na Serra, farol listrado
+        com feixe sobre o mar no Farol. Na v15 os tres eram faixas
+        abstratas com uma lua igual, sem identidade nenhuma.
+        """
+        screen = self.screen
+        old_clip = screen.get_clip()
+        screen.set_clip(strip)
+        try:
+            pygame.draw.rect(screen, theme["sky_top"], strip)
+            pygame.draw.rect(screen, theme["sky_bottom"],
+                             (strip.x, strip.y + strip.height // 2,
+                              strip.width, strip.height // 2))
+            ground_y = strip.bottom - 7
+            if index == 1:  # Serra: lua grande, picos, neblina
+                pygame.draw.circle(screen, (238, 243, 255),
+                                   (strip.x + 24, strip.y + 13), 9)
+                for peak_x, peak_h in ((46, 24), (82, 30), (114, 20)):
+                    pygame.draw.polygon(screen, theme["mountain"], [
+                        (strip.x + peak_x - 26, ground_y),
+                        (strip.x + peak_x, ground_y - peak_h),
+                        (strip.x + peak_x + 26, ground_y)])
+                    pygame.draw.polygon(screen, (226, 232, 248), [
+                        (strip.x + peak_x - 6, ground_y - peak_h + 7),
+                        (strip.x + peak_x, ground_y - peak_h),
+                        (strip.x + peak_x + 6, ground_y - peak_h + 7)])
+                for pine_x in (18, 64, 104, 126):
+                    pygame.draw.polygon(screen, (16, 44, 40), [
+                        (strip.x + pine_x - 7, ground_y),
+                        (strip.x + pine_x, ground_y - 17),
+                        (strip.x + pine_x + 7, ground_y)])
+                fog = pygame.Surface(strip.size, pygame.SRCALPHA)
+                for fy, alpha in ((16, 110), (26, 140)):
+                    pygame.draw.ellipse(
+                        fog, (196, 188, 232, alpha),
+                        (-14, fy, strip.width + 28, 13))
+                screen.blit(fog, strip.topleft)
+            elif index == 2:  # Farol: mar, torre listrada, feixe
+                sea = theme.get("sea") or (14, 64, 96)
+                pygame.draw.rect(screen, sea,
+                                 (strip.x, ground_y - 6, strip.width, 13))
+                pygame.draw.circle(screen, (238, 243, 255),
+                                   (strip.right - 18, strip.y + 11), 7)
+                for dash in range(4):
+                    yy = ground_y - 2 + dash * 3
+                    pygame.draw.line(
+                        screen, (190, 220, 245),
+                        (strip.right - 30 + dash * 3, yy),
+                        (strip.right - 12 - dash * 2, yy), 2)
+                lx = strip.x + 30
+                beam = pygame.Surface(strip.size, pygame.SRCALPHA)
+                pygame.draw.polygon(beam, (255, 236, 170, 84), [
+                    (lx - strip.x, 7), (strip.width - 8, 1),
+                    (strip.width - 8, 19)])
+                screen.blit(beam, strip.topleft)
+                for i, color in enumerate(
+                        ((238, 240, 244), (214, 52, 52)) * 2):
+                    y1 = ground_y - i * 8
+                    pygame.draw.polygon(screen, color, [
+                        (lx - 8 + i, y1), (lx + 8 - i, y1),
+                        (lx + 7 - i, y1 - 8), (lx - 7 + i, y1 - 8)])
+                pygame.draw.rect(screen, (255, 240, 170),
+                                 (lx - 5, strip.y + 3, 10, 6))
+                pygame.draw.polygon(screen, (200, 45, 45), [
+                    (lx - 7, strip.y + 3), (lx + 7, strip.y + 3),
+                    (lx, strip.y - 2)])
+                pygame.draw.ellipse(screen, (24, 30, 44),
+                                    (lx - 16, ground_y - 3, 32, 8))
+            else:  # Vale: colinas, arvores, refletor
+                pygame.draw.polygon(screen, theme["hill"], [
+                    (strip.x, ground_y), (strip.x + 42, strip.y + 16),
+                    (strip.x + 84, ground_y)])
+                pygame.draw.polygon(screen, theme["mountain"], [
+                    (strip.x + 62, ground_y),
+                    (strip.x + 104, strip.y + 13),
+                    (strip.right, ground_y)])
+                for tree_x, tree_r in ((24, 10), (52, 8), (78, 9)):
+                    pygame.draw.rect(
+                        screen, (52, 38, 28),
+                        (strip.x + tree_x - 2, ground_y - 9, 4, 9))
+                    pygame.draw.circle(
+                        screen, (30, 110, 72),
+                        (strip.x + tree_x, ground_y - 14), tree_r)
+                pole_x = strip.right - 18
+                pygame.draw.rect(screen, (52, 60, 78),
+                                 (pole_x - 2, strip.y + 8, 4,
+                                  ground_y - strip.y - 8))
+                pygame.draw.rect(screen, (34, 40, 60),
+                                 (pole_x - 13, strip.y + 3, 26, 7),
+                                 border_radius=3)
+                for lamp in range(3):
+                    pygame.draw.circle(
+                        screen, (255, 244, 200),
+                        (pole_x - 8 + lamp * 8, strip.y + 7), 3)
+            pygame.draw.rect(screen, theme.get("edge_light",
+                                               (0, 186, 255)),
+                             (strip.x, strip.bottom - 4, strip.width, 3))
+        finally:
+            screen.set_clip(old_clip)
+
+    def _draw_menu_track_cards(self, x, y, width):
+        """Cartoes das 3 pistas na prateleira do menu (v16).
+
+        Mini-cena com identidade por pista e UM foco so na tela:
+        o anel de foco e do item do menu; a pista salva se marca
+        com selo dourado (ponto + texto), sem borda de foco propria
+        competindo com o item selecionado (dois focos na v15).
+        Nome e selo passam por _fit_text: texto do cartao nunca
+        estoura a largura do cartao, em nenhuma resolucao.
         """
         tracks = list(getattr(self, "tracks", []) or [])[:3]
         if not tracks:
@@ -6692,24 +6799,9 @@ class Game:
             cx = x + index * (card_w + gap)
             theme = self._theme(index)
             self._panel((cx, y, card_w, card_h), alpha=248, radius=16,
-                        border=(255, 196, 0) if index == saved
-                        else (72, 122, 172))
+                        border=(72, 122, 172))
             strip = pygame.Rect(cx + 8, y + 8, card_w - 16, 36)
-            pygame.draw.rect(self.screen, theme["sky_top"], strip,
-                             border_radius=10)
-            pygame.draw.rect(self.screen, theme["sky_bottom"],
-                             (strip.x, strip.y + 18, strip.width, 18))
-            pygame.draw.circle(self.screen, (238, 243, 255),
-                               (strip.right - 20, strip.y + 14), 7)
-            pygame.draw.polygon(self.screen, theme["hill"], [
-                (strip.x, strip.bottom), (strip.x + 34, strip.y + 24),
-                (strip.x + 72, strip.bottom)])
-            pygame.draw.polygon(self.screen, theme["mountain"], [
-                (strip.x + 52, strip.bottom),
-                (strip.x + 96, strip.y + 20), (strip.right, strip.bottom)])
-            pygame.draw.rect(self.screen, theme.get("edge_light",
-                                                    (0, 186, 255)),
-                             (strip.x, strip.bottom - 4, strip.width, 3))
+            self._draw_track_card_scene(index, strip, theme)
             name = str(getattr(track, "name", f"Pista {index + 1}"))
             name = {"Serra da Neblina": "Serra Neblina",
                     "Circuito do Farol": "Farol"}.get(name, name)
@@ -6718,8 +6810,16 @@ class Game:
                 y + 47, self.font_tiny, (255, 255, 255),
                 x=cx + card_w // 2, shadow=False)
             tag = "PISTA SALVA" if index == saved else moods[index]
-            self._text_center(tag, y + 47 + self.font_tiny.get_linesize(),
-                              self.font_tiny,
+            tag = self._fit_text(tag, self.font_tiny, card_w - 14)
+            tag_y = y + 47 + self.font_tiny.get_linesize()
+            if index == saved:
+                tag_w = self.font_tiny.size(tag)[0]
+                dot_x = cx + card_w // 2 - tag_w // 2 - 11
+                pygame.draw.circle(self.screen, (255, 196, 0),
+                                   (dot_x, tag_y + 8), 5)
+                pygame.draw.circle(self.screen, (10, 14, 36),
+                                   (dot_x, tag_y + 8), 5, 2)
+            self._text_center(tag, tag_y, self.font_tiny,
                               (255, 220, 120) if index == saved
                               else (160, 190, 225),
                               x=cx + card_w // 2, shadow=False)

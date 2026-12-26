@@ -124,5 +124,41 @@ class TrackIdentityV16Test(unittest.TestCase):
         self.assertNotIn("world % 720.0", scenery)
 
 
+class MenuCardsV16Test(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from kart_acessivel import game as gm
+        cls.gm = gm
+        cls.game = gm.Game(smoke=True)
+        cls.game.speak = lambda *a, **k: None
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.game._shutdown()
+
+    def test_single_focus_and_card_text_fits(self):
+        import inspect
+        source = inspect.getsource(
+            self.gm.Game._draw_menu_track_cards)
+        # Sem borda dourada de foco no cartao salvo: foco e do item.
+        self.assertNotIn("(255, 196, 0) if index == saved", source)
+        # Nome E selo ajustados a largura do cartao.
+        self.assertEqual(source.count("self._fit_text("), 2)
+        card_w = (470 - 24) // 3
+        for text in ("Serra Neblina", "PISTA SALVA",
+                     "Circuito Internacional da Neblina Eterna"):
+            fitted = self.game._fit_text(
+                text, self.game.font_tiny, card_w - 14)
+            self.assertLessEqual(
+                self.game.font_tiny.size(fitted)[0], card_w - 14)
+
+    def test_card_scenes_have_identity(self):
+        import inspect
+        source = inspect.getsource(
+            self.gm.Game._draw_track_card_scene)
+        for marker in ("Serra", "Farol", "Vale"):
+            self.assertIn(marker, source)
+
+
 if __name__ == "__main__":
     unittest.main()
