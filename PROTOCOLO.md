@@ -132,11 +132,12 @@ mudança de sala (criar/entrar/sair/`ready`/início/fim).
 - `track_index`: índice da pista na lista de pistas do jogo (inteiro válido).
 - `difficulty`: `"facil"`, `"normal"` ou `"dificil"` (aceita acentos e
   `easy`/`medium`/`hard`, normalizando para esses três valores).
-  **A dificuldade não tem efeito na corrida online** — não há pilotos do
-  computador no modo online. Ela é guardada na sala e informada aos
-  convidados (no estado da sala e no snapshot) apenas como informação;
-  quem escolhe a pista e as voltas é o anfitrião, e é isso que vale para
-  todos.
+  **A dificuldade vale na física da corrida online** (assistência
+  lateral do fácil), igual ao cue de orientação do cliente — não há
+  pilotos do computador no modo online. Ela é guardada na sala e
+  informada aos convidados (no estado da sala e no snapshot); quem
+  escolhe a pista, as voltas e a dificuldade é o anfitrião, e é isso
+  que vale para todos.
 - `laps`: número de voltas (inteiro, limitado ao intervalo de 1 a 10).
 - `room_name` (opcional): nome público da sala na lista (limpo, até 40
   caracteres; padrão "Sala de <nome>"). `private: true` (opcional;
@@ -667,8 +668,8 @@ A mensagem é um texto em português, pronto para ser falado ao jogador;
 - **Pista e voltas**: valem as do admin para todos; o convidado as
   recebe no `joined`, em todo `room_update` e em todo snapshot
   (`track_index`/`laps`/`difficulty`).
-- **Dificuldade**: apenas informativa no online, sem efeito na corrida
-  (não há pilotos do computador).
+- **Dificuldade**: vale na física da corrida online (assistência
+  lateral do fácil) e no cue do cliente; não há pilotos do computador.
 - **Fim da corrida e DNF**: todos terminam, ou acaba o prazo após o
   primeiro terminar (padrão 60 s) e os restantes são DNF. Ver
   "Corrida encerrada".

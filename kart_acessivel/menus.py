@@ -250,7 +250,7 @@ def track_menu(tracks: Iterable[Any]) -> Menu:
 def difficulty_menu() -> Menu:
     """Menu de dificuldade; ``value`` é o identificador (facil/normal/dificil)."""
     descriptions = {
-        "facil": "Adversários mais lentos e cautelosos nas curvas. Bom para começar.",
+        "facil": "Adversários mais lentos e a pista segura mais o kart nas curvas. Bom para começar.",
         "normal": "Adversários no seu ritmo. O desafio padrão.",
         "dificil": "Adversários rápidos e agressivos. Para pilotos experientes.",
     }
@@ -510,19 +510,27 @@ TUTORIAL_PAGES: list[str] = [
     ),
     (
         "Avisos de curva. "
-        "Quando uma curva se aproxima, você ouve bipes repetidos do "
-        "lado para o qual a pista vira: bip à esquerda, curva para a "
-        "esquerda; bip à direita, curva para a direita. O ritmo dos "
-        "bipes acelera conforme a curva chega e eles ficam mais "
-        "laterais e mais altos quanto mais fechada ela é. "
-        "Até as curvas leves bipam, mais baixas e mais centradas: "
-        "só trechos quase retos, com força de curva abaixo de 0,18, "
-        "ficam sem bip. Nas curvas fortes, a voz também avisa, "
-        "dizendo curva forte para a esquerda ou para a direita, e "
-        "no fim da curva um bip no centro e a voz avisam que vem "
-        "reta à frente. "
-        "Ao ouvir o aviso, vire para o lado do bip e, se estiver "
-        "rápido, solte o acelerador e freie um pouco antes de virar."
+        "O bip de curva é a sua direção, em tempo real. Bip espaçado "
+        "de um lado quer dizer curva chegando daquele lado: "
+        "prepare-se e, se estiver rápido, solte o acelerador e "
+        "freie um pouco. Bip rápido de um lado quer dizer vire para "
+        "esse lado agora, e continue virando enquanto ele bipar "
+        "rápido. Quando o bip parar, solte o volante: você está na "
+        "linha da pista. Se o bip trocar de lado, corrija virando "
+        "para o outro lado. Não segure a seta a curva inteira: "
+        "segurar demais joga o kart para fora pelo lado de dentro, "
+        "e é para isso que o bip para e troca de lado. "
+        "Frear ao ouvir o tom ganha tempo: entrar voando faz o kart "
+        "derrapar, a velocidade cai para abaixo da segura da curva "
+        "e a retomada demora mais do que a freada. Segurar cima e "
+        "lado estacionado na zebra também perde velocidade: a zebra "
+        "segura o kart na pista, mas cobra caro de quem fica nela. "
+        "Curvas médias e fortes orientam assim; só trechos quase "
+        "retos ficam em silêncio. Nas curvas fortes, a voz também "
+        "avisa, dizendo curva forte para a esquerda ou para a "
+        "direita, um tom de freio soa do lado da curva se você "
+        "estiver acima da velocidade segura dela, e no fim da curva "
+        "um bip no centro e a voz avisam que vem reta à frente."
     ),
     (
         "Fora da pista e adversários por perto. "

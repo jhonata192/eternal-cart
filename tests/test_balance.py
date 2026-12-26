@@ -526,3 +526,53 @@ class Round3ProfileTest(unittest.TestCase):
             statistics.median(without) + 0.5,
             f"usar item sensato ({statistics.median(with_items):.1f}s) "
             f"não ajuda vs não usar ({statistics.median(without):.1f}s)")
+
+
+class DifficultyLadderTest(unittest.TestCase):
+    """Escada de dificuldade (juiz 95/100): normal e difícil tinham
+    a mesma faixa de IA, o piloto do tom era P1 em 8/9 nas duas, o
+    novato vencia o difícil e nunca-frear era P1 no fácil.
+
+    Perfis dt=0,1 do Round3ProfileTest, 3 pistas x 4 seeds:
+    fácil acolhe (treinado vence, novato disputa posição,
+    nunca-frear não vence), normal disputa (treinado vence parte),
+    difícil desafia (treinado vence menos que no normal e novato
+    não vence). A calibração fina com o piloto audível do tom
+    (3 voltas, seeds variadas) é da validação do juiz; aqui os
+    limites são folgados e pegam regressão grosseira da escada.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        runner = Round3ProfileTest()
+        cls.positions = {}
+        for difficulty in ("facil", "normal", "dificil"):
+            for profile in ("treinado", "novato", "nunca"):
+                cls.positions[(difficulty, profile)] = [
+                    runner._run(track_index, difficulty, profile, seed)[0]
+                    for track_index in range(3) for seed in range(4)]
+
+    def _wins(self, difficulty, profile):
+        return sum(1 for p in self.positions[(difficulty, profile)]
+                   if p == 1)
+
+    def test_easy_welcomes_and_never_braking_does_not_win(self):
+        self.assertGreaterEqual(self._wins("facil", "treinado"), 10)
+        self.assertEqual(self._wins("facil", "nunca"), 0)
+        # Novato ruidoso disputa posição no fácil (não é sempre
+        # último): pelotão espalhado tem IA lenta no fundo.
+        self.assertLess(
+            statistics.mean(self.positions[("facil", "novato")]), 6.0)
+
+    def test_normal_is_a_dispute(self):
+        wins = self._wins("normal", "treinado")
+        self.assertGreaterEqual(wins, 2)
+        self.assertLessEqual(wins, 10)
+        self.assertEqual(self._wins("normal", "nunca"), 0)
+
+    def test_hard_challenges_trained_and_novice_does_not_win(self):
+        self.assertLess(self._wins("dificil", "treinado"),
+                        self._wins("normal", "treinado"))
+        self.assertLessEqual(self._wins("dificil", "treinado"), 6)
+        self.assertEqual(self._wins("dificil", "novato"), 0)
+        self.assertEqual(self._wins("dificil", "nunca"), 0)

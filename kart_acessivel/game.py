@@ -465,8 +465,10 @@ _FB_TUTORIAL_PAGES = [
     "para navegar nos menus. Enter confirma e Escape volta.",
     "Na corrida, seta para cima ou W acelera, seta para baixo ou S freia, e as "
     "setas laterais, ou A e D, viram o kart.",
-    "Você ouve o motor o tempo todo: quanto mais agudo, mais rápido. Um bip à "
-    "esquerda ou à direita avisa uma curva para aquele lado; vire para o lado do bip.",
+    "Você ouve o motor o tempo todo: quanto mais agudo, mais rápido. Bip "
+    "espaçado avisa curva chegando daquele lado; bip rápido quer dizer vire "
+    "para o lado do bip agora; quando o bip parar, solte o volante; se ele "
+    "trocar de lado, corrija para o outro lado. Não segure a seta a curva inteira.",
     "Espaço usa o item que você pegou nas caixas de item. Tab fala sua posição, "
     "volta e velocidade. A tecla I fala qual item você tem. F3 repete a "
     "última fala e F4 cala a fala.",
@@ -1918,9 +1920,11 @@ class Game:
     def _update_guidance_audio(self, view, now):
         """Orientação contínua: curva por proximidade e fora da pista.
 
-        Bip de curva repetido, com pan proporcional à força e ritmo que
-        acelera ao aproximar (curvas leves também bipam, mais baixas e
-        mais centradas); fim de curva anunciado; fora da pista com som
+        Bip de orientação em malha fechada (ver cue_state): rápido =
+        vire agora para o lado do bip, espaçado = curva chegando,
+        silêncio = solte o volante, troca de lado = corrija; curvas
+        médias também orientam. Fim de curva anunciado; fora da pista
+        com som
         contínuo panoramizado para o lado de voltar e voz dizendo o
         lado. Só com acessibilidade ligada.
         """
@@ -1955,18 +1959,23 @@ class Game:
                                  6.0, priority="low")
         self._was_offroad = offroad
 
-        # Bipes de orientação vêm do cue_state da simulação
-        # (rodada 3): beep_interval None = silêncio (reta, curva
-        # leve ou forte ainda longe) — sem o bip contínuo próprio
-        # que saturava o canal (~470/corrida). Fim de curva pelo
-        # in_curve do mesmo estado.
+        # Bipes de orientação vêm do cue_state da simulação, em
+        # malha fechada: bip rápido (<= 0,55 s) de um lado = vire
+        # para esse lado agora; bip espaçado = curva chegando
+        # daquele lado, prepare-se; beep_interval None = silêncio,
+        # solte o volante (está na linha); lado trocou = corrija.
+        # Antes o bip repetia o lado da curva a curva inteira e
+        # segurar a tecla jogava o kart para fora pelo lado de
+        # dentro (relato de teste real). Fim de curva pelo in_curve
+        # do mesmo estado (curva atual de verdade, média ou forte).
         cue = self._cue_state(view)
         if cue is None:
             return
         in_curve = bool(cue.get("in_curve"))
         ahead = cue.get("distance")
-        if self._was_in_curve and not in_curve and (ahead is None
-                                                    or ahead > 70.0):
+        if self._was_in_curve and not in_curve \
+                and not cue.get("guidance_announcing") \
+                and (ahead is None or ahead > 70.0):
             self.play("curve_end")
             self.speak_throttled("curve_end", "Fim da curva, reta à frente.",
                                  8.0, priority="low")
@@ -1974,19 +1983,50 @@ class Game:
         interval = cue.get("beep_interval")
         if interval is None or offroad:
             return
-        strength = cue.get("curve") or 0.0
-        side = 1 if strength > 0 else -1
+        # Lado/magnitude/proximidade da orientação; magnitude agora
+        # é urgência da correção (não força da curva). A codificação
+        # pan/volume é a mesma que o throttle do áudio decodifica --
+        # integração com a mixagem: não mudar a fórmula sem o dev de
+        # áudio, senão o ritmo audível deixa de ser monotônico.
+        side = cue.get("guidance_side")
+        if side not in (-1, 1):
+            strength = cue.get("curve") or 0.0
+            side = 1 if strength > 0 else -1
         if now - self._curve_beep_last < interval \
                 and side == self._curve_beep_side:
             return
         self._curve_beep_last = now
         self._curve_beep_side = side
-        magnitude = min(1.0, abs(strength))
+        magnitude = cue.get("guidance_magnitude")
+        if not isinstance(magnitude, (int, float)):
+            magnitude = min(1.0, abs(cue.get("curve") or 0.0))
+        magnitude = max(0.0, min(1.0, float(magnitude)))
+        proximity = cue.get("guidance_proximity")
+        if not isinstance(proximity, (int, float)):
+            proximity = 1.0 if (ahead or 0) <= 20 else \
+                0.8 if (ahead or 0) <= 60 else 0.6
         pan = side * (0.25 + 0.70 * magnitude)
-        proximity = 1.0 if (ahead or 0) <= 20 else \
-            0.8 if (ahead or 0) <= 60 else 0.6
         self.play("curve", pan=pan,
-                  volume=(0.45 + 0.55 * magnitude) * proximity)
+                  volume=(0.45 + 0.55 * magnitude)
+                  * max(0.0, min(1.0, float(proximity))))
+
+    def _online_difficulty(self):
+        """Dificuldade da sala online (para a orientação por bipes).
+
+        A sala guarda a dificuldade no servidor e o cliente a recebe
+        em ``net.room_difficulty``; sem ela (ainda conectando), vale
+        a das Configurações. Sem passar a dificuldade, o cue_state
+        online orientava sempre como "normal" -- no fácil online a
+        deriva prevista era a do normal e o bip corrigia cedo demais.
+        """
+        net = getattr(self, "net", None)
+        difficulty = getattr(net, "room_difficulty", None) \
+            if net is not None else None
+        if isinstance(difficulty, str) and difficulty:
+            return difficulty
+        settings = getattr(self, "settings", None)
+        return getattr(settings, "difficulty", None) \
+            or getattr(self, "selected_difficulty", None) or "normal"
 
     def _cue_state(self, view):
         """cue_state da simulação (offline) ou função pura (online)."""
@@ -1999,7 +2039,7 @@ class Game:
             if _race_mod is not None and hasattr(_race_mod, "cue_state"):
                 return _race_mod.cue_state(
                     view["track"], view["distance"], view["speed"],
-                    view["lateral"])
+                    view["lateral"], self._online_difficulty())
         except Exception:
             return None
         return None
@@ -2075,7 +2115,7 @@ class Game:
                     _race_mod, "brake_warning_cue"):
                 cue = _race_mod.brake_warning_cue(
                     view["track"], view["distance"], view["speed"],
-                    view["lateral"])
+                    view["lateral"], self._online_difficulty())
         except Exception:
             cue = None
         if not cue:

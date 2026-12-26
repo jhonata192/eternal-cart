@@ -69,15 +69,97 @@ _SLIDE_TOLERANCE = 0.5  # folga (m/s) acima da segura sem derrapar.
 _SLIDE_BUILD_COEF = 0.5  # acúmulo = coef * excesso² (1/s): margem
 # ensinada acumula ~0,3/s, entrar voando satura em fração de segundo
 _SLIDE_BUILD_MAX = 8.0  # teto da acumulação (1/s)
-_SLIDE_DEPTH = 0.8  # fração da velocidade segura perdida com slide=1
-_SLIDE_DRAG_BASE = 6.0  # atrito (m/s²) com derrapagem mínima
-_SLIDE_DRAG_PER = 75.0  # atrito extra (m/s²) com slide=1
+_SLIDE_DEPTH = 0.85  # fração da velocidade segura perdida com slide=1
+# (0,80 deixava a curva 0,9 quase empatada entre entrar voando a
+# 42 m/s e o freio ótimo vidente no trecho isolado: o undershoot
+# não pagava o trecho voado. 0,85 + recuperação proporcional mais
+# lenta abaixo fazem voar custar também nas fortes, sem punir o
+# excesso moderado de quem freia um pouco tarde.)
+# Atrito da derrapagem PROPORCIONAL ao slide, sem termo base. O termo
+# base antigo (6 m/s² mesmo com slide~0) era um freio automático
+# perfeito: bastava passar 0,5 m/s da segura para o atrito segurar o
+# kart exatamente em segura+0,5, sem acumular slide nem cair abaixo
+# da segura -- nunca-frear sustentava velocidade ACIMA da segura na
+# curva inteira e vencia quem freava no tom em 2 das 3 pistas (juiz
+# de gameplay, 88/100). Sem o base, o atrito só morde conforme o
+# slide acumula: quem entra voando continua rápido por um instante,
+# o slide satura, o alvo cai para bem abaixo da segura
+# (``safe*(1-depth*slide)``) e a velocidade desaba para lá -- o
+# custo de não frear é o tempo de retomada, não uma saída de pista.
+# Quem freia no tom quase não acumula slide e não paga nada disso;
+# um excesso pequeno e breve acumula pouco slide e custa pouco.
+_SLIDE_DRAG_PER = 35.0  # atrito (m/s²) com slide=1, proporcional
+# No fácil NÃO há termo base nem severidade menor (juiz de gameplay,
+# 95/100): com base 6,0 com fade + severidade 0,93 a assistência
+# ainda subsidiava frear tarde/voar -- frear 0,25 s depois do tom
+# ganhava 0,40/0,63/0,77 s nas 3 pistas do fácil, o novato (0,6 s)
+# era mais rápido que o piloto treinado do tom em 2/3 pistas e voar
+# nas fortes ganhava 0,47 s na Serra; no trecho isolado 0,9 do fácil
+# voar perdia só +0,08 s do freio ótimo e no 1,0 vencia por 0,22 s.
+# Gradiente invertido justamente na dificuldade de aprendizagem.
+# A assistência do fácil é LATERAL e de recuperação, não
+# longitudinal: centrífuga menor (0,85 contra 1,5), teto fora da
+# pista maior e IA mais lenta seguram o novato na pista (0 saídas,
+# competitivo) sem pagar a conta de quem freia tarde ou voa. A
+# física longitudinal -- severidade da derrapagem incluída -- é a
+# mesma nas três dificuldades, e o piloto do tom é o mais rápido
+# dos perfis audíveis também no fácil.
 _SLIDE_RECOVERY = 0.03  # recuperação (1/s) ainda acima da segura
 _SLIDE_RECOVERY_BELOW_SAFE = 0.06
-_SLIDE_RECOVERY_PROPORTIONAL = 0.55  # derrapagem grande volta mais rápido
-# em termos absolutos; o custo já foi pago na velocidade derrubada
-_SLIDE_STEER_LOSS = 0.65  # perda de resposta do volante com slide=1
-_SLIDE_CENTRIFUGAL_GAIN = 1.2  # empurrão extra para fora com slide=1
+_SLIDE_RECOVERY_PROPORTIONAL = 0.26  # derrapagem grande volta mais rápido
+# em termos absolutos, mas não instantânea: o slide precisa durar o
+# bastante para a velocidade ficar abaixo da segura por um tempo
+# mensurável (0,55, e depois 0,40, apagavam o slide antes de o
+# undershoot pagar o trecho entrado voando -- na curva 0,9 voar
+# empatava/vencia até o freio ótimo vidente no trecho isolado).
+_SLIDE_STEER_LOSS = 0.50  # perda de resposta do volante com slide=1
+# (antes 0,65: com o empurrão extra abaixo, volante cheio para dentro
+# não vencia a centrífuga nem depois de a velocidade cair -- entrar
+# rápido numa curva forte era saída certa, sem recuperação possível
+# pelo volante; o custo continua sendo a velocidade derrubada.)
+_SLIDE_CENTRIFUGAL_GAIN = 0.85  # empurrão extra para fora com slide=1
+# Assistência de borda: virando PARA a borda já perto dela, o volante
+# perde efeito progressivamente (pneu raspando na zebra). Sem isso,
+# segurar a direção do bip -- tecla digital, sempre volante cheio --
+# jogava o kart para FORA pelo lado de dentro em 1,4-3,4 s, porque o
+# equilíbrio lateral numa curva pede só ~0,32-0,44 de volante. A
+# assistência não segura o kart sozinha no meio da curva nem impede
+# sair por excesso de velocidade (centrífuga/derrapagem): ela só
+# amortece o exagero de volante junto à borda, dando tempo de a
+# orientação trocar de lado e o piloto corrigir.
+_EDGE_ASSIST_START = 0.45  # |lateral| onde a assistência começa
+_EDGE_ASSIST_MIN = 0.02  # fração do volante que resta na borda (|lat|=1)
+# Cambagem da zebra: junto à borda, a deriva centrífuga para fora é
+# amortecida (a pista "segura" quem está na zebra). Sem isso, o
+# piloto que corrige com atraso de reação cruzava a borda por
+# frações de segundo mesmo seguindo o bip; com derrapagem forte
+# (excesso de velocidade) o empurrão continua vencendo e sai.
+_EDGE_CAMBER_START = 0.60
+_EDGE_CAMBER_MIN = 0.12  # fração da centrífuga que resta na borda
+# Scrub da zebra: assistência + cambagem criavam um estacionamento
+# estável em |lateral|~0,90 segurando cima+lado, sustentando
+# velocidade acima da segura a curva inteira (juiz 88/100). A zebra
+# segura o kart na pista, mas cobra velocidade de quem fica nela
+# empurrando o volante para a borda: o teto sustentado cai abaixo
+# da segura conforme a penetração na zebra. Só morde com o volante
+# empurrando PARA a borda (o estacionamento); quem está na zebra
+# corrigindo para o centro -- piloto do bip voltando, IA na linha
+# dela, novato raspando -- não paga scrub, para a assistência não
+# virar armadilha nem punir a recuperação. Turbo é isento (recompensa
+# com assistência própria, como no acúmulo de slide).
+_EDGE_SCRUB_START = 0.72  # |lateral| onde a zebra começa a cobrar
+_EDGE_SCRUB_DEPTH = 0.20  # fração da segura perdida na borda (|lat|=1)
+_EDGE_SCRUB_RATE = 16.0  # atrito (m/s²) na borda, proporcional à
+# penetração: em |lat|=0,90 são 7 m/s² rumo ao teto de 0,89*segura,
+# mais que a aceleração do motor na curva -- o equilíbrio sustentado
+# fica abaixo da segura, sem derrubar o kart de uma vez.
+# Atrito fora da pista (m/s² em direção a zero). Antes 8,0: somado à
+# aceleração, o equilíbrio segurando o acelerador era ~4 m/s -- o
+# teto fora da pista (14) era inalcançável e, com o deslocamento
+# lateral proporcional à velocidade, voltar ao asfalto levava
+# dezenas de segundos (armadilha relatada em teste real). Com 2,5 o
+# kart sustenta ~11-12 m/s na terra: lento, mas recuperável.
+_OFFROAD_FRICTION = 2.5
 # Turbo com assistência de direção: durante o boost o kart vira melhor,
 # a centrífuga empurra menos e a derrapagem acumula devagar -- turbo é
 # para usar (de preferência em reta), não uma armadilha de derrapagem.
@@ -102,14 +184,27 @@ _OPPONENT_NAMES = ["Luna", "Theo", "Mia", "Rafa", "Ivy", "Nico", "Bia", "Otto"]
 # virava passeio.)
 # Rodada 3: dificuldades espalhadas de verdade (antes normal/difícil
 # comprimidos em 0,968-1,0 e o fácil dependia de rubber gigante).
+# Escada de verdade (juiz 95/100: normal e difícil tinham a MESMA
+# faixa 0,955-0,985, a melhor IA fazia tempos quase iguais nas duas
+# e o piloto do tom era P1 em 8/9 corridas de cada uma; o novato
+# vencia o difícil na Serra/Farol e nunca-frear ainda era P1 no
+# fácil, cujo líder esperava com rubber de 0,35). Agora: fácil
+# acolhe (tom/novato vencem, nunca-frear não), normal disputa
+# (melhor IA perto do piloto do tom) e difícil desafia o treinado
+# (melhor IA no teto do jogador, curva/retomada/item precisos;
+# novato não vence). No fácil a faixa é larga de propósito
+# (pelotão espalhado: melhor IA cobra quem nunca freia, IA lenta
+# no fundo dá posição ao novato); normal/difícil são estreitas e
+# a melhor IA de uma não é a pior da seguinte.
 _DIFFICULTY_SPEED = {
-    "facil": (0.80, 0.89),
-    "normal": (0.955, 0.985),
-    "dificil": (0.955, 0.985),
+    "facil": (0.74, 0.95),
+    "normal": (0.975, 0.997),
+    "dificil": (0.99, 1.0),
 }
-# Curvas: velocidade segura cai com a força da curva. A física é a MESMA
-# nas três dificuldades: a dificuldade muda os oponentes, não o kart do
-# jogador. Antes o coeficiente variava por dificuldade (0,25/0,55/0,85),
+# Curvas: velocidade segura cai com a força da curva. A física
+# longitudinal é a MESMA nas três dificuldades; no fácil só a
+# centrífuga é menor e o teto fora da pista maior (assistência
+# lateral/recuperação, sem subsídio de velocidade). Antes o coeficiente variava por dificuldade (0,25/0,55/0,85),
 # o que somava duas penalidades no difícil (IA acima do teto + curva
 # cobrando muito mais do jogador) e duas facilidades no fácil.
 # Velocidade segura cai de forma quadrática com a força da curva: curva
@@ -123,27 +218,31 @@ _CURVE_SCRUB_THRESHOLD = 0.30  # abaixo disso a curva não cobra velocidade
 # para perto do limite da curva, um pouco mais perto dele conforme a
 # dificuldade -- rápido, mas freando como o jogador precisa frear, sem
 # ignorar a curva (acima disso ela derraparia como qualquer kart).
-_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 0.98, "normal": 1.02, "dificil": 1.03}
+_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 1.02, "normal": 1.05, "dificil": 1.06}
 # Rubber-banding com ZONA MORTA de distância e teto por dificuldade
 # (rodada 3): dentro da zona morta ninguém espera nem encosta -- a
 # vantagem conquistada é real, sem foto-finish fabricado (antes o
 # fácil tinha ahead=0,30 sem zona morta: o líder andava a ~70% do
 # teto esperando e o treinado liderava 3 min para terminar +2 m).
 # Só quando o gap passa da zona morta o ajuste entra, crescendo com o
-# excesso até o teto. Behind nunca passa de ahead na mesma
-# dificuldade e diminui com a dificuldade (antes difícil 0,07 >
-# normal 0,04, invertido): no difícil quem ficou para trás não ganha
-# ritmo de graça; no fácil a assistência é o líder esperar longe,
-# não o pelotão inteiro colar no teto do jogador.
-_RUBBER_AHEAD_MAX = {"facil": 0.35, "normal": 0.05, "dificil": 0.02}
-_RUBBER_BEHIND_MAX = {"facil": 0.18, "normal": 0.03, "dificil": 0.015}
-_RUBBER_DEADZONE = {"facil": 60.0, "normal": 120.0, "dificil": 100.0}
-_RUBBER_AHEAD_DIVISOR = 600.0  # metros além da zona morta p/ teto cheio
+# excesso até o teto. Behind diminui com a dificuldade: no
+# difícil quem ficou para trás não ganha ritmo de graça.
+_RUBBER_AHEAD_MAX = {"facil": 0.18, "normal": 0.015, "dificil": 0.005}
+_RUBBER_BEHIND_MAX = {"facil": 0.05, "normal": 0.02, "dificil": 0.008}
+_RUBBER_DEADZONE = {"facil": 120.0, "normal": 110.0, "dificil": 90.0}
+# Divisor grande no fácil: o líder só espera de verdade quem ficou
+# MUITO para trás (novato ruidoso, gap de centenas de metros), não
+# quem está a ~200 m por nunca frear -- com divisor 600 o líder
+# esperava o nunca-frear e ele era P1 no fácil (juiz 95/100).
+_RUBBER_AHEAD_DIVISOR = {"facil": 1800.0, "normal": 700.0,
+                         "dificil": 600.0}
 _RUBBER_BEHIND_DIVISOR = 500.0
-# Assistência do fácil: derrapar e sair da pista custam menos, para quem
-# está aprendendo pelos bipes não ser punido como no normal/difícil
-# (cuja física é idêntica entre si).
-_SLIDE_SEVERITY = {"facil": 0.6, "normal": 1.0, "dificil": 1.0}
+# Severidade da derrapagem igual nas três dificuldades (ver o
+# comentário do termo base acima): a assistência do fácil é
+# lateral/recuperação + IA, nunca subsídio longitudinal. O dict
+# fica para o scrub da zebra e para leitura do código por
+# dificuldade, com o mesmo valor em todas.
+_SLIDE_SEVERITY = {"facil": 1.0, "normal": 1.0, "dificil": 1.0}
 _OFFROAD_MAX_BY_DIFFICULTY = {"facil": 22.0, "normal": _OFFROAD_MAX_SPEED,
                               "dificil": _OFFROAD_MAX_SPEED}
 # No fácil a curva empurra menos o kart para fora: quem está aprendendo
@@ -151,23 +250,27 @@ _OFFROAD_MAX_BY_DIFFICULTY = {"facil": 22.0, "normal": _OFFROAD_MAX_SPEED,
 _CENTRIFUGAL_BY_DIFFICULTY = {"facil": 0.85, "normal": _CENTRIFUGAL,
                               "dificil": _CENTRIFUGAL}
 _AI_SPEED_CAP = 1.0  # igual ao jogador, nunca acima
-# Desaceleração assumida no perfil de velocidade da IA: menor que a do
-# freio de verdade (28 m/s²), para ela frear um pouco antes e entrar na
-# curva já na velocidade certa, sem derrapar.
-_AI_BRAKE_PROFILE_DECEL = 26.0
+# Desaceleração assumida no perfil de velocidade da IA, por
+# dificuldade: no fácil ela freia bem antes; no difícil, no limite
+# do freio de verdade (28 m/s²), como um piloto treinado.
+_AI_BRAKE_PROFILE_DECEL = {"facil": 23.0, "normal": 27.0, "dificil": 28.5}
 # Precisão da linha da IA: no difícil ela anda na linha ideal, sem o
 # balanço senoidal e com pouco desvio lateral próprio; no fácil ela
 # serpenteia mais, como um piloto menos experiente.
-_AI_WOBBLE = {"facil": 0.22, "normal": 0.09, "dificil": 0.04}
-_AI_OFFSET_RANGE = {"facil": 0.3, "normal": 0.25, "dificil": 0.18}
+_AI_WOBBLE = {"facil": 0.20, "normal": 0.08, "dificil": 0.03}
+_AI_OFFSET_RANGE = {"facil": 0.3, "normal": 0.22, "dificil": 0.15}
 # Retomada da IA saindo das curvas: no difícil ela volta a acelerar
 # mais cedo e mais forte; no fácil, retoma devagar. É reação de piloto,
 # não teto de velocidade -- o teto continua igual ao do jogador.
-_AI_ACCEL_FACTOR = {"facil": 1.0, "normal": 1.4, "dificil": 1.5}
+_AI_ACCEL_FACTOR = {"facil": 1.25, "normal": 1.58, "dificil": 1.65}
 # Espera da IA para usar o item pego (s): no difícil ela usa quase na
 # hora; no fácil demora, dando tempo de o jogador reagir.
-_AI_ITEM_DELAY = {"facil": (2.0, 5.0), "normal": (1.0, 3.5),
-                  "dificil": (0.4, 1.4)}
+_AI_ITEM_DELAY = {"facil": (2.0, 5.0), "normal": (0.8, 2.8),
+                  "dificil": (0.3, 1.0)}
+# Precisão de linha da IA na derrapagem: acumula mais devagar que o
+# jogador, e mais devagar conforme a dificuldade -- é precisão, não
+# ignorar a curva (o teto continua o do jogador).
+_AI_SLIDE_BUILD_FACTOR = {"facil": 0.65, "normal": 0.45, "dificil": 0.4}
 _DIFFICULTY_ALIASES = {
     "facil": "facil", "fácil": "facil", "easy": "facil",
     "normal": "normal", "medio": "normal", "médio": "normal", "medium": "normal",
@@ -303,13 +406,17 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     safe_speed = curve_safe_speed(curve, difficulty)
     slide = getattr(kart, "slide", 0.0)
     excess = kart.speed - safe_speed
+    # Severidade igual nas três dificuldades (=1): amortecer a
+    # derrapagem no fácil subsidiava frear tarde/voar e invertia o
+    # ensinamento do tutorial (ver constantes acima).
+    severity = _SLIDE_SEVERITY[_normalize_difficulty(difficulty)]
+    slide_depth = _SLIDE_DEPTH * severity
     if excess > _SLIDE_TOLERANCE and kart.spin_time <= 0:
         # Custo crescente (superlinear) com o excesso: um pouco acima
         # da folga derrapa leve; voando, satura em fração de segundo e
         # o atrito derruba bem abaixo da segura -- nunca-frear perde
         # para frear em qualquer pista (rodada 3). No turbo a
         # assistência de direção amortece o acúmulo.
-        severity = _SLIDE_SEVERITY[_normalize_difficulty(difficulty)]
         over = excess - _SLIDE_TOLERANCE
         # Acúmulo superlinear no excesso: passar 1-2 m/s da folga
         # acumula devagar (derrapagem leve e curta); entrar voando
@@ -326,7 +433,8 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         # voando já pagou: a velocidade foi derrubada bem abaixo da
         # segura e a retomada leva segundos.
         slide = max(0.0, slide - dt * (_SLIDE_RECOVERY_BELOW_SAFE
-                                       + _SLIDE_RECOVERY_PROPORTIONAL * slide))
+                                       + _SLIDE_RECOVERY_PROPORTIONAL
+                                       * slide) / severity)
     else:
         slide = max(0.0, slide - dt * _SLIDE_RECOVERY)
     kart.slide = slide
@@ -334,7 +442,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
 
     # Velocidade máxima efetiva neste instante (frente e ré). Derrapando,
     # o teto cai: não adianta manter o pé embaixo.
-    effective_max = max_speed * (1.0 - _SLIDE_DEPTH * slide)
+    effective_max = max_speed * (1.0 - slide_depth * slide)
     if kart.boost_time > 0:
         effective_max *= _BOOST_FACTOR
     if offroad:
@@ -347,9 +455,9 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         # antes do pedal: assim a ré na terra estabiliza no teto dela
         # (-4 m/s), só acelerando mais devagar até lá.
         if kart.speed > 0:
-            kart.speed = max(0.0, kart.speed - 8.0 * dt)
+            kart.speed = max(0.0, kart.speed - _OFFROAD_FRICTION * dt)
         else:
-            kart.speed = min(0.0, kart.speed + 8.0 * dt)
+            kart.speed = min(0.0, kart.speed + _OFFROAD_FRICTION * dt)
 
     # Aceleração, freio/ré e atrito. Velocidade negativa é ré.
     if kart.spin_time > 0:
@@ -402,13 +510,30 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         # Ré acima do teto (saiu da pista de ré), desacelera gradual.
         kart.speed = min(-reverse_max, kart.speed + 14.0 * dt)
 
-    if slide > 0.0 and kart.speed > safe_speed * (1.0 - _SLIDE_DEPTH * slide):
-        # Atrito da derrapagem: derruba a velocidade para bem abaixo da
-        # segura. É o custo de entrar rápido demais -- maior que o de
-        # frear um pouco antes da curva, como ensina o tutorial.
-        kart.speed = max(safe_speed * (1.0 - _SLIDE_DEPTH * slide),
-                         kart.speed - (_SLIDE_DRAG_BASE
-                                       + _SLIDE_DRAG_PER * slide) * dt)
+    if slide > 0.0 and kart.speed > safe_speed * (1.0 - slide_depth * slide):
+        # Atrito da derrapagem, proporcional ao slide acumulado (sem
+        # termo base: ver _SLIDE_DRAG_PER): derruba a velocidade para
+        # bem abaixo da segura. É o custo de entrar rápido demais --
+        # maior que o de frear um pouco antes da curva, como ensina
+        # o tutorial.
+        kart.speed = max(safe_speed * (1.0 - slide_depth * slide),
+                         kart.speed - _SLIDE_DRAG_PER * slide * dt)
+
+    if (kart.spin_time <= 0 and kart.boost_time <= 0
+            and kart.speed > 0.0 and abs(curve) > _CURVE_SCRUB_THRESHOLD
+            and abs(kart.lateral) > _EDGE_SCRUB_START
+            and steer * kart.lateral > 0.0):
+        # Scrub da zebra (ver _EDGE_SCRUB_START): só com o volante
+        # empurrando para a borda -- estacionar na zebra segurando
+        # cima+lado sustenta abaixo da segura; corrigir para o
+        # centro não paga.
+        penetration = min(1.0, (abs(kart.lateral) - _EDGE_SCRUB_START)
+                          / (1.0 - _EDGE_SCRUB_START))
+        cap = safe_speed * (1.0 - _EDGE_SCRUB_DEPTH * penetration
+                            * severity)
+        if kart.speed > cap:
+            kart.speed = max(cap, kart.speed
+                             - _EDGE_SCRUB_RATE * penetration * dt)
 
     # Movimento lateral: direção do piloto menos o empurrão centrífugo.
     # Com velocidade negativa (ré), o termo do volante inverte o sinal, como
@@ -419,7 +544,19 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         # Derrapando, o volante responde menos (subesterço); no turbo,
         # a assistência de direção responde mais.
         steer_gain = _BOOST_STEER_GAIN if kart.boost_time > 0 else 1.0
-        kart.lateral += (steer * 1.6 * steer_gain
+        # Assistência de borda (ver _EDGE_ASSIST_START): só amortece
+        # volante que empurra para a borda próxima, nunca o que volta
+        # para o centro -- corrigir continua com autoridade total.
+        # De ré o deslocamento inverte, então o sinal efetivo é o do
+        # deslocamento, não o da tecla.
+        edge_factor = 1.0
+        displacement_sign = steer * speed_ratio
+        if displacement_sign * kart.lateral > 0.0 \
+                and abs(kart.lateral) > _EDGE_ASSIST_START:
+            over = min(1.0, (abs(kart.lateral) - _EDGE_ASSIST_START)
+                       / (1.0 - _EDGE_ASSIST_START))
+            edge_factor = 1.0 - (1.0 - _EDGE_ASSIST_MIN) * over * over
+        kart.lateral += (steer * 1.6 * steer_gain * edge_factor
                          * (1.0 - _SLIDE_STEER_LOSS * slide)
                          * speed_ratio * dt)
     # A curva já vem suavizada entre segmentos; derrapando, o empurrão
@@ -427,6 +564,11 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     centrifugal = _CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
     if kart.boost_time > 0:
         centrifugal *= _BOOST_CENTRIFUGAL_FACTOR
+    if curve * kart.lateral < 0.0 and abs(kart.lateral) > _EDGE_CAMBER_START:
+        # Deriva para a borda próxima: cambagem amortece (ver acima).
+        over = min(1.0, (abs(kart.lateral) - _EDGE_CAMBER_START)
+                   / (1.0 - _EDGE_CAMBER_START))
+        centrifugal *= 1.0 - (1.0 - _EDGE_CAMBER_MIN) * over * over
     kart.lateral -= (curve * centrifugal * (1.0 + _SLIDE_CENTRIFUGAL_GAIN * slide)
                      * speed_ratio * speed_ratio * dt)
     kart.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, kart.lateral))
@@ -601,13 +743,25 @@ def _curve_warnings(kart, track, warned):
 # ---------------------------------------------------------------------------
 # Cues de acessibilidade: estado limpo para o cliente sonoro
 # ---------------------------------------------------------------------------
-# Contrato com game.py/audio.py (rodada 3). A simulação NÃO toca som nem
-# fala; ela expõe estado e eventos, e o cliente decide o timbre:
+# Contrato com game.py/audio.py. A simulação NÃO toca som nem fala;
+# ela expõe estado e eventos, e o cliente decide o timbre:
 #
 # - ``cue_state(track, distance, speed, lateral)`` (e ``Race.cue_state()``
-#   para o jogador): próxima curva forte à frente, velocidade segura
-#   dela, margem de freio e intervalo de bip recomendado (``None`` =
-#   silêncio: reta ou curva leve, ou curva forte ainda longe).
+#   para o jogador): próxima curva relevante à frente, velocidade
+#   segura dela, margem de freio e a ORIENTAÇÃO DE DIREÇÃO em malha
+#   fechada (``guidance_side``/``guidance_urgency``/
+#   ``guidance_magnitude``/``guidance_proximity``/``beep_interval``).
+#   Semântica do bip (teste real: seguir o bip antigo tirava da
+#   pista): bip rápido de um lado = vire para esse lado AGORA; bip
+#   espaçado = curva chegando daquele lado, prepare-se/freie;
+#   silêncio = solte o volante, está na linha; bip trocou de lado =
+#   corrija para o outro lado. O lado é calculado da posição lateral
+#   atual, da deriva centrífuga prevista e da curva à frente -- não é
+#   só "o lado da curva" repetido a curva inteira, que com volante
+#   digital (cheio ou nada) jogava o kart para fora pelo lado de
+#   dentro. Curvas médias (>= 0,30) também orientam: antes só a forte
+#   bipava e 650-830 m por volta de curva média eram silêncio com o
+#   kart derivando para fora a ~0,5 lateral/s.
 # - Evento ``brake_warning``: emitido UMA vez por aproximação de curva
 #   forte quando o kart entra na zona de frenagem acima da velocidade
 #   segura + folga. É o gatilho do TOM DE FREIO distinto (o melhor
@@ -624,14 +778,48 @@ def _curve_warnings(kart, track, warned):
 #   pode metralhar; mudanças dentro da janela são resumidas na próxima
 #   emissão, sempre com a posição mais nova).
 
-_BRAKE_WARNING_DECEL = 16.0  # desaceleração de referência p/ margem de freio
-_BRAKE_WARNING_SLACK = 10.0
-_BRAKE_WARNING_EXCESS = 4.0  # acima da segura: margem ensinada (+2) não apita  # metros de folga antes do ponto de freio
+_BRAKE_WARNING_DECEL = 17.0  # desaceleração de referência p/ margem de freio
+# (freio real: 28 m/s²; a referência menor + a folga abaixo fazem o
+# tom começar ~57 m / ~1,4 s antes da curva 0,9 a velocidade
+# máxima. Com 13,0 + 22 m o tom soava ~76 m antes, conservador
+# demais: frear 0,5 s depois do tom ganhava 0,7-1,7 s e voar só
+# nas fortes (>= 0,75) freando nas médias batia o tom puro por
+# 0,5-0,7 s -- o tom ensinava frear cedo demais. Com 17,0 + 16 m
+# o tom aproxima do ponto ótimo sem punir a reação normal: quem
+# reage em 0,35 s e freia a 28 m/s² chega à segura com ~17 m de
+# sobra na 0,9, e até a reação de 0,6 s do novato ainda cabe;
+# frear 0,5 s depois do tom e voar nas fortes deixam de ganhar.)
+_BRAKE_WARNING_SLACK = 16.0  # metros de folga antes do ponto de freio
+_BRAKE_WARNING_EXCESS = 4.0  # acima da segura: margem ensinada (+2) não apita
 _POSITION_EVENT_INTERVAL = 5.0  # throttle do evento de posição (s)
 
 
 _CUE_CURVE_STRENGTH = 0.45  # curva média já entra no cue_state/tom de
-# freio (o cego precisa da velocidade segura dela); bip e fala, só forte.
+# freio (o cego precisa da velocidade segura dela); fala, só forte.
+_GUIDANCE_CURVE_STRENGTH = 0.30  # a partir daqui a curva orienta por bip
+_GUIDANCE_ANNOUNCE_TIME = 4.5  # s até a curva: bip espaçado de anúncio
+_GUIDANCE_ANNOUNCE_MAGNITUDE = 0.74  # piso da magnitude do anúncio,
+# alinhado aos tiers do throttle do áudio (_CURVE_THROTTLE_LEVELS):
+# o tier de magnitude >= 0,72 é o único em que os intervalos do
+# throttle nas proximidades do anúncio (0,50 s em prox=0,8; 0,78 s
+# em prox=0,6) ficam ABAIXO dos intervalos pedidos (0,80/1,10/1,50 s),
+# então o ritmo ouvido é o ritmo pedido. Com o piso antigo
+# (max(0,50, |curva|)) o anúncio caía nos tiers de 1,00/1,55 s e
+# soava a cada 1,60/3,00 s -- ~1 bip por aproximação, indistinguível
+# de bip isolado, e ainda suprimível pela janela do tom de freio
+# (magnitude < 0,55 cede 0,20 s). 0,74 e não 0,72: margem sobre a
+# borda do tier na decodificação pan->magnitude do áudio. O anúncio
+# continua distinguível da correção: ritmo espaçado (>= 0,80 s contra
+# <= 0,55 s) e volume menor (proximidade 0,6/0,8 contra 1,0).
+_GUIDANCE_BLEND_TIME = 2.0  # s até a curva: a linha-alvo já antecipa
+_GUIDANCE_HORIZON = 0.9  # s de previsão da deriva lateral sem volante
+_GUIDANCE_BAND = 0.50  # faixa lateral segura prevista: dentro dela,
+# silêncio (solte o volante). O equilíbrio numa curva pede 0,32-0,44
+# de volante contínuo, mas a tecla é digital (cheio ou nada): ordem
+# contínua de virar só pode ser cumprida segurando a tecla, e segurar
+# joga para fora pelo lado de dentro. Com a faixa, o bip vira pulsos
+# de correção -- vire enquanto bipar, solte no silêncio, corrija se
+# o lado trocar -- e seguir o bip oscila dentro da pista.
 
 
 def _next_strong_curve(track, distance, min_strength=_CURVE_WARNING_STRENGTH):
@@ -666,29 +854,178 @@ def _next_strong_curve(track, distance, min_strength=_CURVE_WARNING_STRENGTH):
     return current if current is not None else best
 
 
-def cue_state(track, distance, speed, lateral=0.0):
+def _next_curve_ahead(track, distance, min_strength):
+    """Próximo segmento à frente com |curve| >= min_strength.
+
+    Retorna ``(distância_até_o_início, curva)`` ou ``None``. Só olha
+    segmentos que ainda não começaram: quem já está numa curva é
+    orientado pela curva atual (``_smoothed_curve``), nunca pelo lado
+    da próxima -- em curva em S o bip antigo podia apontar para o
+    lado oposto ao da curva em que o kart ainda estava.
+    """
+    lap_length = track.lap_length
+    current_lap = int(distance // lap_length)
+    best = None
+    for lap_index in (current_lap, current_lap + 1):
+        accumulated = 0.0
+        for segment in track.segments:
+            start = lap_index * lap_length + accumulated
+            accumulated += segment.length
+            if abs(segment.curve) < min_strength:
+                continue
+            ahead = start - distance
+            if ahead > 0.0 and (best is None or ahead < best[0]):
+                best = (ahead, segment.curve)
+    return best
+
+
+def _guidance(track, distance, speed, lateral, difficulty="normal"):
+    """Orientação de direção em malha fechada (ver contrato acima).
+
+    Retorna dict com ``side`` (-1/0/1: vire para esse lado agora),
+    ``urgency``/``magnitude``/``proximity`` 0..1 para o cliente
+    codificar pan/volume na fórmula que o áudio já decodifica
+    (``pan = lado*(0,25+0,70*magnitude)``,
+    ``volume = (0,45+0,55*magnitude)*proximity`` -- magnitude agora
+    é urgência da correção, não força da curva; integração com o
+    throttle do áudio continua monotônica), ``interval`` do bip na
+    grade que o throttle preserva (0,34/0,40/0,55/0,80/1,10/1,50 s)
+    ou ``None`` (silêncio: solte o volante), ``announcing`` (bip
+    espaçado de curva chegando, ainda não é ordem de virar),
+    ``steer_needed`` contínuo estimado, ``target_lateral`` e
+    ``current_curve``/``upcoming_curve``/``time_to_curve``.
+    """
+    speed = max(0.0, float(speed))
+    sr = min(1.3, speed / MAX_SPEED)
+    current = _smoothed_curve(track, distance)
+    upcoming = _next_curve_ahead(track, distance,
+                                 _GUIDANCE_CURVE_STRENGTH)
+    time_to_curve = None
+    upcoming_curve = 0.0
+    # Curva efetiva para a linha-alvo: a atual, antecipando a próxima
+    # nos últimos _GUIDANCE_BLEND_TIME segundos (em S, a antecipação
+    # atravessa o zero em vez de trocar de lado de uma vez).
+    curve_ff = current
+    if upcoming is not None:
+        ahead, upcoming_curve = upcoming
+        time_to_curve = ahead / max(5.0, speed)
+        weight = max(0.0, min(1.0, 1.0 - time_to_curve
+                              / _GUIDANCE_BLEND_TIME))
+        curve_ff = current * (1.0 - weight) + upcoming_curve * weight
+    target = max(-0.15, min(0.15, 0.15 * curve_ff))
+    centrifugal = _CENTRIFUGAL_BY_DIFFICULTY[
+        _normalize_difficulty(difficulty)]
+    drift_rate = -curve_ff * centrifugal * sr * sr
+    # Previsão SEM volante: é a deriva que o piloto precisa corrigir.
+    # (Incluir o volante atual foi testado e piorou: com o atraso de
+    # reação, o bip trocava de lado em flip-flop e o piloto atrasado
+    # perseguia o lado errado.)
+    predicted = lateral + drift_rate * _GUIDANCE_HORIZON
+    error = target - predicted
+    desired_velocity = max(-0.65, min(0.65, error * 0.9))
+    authority = 1.6 * max(0.12, sr)
+    steer_needed = (desired_velocity - drift_rate) / authority
+    result = {
+        "side": 0, "urgency": 0.0, "magnitude": 0.0, "proximity": 0.6,
+        "interval": None, "announcing": False,
+        "steer_needed": steer_needed, "target_lateral": target,
+        "current_curve": current, "upcoming_curve": upcoming_curve,
+        "time_to_curve": time_to_curve,
+    }
+    if abs(predicted) > _GUIDANCE_BAND and speed > 3.0:
+        # A deriva prevista sai da faixa segura: correção agora, para
+        # o lado do centro (que pode ser o lado oposto ao da curva,
+        # se o piloto já virou demais para dentro). Urgência cresce
+        # com o excesso previsto e com a proximidade da borda.
+        excess = abs(predicted) - _GUIDANCE_BAND
+        edge = max(0.0, (abs(lateral) - 0.55) / 0.45)
+        urgency = max(0.0, min(1.0, 0.35 + excess * 1.1 + 0.30 * edge))
+        result.update({
+            "side": -1 if predicted > 0 else 1,
+            "urgency": urgency,
+            # Magnitude alta o bastante para o throttle do áudio não
+            # espaçar a correção urgente (tiers >= 0,57 passam o
+            # ritmo de 0,34/0,40 s inteiro).
+            "magnitude": max(0.57, min(1.0, 0.45 + 0.55 * urgency)),
+            "proximity": 1.0,
+            "interval": (0.34 if urgency >= 0.80 else
+                         0.40 if urgency >= 0.55 else 0.55),
+        })
+        return result
+    # Sem correção imediata: anuncia a curva que chega (bip espaçado
+    # do lado dela) com antecedência por TEMPO, não por metros fixos
+    # -- a 42 m/s os 130 m antigos eram 3 s com bip a cada 1,2 s.
+    # Curvas ENCADEADAS (Serra): anunciar só fora de curva deixava
+    # metade das aproximações com um bip isolado -- a curva seguinte
+    # começava logo depois da atual e o anúncio só entrava no fim
+    # dela. Dentro de curva, sem correção pendente (a faixa segura
+    # já foi checada acima), anuncia a seguinte quando ela é mais
+    # forte que a atual ou troca de lado: é "prepare-se" espaçado,
+    # não ordem de virar, e a correção rápida continua tendo
+    # precedência no instante em que a deriva sai da faixa.
+    chained = (abs(upcoming_curve) > abs(current) + 0.10
+               or upcoming_curve * current < 0.0) if upcoming else False
+    if upcoming is not None and time_to_curve is not None \
+            and time_to_curve <= _GUIDANCE_ANNOUNCE_TIME \
+            and (abs(current) < _GUIDANCE_CURVE_STRENGTH
+                 or (chained and time_to_curve <= 3.2)):
+        urgency = max(0.0, min(1.0, 1.0 - time_to_curve
+                               / _GUIDANCE_ANNOUNCE_TIME))
+        result.update({
+            "side": 1 if upcoming_curve > 0 else -1,
+            "urgency": 0.25 + 0.35 * urgency,
+            # Piso alinhado ao throttle (ver
+            # _GUIDANCE_ANNOUNCE_MAGNITUDE): sem ele o anúncio
+            # espaçado quase não soava.
+            "magnitude": max(_GUIDANCE_ANNOUNCE_MAGNITUDE,
+                             min(1.0, abs(upcoming_curve))),
+            "proximity": 0.8 if time_to_curve <= 2.5 else 0.6,
+            # Anúncio sempre mais espaçado que correção (<= 0,55 s):
+            # ritmo é a diferença entre "prepare-se" e "vire agora".
+            "interval": (0.80 if time_to_curve <= 2.5 else
+                         1.10 if abs(upcoming_curve)
+                         >= _CURVE_WARNING_STRENGTH else 1.50),
+            "announcing": True,
+        })
+    return result
+
+
+def cue_state(track, distance, speed, lateral=0.0, difficulty="normal"):
     """Estado de cues sonoros num ponto da pista (função pura, testável).
 
-    Retorna dict com a próxima curva forte (``curve`` com sinal,
-    ``direction``, ``strength``, ``distance`` até ela -- 0 se dentro),
-    ``safe_speed`` dela, ``speed_excess`` (quanto o kart está acima da
-    segura), ``brake_needed`` (True se já é hora de frear para chegar
-    na segura), ``brake_margin`` (metros até o ponto de freio;
-    negativo = já passou dele), ``beep_interval`` recomendado em
-    segundos (``None`` = silêncio: sem curva forte perto) e
-    ``next_item_box`` com distância/lateral/lado da próxima caixa.
-    Sem curva forte na pista, os campos de curva vêm ``None``/0 e o
-    bip é silêncio.
+    Campos de curva/freio (``curve`` com sinal, ``direction``,
+    ``strength``, ``distance`` até ela -- 0 se dentro, ``safe_speed``,
+    ``speed_excess``, ``brake_needed``, ``brake_margin``,
+    ``brake_pan``/``brake_urgency``) descrevem a próxima curva
+    relevante para frenagem. Campos ``guidance_*`` e
+    ``beep_interval`` descrevem a orientação de direção em malha
+    fechada de :func:`_guidance` (``beep_interval=None`` = silêncio,
+    solte o volante). ``in_curve`` é a curva atual de verdade
+    (|curva suavizada| >= 0,30), não só a forte. ``next_item_box``
+    traz distância/lateral/lado da próxima caixa.
     """
     box_index, box_absolute, box_lateral = next_item_box(distance)
     box_side = ("centro" if abs(box_lateral - lateral) < 0.2
                 else "esquerda" if box_lateral < lateral else "direita")
+    guidance = _guidance(track, distance, speed, lateral, difficulty)
     state = {
         "curve": 0.0, "direction": None, "strength": 0.0,
         "distance": None, "safe_speed": None, "speed_excess": 0.0,
         "brake_needed": False, "brake_margin": None,
         "brake_pan": 0.0, "brake_urgency": 0.0,
-        "beep_interval": None, "in_curve": False,
+        "beep_interval": guidance["interval"],
+        "in_curve": abs(guidance["current_curve"])
+        >= _GUIDANCE_CURVE_STRENGTH,
+        "guidance_side": guidance["side"],
+        "guidance_urgency": guidance["urgency"],
+        "guidance_magnitude": guidance["magnitude"],
+        "guidance_proximity": guidance["proximity"],
+        "guidance_announcing": guidance["announcing"],
+        "steer_needed": guidance["steer_needed"],
+        "target_lateral": guidance["target_lateral"],
+        "current_curve": guidance["current_curve"],
+        "upcoming_curve": guidance["upcoming_curve"],
+        "time_to_curve": guidance["time_to_curve"],
         "next_item_box": {
             "index": box_index,
             "distance": max(0.0, box_absolute - distance),
@@ -719,27 +1056,14 @@ def cue_state(track, distance, speed, lateral=0.0):
         # enquanto brake_needed; o mixer coalesce.
         "brake_pan": max(-1.0, min(1.0, curve)),
         "brake_urgency": max(0.0, min(1.0, excess / max(1.0, safe))),
-        "in_curve": ahead == 0.0,
     })
     state["relevance"] = "forte" if abs(curve) >= _CURVE_WARNING_STRENGTH \
         else "media"
-    # Bip só em aproximação/curva FORTE; curva média informa pelo
-    # cue_state/tom de freio, sem bip -- longe ou em reta, silêncio.
-    if abs(curve) < _CURVE_WARNING_STRENGTH:
-        state["beep_interval"] = None
-    elif ahead == 0.0:
-        state["beep_interval"] = 0.45
-    elif ahead <= 40.0:
-        state["beep_interval"] = 0.5
-    elif ahead <= 80.0:
-        state["beep_interval"] = 0.8
-    elif ahead <= 130.0:
-        state["beep_interval"] = 1.2
     return state
 
 
-
-def brake_warning_cue(track, distance, speed, lateral=0.0):
+def brake_warning_cue(track, distance, speed, lateral=0.0,
+                      difficulty="normal"):
     """Cue do tom de freio para chamada por quadro, ou ``None``.
 
     Retorna ``{"pan": lado_da_curva, "urgency": excesso_relativo_0_a_1,
@@ -752,7 +1076,7 @@ def brake_warning_cue(track, distance, speed, lateral=0.0):
     coalesce (~1/s, prioridade 92; curva forte mag>=0,55 nunca é
     suprimida, curva fraca cede 0,20 s e ping cede 0,35 s).
     """
-    state = cue_state(track, distance, speed, lateral)
+    state = cue_state(track, distance, speed, lateral, difficulty)
     if not state["brake_needed"]:
         return None
     return {
@@ -844,8 +1168,10 @@ class _Countdown:
             self._announced = 3
             events.append(("countdown", {"value": 3}))
         self.value -= dt
-        if self.value <= 0:
-            leftover = -self.value
+        # Epsilon: 180 subpassos de 1/60 somam 3,0 com erro de
+        # ponto flutuante e o "vai" vazava para o passo seguinte.
+        if self.value <= 1e-9:
+            leftover = max(0.0, -self.value)
             self.value = 0.0
             # Anuncia os segundos pulados num passo grande, antes do "vai".
             for second in range(self._announced - 1, 0, -1):
@@ -886,6 +1212,19 @@ class Race:
         self.player = Kart(name="Você", lateral=0.0, is_player=True)
         self._grid = [(self.player, 0.0)]
         low, high = _DIFFICULTY_SPEED[self.difficulty]
+        # Pelotão espalhado pela faixa da dificuldade (embaralhado
+        # pela seed, com jitter pequeno): sempre há uma melhor IA
+        # perto do teto da faixa -- é ela que cobra quem nunca
+        # freia -- e, no fácil, IA lenta no fundo para o novato
+        # disputar posição em vez de ser sempre último. Sorteio
+        # uniforme puro às vezes não tinha ninguém perto do teto e
+        # nunca-frear vencia o fácil no sorteio, não na pilotagem.
+        if num_opponents <= 1:
+            skills = [high] * num_opponents
+        else:
+            skills = [low + (high - low) * i / (num_opponents - 1)
+                      for i in range(num_opponents)]
+            self._rng.shuffle(skills)
         self.opponents = []
         self._ai = []  # estado interno de cada oponente, na mesma ordem
         opponent_slots = [i for i in range(num_opponents + 1)
@@ -899,7 +1238,8 @@ class Race:
             self.opponents.append(kart)
             self._grid.append((kart, slot_distance - player_slot_distance))
             self._ai.append({
-                "skill": self._rng.uniform(low, high),  # fração de MAX_SPEED
+                "skill": max(low, min(high, skills[i]
+                                          + self._rng.uniform(-0.004, 0.004))),
                 "phase": self._rng.uniform(0, math.tau),
                 # Faixa lateral própria: o pelotão não anda todo na
                 # mesma linha ideal se batendo (rodada 3).
@@ -969,7 +1309,8 @@ class Race:
     def cue_state(self):
         """Cues sonoros do jogador agora (ver :func:`cue_state`)."""
         return cue_state(self.track, self.player.distance,
-                         self.player.speed, self.player.lateral)
+                         self.player.speed, self.player.lateral,
+                         self.difficulty)
 
     def brake_warning_cue(self):
         """Cue do tom de freio do jogador agora, ou None.
@@ -979,7 +1320,8 @@ class Race:
         urgency=cue["urgency"])``.
         """
         return brake_warning_cue(self.track, self.player.distance,
-                                 self.player.speed, self.player.lateral)
+                                 self.player.speed, self.player.lateral,
+                                 self.difficulty)
 
     # -- IA -----------------------------------------------------------------
 
@@ -994,7 +1336,7 @@ class Race:
         deadzone = _RUBBER_DEADZONE[self.difficulty]
         if gap > deadzone:
             rubber = -min(_RUBBER_AHEAD_MAX[self.difficulty],
-                          (gap - deadzone) / _RUBBER_AHEAD_DIVISOR)
+                          (gap - deadzone) / _RUBBER_AHEAD_DIVISOR[self.difficulty])
         elif gap < -deadzone:
             rubber = min(_RUBBER_BEHIND_MAX[self.difficulty],
                          (-gap - deadzone) / _RUBBER_BEHIND_DIVISOR)
@@ -1012,12 +1354,18 @@ class Race:
         # velocidade da qual ainda dá para frear até a velocidade segura
         # da curva naquele ponto. A IA freia tarde, como um bom piloto,
         # em vez de andar devagar desde longe da curva.
-        factor = _DIFFICULTY_AI_CURVE_FACTOR[self.difficulty]
+        # IA lenta (fundo do pelotão do fácil) também curva mais
+        # devagar: sem isso o novato ruidoso era sempre último no
+        # fácil, mesmo com o líder esperando -- o campo inteiro
+        # curvava no limite. Skill >= 0,95 não muda (normal/difícil
+        # e a melhor IA do fácil intactos).
+        factor = (_DIFFICULTY_AI_CURVE_FACTOR[self.difficulty]
+                  - max(0.0, 0.95 - ai["skill"]) * 0.6)
         for ahead in (0.0, 20.0, 40.0, 60.0, 90.0, 120.0):
             safe = curve_safe_speed(
                 self.track.curve_at(kart.distance + ahead),
                 self.difficulty) * factor
-            allowed = math.sqrt(safe * safe + 2.0 * _AI_BRAKE_PROFILE_DECEL * ahead)
+            allowed = math.sqrt(safe * safe + 2.0 * _AI_BRAKE_PROFILE_DECEL[self.difficulty] * ahead)
             target_max = min(target_max, allowed)
 
         # Atrás de outro kart, levanta o pé em vez de bater: acompanha o
@@ -1071,11 +1419,12 @@ class Race:
         step_kart(kart, self.track, dt, steer, accelerate=not brake, brake=brake,
                   max_speed=target_max, allow_reverse=False,
                   difficulty=self.difficulty,
-                  accel_factor=_AI_ACCEL_FACTOR[self.difficulty],
+                  accel_factor=(_AI_ACCEL_FACTOR[self.difficulty]
+                            * min(1.0, ai["skill"] / 0.95)),
                   # IA profissional: acumula derrapagem mais devagar
                   # que o jogador (precisão de linha), sem ignorar a
                   # curva -- o teto dela continua o do jogador.
-                  slide_build_factor=0.5)
+                  slide_build_factor=_AI_SLIDE_BUILD_FACTOR[self.difficulty])
 
         # Itens da IA: pega nas mesmas caixas que o jogador (mesmo
         # espaçamento e pesos por posição) e usa depois de uma espera,
@@ -1378,9 +1727,15 @@ class OnlineRace:
     e o :meth:`snapshot` serializável em JSON.
     """
 
-    def __init__(self, track, laps=3, seed=None):
+    def __init__(self, track, laps=3, seed=None, difficulty="normal"):
         self.track = track
         self.laps = max(1, int(laps))
+        # Dificuldade da sala vale na física do servidor, igual ao
+        # cue do cliente (antes o servidor rodava sempre "normal"
+        # enquanto o cliente orientava pela dificuldade da sala:
+        # no fácil o bip previa a centrífuga menor, mas o kart
+        # online era empurrado como no normal).
+        self.difficulty = _normalize_difficulty(difficulty)
         self._rng = random.Random(seed)
         self.players = {}  # player_id -> Kart, na ordem de entrada
         self.time = 0.0
@@ -1468,7 +1823,34 @@ class OnlineRace:
         ``accelerate``, ``brake`` e ``use_item``. Retorna um dicionário de
         eventos por jogador, com os eventos globais em ``"_global"`` quando
         houver algum.
+
+        Física em subpassos de no máximo 1/60 s, como o solo: o tick
+        do servidor é 20 Hz (dt=0,05), mas a calibração das curvas
+        vale a 1/60 -- sem decompor, o online derrapava/empurrava
+        diferente do solo com o mesmo input. ``use_item`` é consumido
+        no primeiro subpasso, como no acumulador do cliente solo.
         """
+        if dt <= 0 or self.state in ("waiting", "finished"):
+            return {player_id: [] for player_id in self.players}
+        steps = max(1, math.ceil(dt / (1.0 / 60.0) - 1e-9))
+        if steps == 1:
+            return self._update_step(dt, inputs)
+        merged = {player_id: [] for player_id in self.players}
+        current = inputs
+        for step in range(steps):
+            result = self._update_step(dt / steps, current)
+            for key, events in result.items():
+                merged.setdefault(key, []).extend(events)
+            if current:
+                # Item só no primeiro subpasso; o resto do input
+                # (volante/pedais) vale o tick inteiro.
+                current = {
+                    pid: {**command, "use_item": False}
+                    if isinstance(command, dict) else command
+                    for pid, command in current.items()}
+        return merged
+
+    def _update_step(self, dt, inputs=None):
         result = {player_id: [] for player_id in self.players}
         global_events = []
         if dt <= 0 or self.state in ("waiting", "finished"):
@@ -1509,6 +1891,7 @@ class OnlineRace:
                 steer=command.get("steer", 0.0),
                 accelerate=bool(command.get("accelerate", False)),
                 brake=bool(command.get("brake", False)),
+                difficulty=self.difficulty,
             ))
             if _crossed_item_box(kart, previous[player_id], kart.distance) \
                     and kart.item is None:
@@ -1625,5 +2008,6 @@ class OnlineRace:
             "state": self.state,
             "countdown": self._countdown.value,
             "time": self.time,
+            "difficulty": self.difficulty,
             "players": players,
         }

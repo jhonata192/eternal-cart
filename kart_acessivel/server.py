@@ -11,8 +11,9 @@ Versão do protocolo: o cliente atualizado envia ``{"type":"hello",
 ``create_room``/``join_room`` também carregam ``"version"``. Versão
 incompatível recebe ``error`` claro e a conexão é encerrada. Cliente antigo,
 sem ``hello`` e sem ``version``, continua aceito (é a mesma versão 1, só sem
-o campo). A dificuldade (``difficulty``) é guardada e mostrada na sala, mas
-**não tem efeito na corrida online** (não há pilotos do computador online).
+o campo). A dificuldade (``difficulty``) é guardada e mostrada na sala e vale
+na física da corrida online (assistência lateral do fácil), igual ao
+cue do cliente; não há pilotos do computador online.
 
 Cliente -> servidor:
     {"type":"hello","version":1}
@@ -3271,7 +3272,8 @@ class KartServer:
                 snapshot = None
             else:
                 race = OnlineRace(tracks[room.track_index],
-                                  laps=room.laps)
+                                  laps=room.laps,
+                                  difficulty=room.difficulty)
                 now = time.monotonic()
                 for player in room.players:
                     race.add_player(player.player_id, player.name)

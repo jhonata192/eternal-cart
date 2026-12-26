@@ -21,8 +21,9 @@ Protocolo (TCP sobre IPv4, um JSON por linha, porta padrão 8765):
   ``error`` e ``pong``. O snapshot de ``race_started``/``state`` traz
   ``track_index``, ``laps`` e ``difficulty`` da sala, para o convidado
   correr na pista e nas voltas escolhidas pelo anfitrião. A dificuldade
-  não tem efeito na corrida online (não há pilotos do computador); ela é
-  só informativa. Depois que o primeiro jogador termina, os demais têm
+  vale na física da corrida online (assistência lateral do fácil) e no
+  cue de orientação do cliente (não há pilotos do computador). Depois
+  que o primeiro jogador termina, os demais têm
   um prazo (60 s por padrão) para terminar; quem não terminar entra no
   resultado como DNF (``"dnf": true``, ``"time": null``).
 
@@ -624,7 +625,7 @@ class NetClient:
 
         A resposta chega como mensagem ``room_created`` (ou ``error``),
         retirada com :meth:`poll` ou :meth:`wait_for`. A dificuldade é
-        guardada na sala, mas não tem efeito na corrida online.
+        guardada na sala e vale na física da corrida online.
         """
         try:
             track_index = int(track_index)
