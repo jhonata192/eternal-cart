@@ -2060,11 +2060,11 @@ class StudioRejudgment80Test(unittest.TestCase):
         self.assertLess(bank._warmup_stats["yields"], 200)
 
     def test_shield_turbo_variants_played_rms_on_target(self):
-        # RMS TOCADO (depois do teto de pico de _effect_pcm), não só
-        # o do arquivo: shield_3/turbo tinham pico acima do teto e o
-        # arquivo inteiro era atenuado (-18,8/-18,2 dB tocados contra
-        # alvos -17,5/-17,3). Remasterizados da mesma gravação real
-        # com limitador suave + makeup, pico abaixo do teto.
+        # RMS TOCADO (o PCM de _effect_pcm, com a renormalização
+        # por RMS medido dos secundários), não só o do arquivo:
+        # shield/turbo enterravam no barramento cheio e o alvo
+        # subiu (shield -16,8, turbo -16,6); quem entrega o alvo
+        # é a normalização no PCM, com pico abaixo do teto.
         os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
         try:
             import pygame
@@ -2080,6 +2080,10 @@ class StudioRejudgment80Test(unittest.TestCase):
             SOUND_TARGET_RMS_DB, SOUND_VARIANTS)
         audio_dir = (Path(__file__).resolve().parent.parent
                      / "assets" / "audio")
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            bank = SoundBank(volume=1.0)
+        bank.available = True
+        bank._pygame = pygame
         for name in ("shield", "turbo"):
             for filename in SOUND_VARIANTS[name]:
                 raw = pygame.mixer.Sound(
@@ -2088,12 +2092,19 @@ class StudioRejudgment80Test(unittest.TestCase):
                 samples.frombytes(raw[:len(raw) - (len(raw) % 2)])
                 if sys.byteorder != "little":
                     samples.byteswap()
-                rms_db = 20 * math.log10(
-                    rms(list(samples)) / 32768)
                 peak = max(abs(v) for v in samples) / 32768
-                played_db = rms_db + min(
-                    0.0, 20 * math.log10(0.44 / peak))
+                played = bank._effect_pcm(name, filename)
+                played_samples = array.array("h")
+                played_samples.frombytes(
+                    played[:len(played) - (len(played) % 2)])
+                if sys.byteorder != "little":
+                    played_samples.byteswap()
+                played_db = 20 * math.log10(
+                    rms(list(played_samples)) / 32768)
+                played_peak = max(
+                    abs(v) for v in played_samples) / 32768
                 with self.subTest(filename=filename):
                     self.assertLessEqual(peak, 0.46)
+                    self.assertLessEqual(played_peak, 0.445)
                     self.assertLessEqual(
                         abs(played_db - SOUND_TARGET_RMS_DB[name]), 0.5)

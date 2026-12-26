@@ -231,8 +231,13 @@ nunca acelera, com assobio de kart por cima.
   alinhado em fase e crossfade de ganho igual de 45 ms (sinal
   correlacionado: equal-power somava +3 dB por reinício).
   Hierarquia no canal em LUFS, compensação de vozes por classe
-  com piso, pan de potência constante e oponente audível até
-  60 m: regressão em `HierarchyChannelLufsTest`.
+  com piso (secundários whoosh/turbo/item incluídos), pan de
+  potência constante, oponente audível até 60 m (atrás com
+  transição contínua, sem degrau no cruzamento), sidechain com
+  ataque rápido e pré-duck antes do transiente e limitador de
+  barramento por orçamento de pico da soma (a soma dos PCMs
+  reais clipava a 1,60 no empilhamento extremo): regressão em
+  `HierarchyChannelLufsTest` e `AdversarialBusTest`.
   Carga derivada da aceleração muda o timbre (cruzamento de
   bandas, shelf de presença, camada de kart, passa-baixas do
   overrun) com o mesmo RMS alvo, mais +2,4/-4,7 dB no canal.

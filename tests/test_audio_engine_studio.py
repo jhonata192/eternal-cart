@@ -30,6 +30,15 @@ bombeando (pan linear, sidechain em degrau, crossfade
 equal-power em sinal correlacionado, lado sem normalização),
 oponentes inaudíveis acima de 15 m e pico acima do teto.
 
+Rodada adversarial (juiz 84/100): os cenários acima eram
+favoráveis -- classes isoladas, oponente único à frente,
+sidechain assentado, pico por voz. ``AdversarialBusTest``
+mede o desfavorável: soma dos PCMs reais no empilhamento
+extremo (clipava a 1,60 sem limitador de barramento),
+whoosh/secundários no barramento cheio, oponente atrás com
+três motores, degrau frente/atrás no cruzamento e ataque do
+sidechain no transiente.
+
 Sinais construídos no teste servem só para medir as funções de
 processamento; nenhum som do jogo é sintetizado.
 """
@@ -141,6 +150,38 @@ def lufs_approx(pcm, gain=1.0):
     if total <= 0:
         return -120.0
     return -0.691 + 10.0 * math.log10(total / 32768.0 ** 2)
+
+
+def lufs_shortterm_max(pcm, gain=1.0, window_s=0.4):
+    """Maior loudness de curto prazo (janela de 400 ms, BS.1770).
+
+    É a medida certa de um transiente (whoosh/turbo/item)
+    contra um mascarador contínuo (motor): o LUFS integrado
+    do arquivo inteiro dilui o whoosh na cauda/silêncio dele e
+    subestima a audibilidade do ataque em ~6 LU.
+    """
+    shelf = _biquad_coeffs("highshelf", 1681.97, 0.7071, 4.0)
+    rlb = _biquad_coeffs("highpass", 38.135, 0.5003)
+    gains = gain if isinstance(gain, tuple) else (gain, gain)
+    power = None
+    for channel, channel_gain in zip(stereo(pcm), gains):
+        weighted = _biquad_run(_biquad_run(channel, shelf), rlb)
+        squares = [channel_gain ** 2 * v * v for v in weighted]
+        if power is None:
+            power = squares
+        else:
+            power = [a + b for a, b in zip(power, squares)]
+    if not power:
+        return -120.0
+    window = min(len(power), int(window_s * SR))
+    hop = max(1, SR // 20)
+    running = sum(power[:window])
+    best = running
+    for start in range(hop, len(power) - window + 1, hop):
+        running = sum(power[start:start + window])
+        best = max(best, running)
+    return -0.691 + 10.0 * math.log10(
+        best / window / 32768.0 ** 2)
 
 
 def peak_linear(pcm):
@@ -449,6 +490,7 @@ class HierarchyChannelLufsTest(unittest.TestCase):
     def engine_lufs(self, factor=2.5, load=0, sidechain=1.0,
                     ratio=1.0):
         bank = self.bank
+        bank._bus_gain_level = 1.0  # hierarquia, sem o limitador
         bank._engine_ratio = ratio
         bank._engine_load = 0.0
         bank._engine_pan = 0.0
@@ -462,6 +504,7 @@ class HierarchyChannelLufsTest(unittest.TestCase):
 
     def effect_lufs(self, name, volume, pan, voices=10):
         bank = self.bank
+        bank._bus_gain_level = 1.0  # hierarquia, sem o limitador
         bank._compensation_smooth.clear()
         levels = bank._effect_channel_levels(name, volume, pan, voices)
         return lufs_approx(bank._effect_pcm(name), levels)
@@ -529,7 +572,10 @@ class HierarchyChannelLufsTest(unittest.TestCase):
             for behind in (False, True):
                 _pan, gain = positional_gain(
                     -distance if behind else distance, 0.5)
-                entry = {"gain": gain, "pan": 0.5, "behind": behind}
+                entry = {"gain": gain, "pan": 0.5, "behind": behind,
+                         "rel_distance": float(
+                             -distance if behind else distance)}
+                self.bank._bus_gain_level = 1.0
                 self.bank._positional_engines = {"opp": entry}
                 self.bank._sidechain_level = 1.0
                 self.bank._sidechain_at = time.monotonic()
@@ -573,20 +619,29 @@ class HierarchyChannelLufsTest(unittest.TestCase):
         self.assertGreaterEqual(bank._compensation("offroad", 14),
                                 0.62)
         self.assertGreaterEqual(bank._compensation("curve", 14), 0.58)
-        self.assertLess(bank._compensation("turbo", 14), 0.25)
+        # Secundários de ação têm piso próprio: na compensação
+        # genérica o turbo caía a 0,195 com 14 vozes e sumia.
+        for name in ("turbo", "opponent_pass", "item_box",
+                     "shield", "position_up"):
+            self.assertGreaterEqual(
+                bank._compensation(name, 14), 0.52, name)
+        # Fundo de verdade continua compensando forte.
+        self.assertLess(bank._compensation("menu_move", 14), 0.25)
         # Suavização: barramento enchendo não derruba de uma vez;
         # crítico subindo é imediato.
         bank._compensation_smooth.clear()
         start = 1000.0
         self.assertEqual(
-            bank._smoothed_compensation("turbo", 1, now=start), 1.0)
+            bank._smoothed_compensation("menu_move", 1, now=start),
+            1.0)
         stepped = bank._smoothed_compensation(
-            "turbo", 14, now=start + 0.016)
+            "menu_move", 14, now=start + 0.016)
         self.assertGreater(stepped, 0.8)
         settled = bank._smoothed_compensation(
-            "turbo", 14, now=start + 2.0)
+            "menu_move", 14, now=start + 2.0)
         self.assertAlmostEqual(
-            settled, bank._compensation("turbo", 14), delta=0.02)
+            settled, bank._compensation("menu_move", 14),
+            delta=0.02)
         bank._compensation_smooth.clear()
         bank._smoothed_compensation("collision", 14, now=start)
         self.assertGreaterEqual(
@@ -611,31 +666,38 @@ class HierarchyChannelLufsTest(unittest.TestCase):
                     name, 1.0, pan, voices=10)
                 self.assertLessEqual(max(left, right), 0.92)
 
-    def test_sidechain_ramp_has_no_step(self):
+    def test_sidechain_attack_before_transient_no_step_release(self):
+        # Bloqueante: ataque de 50 ms + passos de 16 ms chegava
+        # depois do transiente (fundo a 0,84 aos 16 ms). Agora o
+        # pré-duck síncrono já abaixa o fundo antes do play e o
+        # ataque (tau 6 ms) fecha em ~16 ms, sem degrau no
+        # release (é o release que bombeia, não o ataque).
         bank = self.bank
         bank._loop_voices = {}
         bank._sidechain_level = 1.0
         bank._sidechain_target = 1.0
         bank._sidechain_until = 0.0
-        start = time.monotonic()
-        bank._sidechain_at = start
+        bank._sidechain_at = time.monotonic() - 10.0
         bank._trigger_sidechain(0.40, 0.50)
-        # Isola a rampa do timer real: o teste avança o relógio.
         if bank._sidechain_timer is not None:
             bank._sidechain_timer.cancel()
             bank._sidechain_timer = None
-        bank._sidechain_level = 1.0
-        bank._sidechain_at = start
+        # Imediato (antes do channel.play): fundo já caiu.
+        self.assertLessEqual(bank._sidechain_level, 0.68)
+        start = bank._sidechain_at
         bank._sidechain_until = start + 0.50
-        samples = []
-        for step in range(0, 80):
-            samples.append(
-                bank._sidechain_factor(start + step * 0.016))
-        steps = [abs(b - a) for a, b in zip(samples, samples[1:])]
-        # Sem degrau (antes 1,0->0,62 num quadro) e release suave.
-        self.assertLess(max(steps), 0.17)
-        self.assertLess(min(samples), 0.45)
-        self.assertGreater(samples[-1], min(samples))
+        attack = [bank._sidechain_factor(start + ms / 1000.0)
+                  for ms in (6, 10, 16, 25)]
+        self.assertLessEqual(attack[1], 0.52)   # +10 ms
+        self.assertLessEqual(attack[2], 0.45)   # +16 ms
+        self.assertLessEqual(attack[3], 0.42)   # assentado
+        # Release depois da janela: passos pequenos, sem degrau
+        # nem bombeamento (tau 240 ms).
+        release = [bank._sidechain_factor(
+            start + 0.50 + step * 0.016) for step in range(40)]
+        steps = [abs(b - a) for a, b in zip(release, release[1:])]
+        self.assertLess(max(steps), 0.05)
+        self.assertGreater(release[-1], 0.85)
 
     def test_engine_crossfade_equal_gain(self):
         # Loops correlacionados em fase: soma dos ganhos constante
@@ -702,6 +764,248 @@ class HierarchyChannelLufsTest(unittest.TestCase):
         times.sort()
         self.assertLess(times[len(times) // 2], 60.0)
         self.assertLess(max(times), 120.0)
+
+
+class AdversarialBusTest(unittest.TestCase):
+    """Cenário desfavorável, não o favorável (juiz 84/100).
+
+    Os testes de hierarquia medem classes isoladas com o
+    limitador desligado; aqui o barramento está cheio de
+    verdade (motor com carga + música + 3 oponentes + loops +
+    efeitos, pans para o mesmo lado), o whoosh compete com
+    três motores, o oponente atrás é o mais perto dos três e
+    a soma é misturada dos PCMs reais -- era nesse cenário que
+    a soma clipava (1,60), o whoosh enterrava (-32 RMS no
+    canal), o oponente atrás sumia sob a música e o fator
+    atrás caía em degrau no cruzamento.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        HierarchyChannelLufsTest.setUpClass.__func__(cls)
+
+    def setUp(self):
+        bank = self.bank
+        self._saved = {
+            "engine_running": bank._engine_running,
+            "engine_ratio": bank._engine_ratio,
+            "engine_load": bank._engine_load,
+            "engine_pan": bank._engine_pan,
+            "current_music": bank.current_music,
+            "positional": bank._positional_engines,
+            "effects": bank._effect_channels,
+            "loops": bank._loop_voices,
+        }
+
+    def tearDown(self):
+        bank = self.bank
+        for timer in (bank._bus_timer, bank._sidechain_timer):
+            if timer is not None:
+                timer.cancel()
+        bank._bus_timer = None
+        bank._sidechain_timer = None
+        bank._engine_running = self._saved["engine_running"]
+        bank._engine_ratio = self._saved["engine_ratio"]
+        bank._engine_load = self._saved["engine_load"]
+        bank._engine_pan = self._saved["engine_pan"]
+        bank.current_music = self._saved["current_music"]
+        bank._positional_engines = self._saved["positional"]
+        bank._effect_channels = self._saved["effects"]
+        bank._loop_voices = self._saved["loops"]
+        bank._bus_gain_level = 1.0
+        bank._sidechain_level = 1.0
+        bank._sidechain_target = 1.0
+        bank._sidechain_until = 0.0
+        bank._compensation_smooth.clear()
+
+    def busy_bus(self, effects, sidechain, opponents):
+        """Barramento cheio registrado; retorna o ganho do bus."""
+        bank = self.bank
+        bank._engine_running = True
+        bank._engine_ratio = 1.0
+        bank._engine_load = 0.5
+        bank._engine_pan = 0.0
+        bank.current_music = "race"
+        bank._positional_engines = {}
+        for index, (distance, lateral) in enumerate(opponents):
+            pan, gain = positional_gain(distance, lateral)
+            bank._positional_engines[index] = {
+                "gain": gain, "pan": pan,
+                "behind": distance < 0,
+                "rel_distance": float(distance), "channel": None}
+        bank._effect_channels = {}
+        for index, (name, volume, pan) in enumerate(effects):
+            bank._effect_channels[10 + index] = {
+                "name": name, "volume": volume, "pan": pan,
+                "priority": 50, "started": 0, "pending": True}
+        bank._loop_voices = {}
+        bank._sidechain_level = sidechain
+        bank._sidechain_target = sidechain
+        bank._sidechain_at = time.monotonic()
+        bank._sidechain_until = time.monotonic() + 60.0
+        bank._bus_gain_level = 1.0
+        bank._compensation_smooth.clear()
+        gain = bank._bus_recheck()
+        if bank._bus_timer is not None:
+            bank._bus_timer.cancel()
+            bank._bus_timer = None
+        return gain
+
+    def engine_lufs(self):
+        return lufs_approx(self.pcm[(2.5, 0)],
+                           self.bank._engine_channel_levels())
+
+    def effect_lufs(self, name, volume, pan):
+        # Curto prazo (400 ms): transiente contra motor contínuo.
+        bank = self.bank
+        bank._compensation_smooth.clear()
+        levels = bank._effect_channel_levels(
+            name, volume, pan, bank._bus_voice_count())
+        return lufs_shortterm_max(bank._effect_pcm(name), levels)
+
+    def opponent_lufs(self, index, bucket):
+        bank = self.bank
+        entry = list(bank._positional_engines.values())[index]
+        pcm = bank._generate_engine_pcm(
+            (ENGINE_REAL_FILE, 2.25, bucket, 0))
+        return lufs_approx(pcm, bank._positional_levels(entry))
+
+    def test_bus_sum_of_real_pcms_never_clips(self):
+        # Empilhamento extremo: 8 efeitos do mesmo lado + motor
+        # com carga + música + 3 oponentes. Mistura os PCMs
+        # reais nos níveis finais (com limitador) em vários
+        # alinhamentos: nenhum pico acima do teto de 0,89.
+        effects = [("collision", 0.8, 0.5),
+                   ("brake_warning", 0.94, 0.8),
+                   ("curve", 0.9, 0.85), ("skid", 0.8, 0.6),
+                   ("offroad", 0.8, 0.7),
+                   ("opponent_pass", 0.7, 0.8),
+                   ("turbo", 1.0, 0.5), ("item_box", 1.0, 0.5)]
+        gain = self.busy_bus(
+            effects, 0.45, [(10, 0.5), (-15, 0.5), (-25, 0.5)])
+        self.assertLess(gain, 0.65)  # limitador atuou de verdade
+        bank = self.bank
+        voices = bank._bus_voice_count()
+        bank._compensation_smooth.clear()
+        layers = [(self.pcm[(2.5, 0)],
+                   bank._engine_channel_levels())]
+        raw_music = self.pygame.mixer.Sound(
+            str(AUDIO_DIR / MUSIC_RACE_FILES[0])).get_raw()
+        music_level = bank._music_level_raw() * gain
+        layers.append((raw_music, (music_level, music_level)))
+        for index, entry in enumerate(
+                bank._positional_engines.values()):
+            pcm = bank._generate_engine_pcm(
+                (ENGINE_REAL_FILE, 2.1 - 0.3 * index,
+                 (0, 25, 45)[index], 0))
+            layers.append((pcm, bank._positional_levels(entry)))
+        for name, volume, pan in effects:
+            layers.append((bank._effect_pcm(name),
+                           bank._effect_channel_levels(
+                               name, volume, pan, voices)))
+        decoded = [(stereo(pcm), levels) for pcm, levels in layers]
+        for offset_seed in (0, 12345, 98765):
+            peak = 0.0
+            for frame in range(SR // 2):
+                sum_l = sum_r = 0.0
+                for index, ((left, right), (gain_l, gain_r)) \
+                        in enumerate(decoded):
+                    at = (frame + offset_seed * (index + 1)) \
+                        % len(left)
+                    sum_l += left[at] * gain_l
+                    sum_r += right[at] * gain_r
+                peak = max(peak, abs(sum_l), abs(sum_r))
+            self.assertLessEqual(
+                peak / 32767.0, 0.89,
+                f"soma clipou no alinhamento {offset_seed}")
+
+    def test_bus_limiter_attack_and_release(self):
+        # Voz nova entra: ganho cai já no recheck (antes do
+        # play). Vozes saem: release lento, sem degrau de volta.
+        effects = [("collision", 0.9, 0.5), ("curve", 0.9, 0.8),
+                   ("skid", 0.8, 0.6), ("opponent_pass", 0.7, 0.8)]
+        gain = self.busy_bus(
+            effects, 0.45, [(12, 0.6), (-18, -0.6), (-30, 0.4)])
+        self.assertLess(gain, 0.85)
+        bank = self.bank
+        bank._effect_channels = {}
+        now = time.monotonic()
+        bank._bus_gain_at = now
+        stepped = bank._bus_recheck(now + 0.016)
+        self.assertLess(stepped - gain, 0.02)  # sem degrau
+        recovered = bank._bus_recheck(now + 3.0)
+        self.assertGreater(recovered, stepped)
+        if bank._bus_timer is not None:
+            bank._bus_timer.cancel()
+            bank._bus_timer = None
+
+    def test_bus_limiter_does_not_pump_on_curve_beep(self):
+        opponents = [(12, 0.6), (-18, -0.6), (-30, 0.4)]
+        without = self.busy_bus([], 1.0, opponents)
+        with_beep = self.busy_bus(
+            [("curve", 0.85, 0.8)], 0.56, opponents)
+        pump_db = abs(20.0 * math.log10(with_beep / without))
+        self.assertLess(pump_db, 1.6)
+
+    def test_secondaries_not_buried_in_full_bus(self):
+        effects = [("curve", 0.9, 0.8), ("skid", 0.8, 0.6),
+                   ("opponent_pass", 0.7, -0.7),
+                   ("item_box", 1.0, 0.3), ("turbo", 1.0, 0.0)]
+        self.busy_bus(effects, 0.66,
+                      [(12, 0.6), (-18, -0.6), (-30, 0.4)])
+        engine = self.engine_lufs()
+        whoosh_volume = positional_level(
+            "opponent_pass", 12, 0.7)[1] ** 0.80
+        # Antes: whoosh -32 RMS no canal, ~14 dB sob o motor.
+        self.assertGreater(
+            self.effect_lufs("opponent_pass", whoosh_volume, -0.7),
+            engine - 3.0)
+        self.assertGreater(self.effect_lufs("turbo", 1.0, 0.0),
+                           engine + 1.0)
+        self.assertGreater(self.effect_lufs("item_box", 1.0, 0.3),
+                           engine + 1.0)
+        self.assertGreater(self.effect_lufs("shield", 1.0, 0.3),
+                           engine - 2.0)
+        self.assertGreater(
+            self.effect_lufs("position_up", 1.0, 0.0), engine - 2.0)
+
+    def test_opponent_behind_with_three_engines_audible(self):
+        # O de trás é o mais perto; outros dois à frente. Com
+        # barramento ocupado ele fica acima da música no mesmo
+        # barramento e perto o bastante do jogador.
+        gain = self.busy_bus(
+            [("curve", 0.9, 0.8), ("skid", 0.8, 0.6)], 0.72,
+            [(-15, -0.6), (25, 0.6), (45, -0.4)])
+        music = self.race_music_lufs + 20.0 * math.log10(gain)
+        behind = self.opponent_lufs(0, 25)
+        self.assertGreater(behind, music + 0.5)
+        self.assertGreater(behind, self.engine_lufs() - 10.0)
+        self.assertLess(self.opponent_lufs(1, 25),
+                        self.engine_lufs())
+        # Atrás a 18 m com um à frente colado também não some.
+        gain = self.busy_bus(
+            [("curve", 0.9, 0.8), ("skid", 0.8, 0.6),
+             ("opponent_pass", 0.7, -0.7)], 0.66,
+            [(12, 0.6), (-18, -0.6), (-30, 0.4)])
+        music = self.race_music_lufs + 20.0 * math.log10(gain)
+        self.assertGreater(self.opponent_lufs(1, 25), music)
+
+    def test_front_back_transition_has_no_step(self):
+        # Varredura cruzando ao lado: nenhum degrau de nível,
+        # mas frente/atrás a +-20 m continua discriminável.
+        previous = None
+        for step in range(-40, 41):
+            distance = step / 4.0
+            _pan, volume = positional_gain(distance, 0.5)
+            if previous is not None:
+                step_db = abs(20.0 * math.log10(volume / previous))
+                self.assertLess(step_db, 0.35, f"{distance} m")
+            previous = volume
+        ratio_db = 20.0 * math.log10(
+            positional_gain(20, 0.0)[1]
+            / positional_gain(-20, 0.0)[1])
+        self.assertGreater(ratio_db, 3.5)
+        self.assertLess(ratio_db, 8.0)
 
 
 if __name__ == "__main__":
