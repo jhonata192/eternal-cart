@@ -490,9 +490,17 @@ class EnginePitchTest(unittest.TestCase):
     def test_real_engine_recording_no_synthetic_bands(self):
         from kart_acessivel.audio import ENGINE_BANDS, ENGINE_REAL_FILE
 
-        self.assertEqual(ENGINE_BANDS, ((999.0, ENGINE_REAL_FILE),))
+        # Três bandas reais de RPM (combustão medida, não afirmada):
+        # lenta 108, média 180, alta 200 Hz -- crossfade de estúdio.
+        self.assertEqual(
+            ENGINE_BANDS,
+            ((108.0, "engine_idle_loop.ogg"),
+             (180.0, "engine_mid_loop.ogg"),
+             (200.0, "engine_high_loop.ogg")))
         audio_dir = (Path(__file__).resolve().parent.parent
                      / "assets" / "audio")
+        for _hz, filename in ENGINE_BANDS:
+            self.assertTrue((audio_dir / filename).is_file(), filename)
         self.assertTrue((audio_dir / ENGINE_REAL_FILE).is_file())
         self.assertTrue((audio_dir / "engine_kart_loop.ogg").is_file())
         for i in range(1, 7):
@@ -507,9 +515,39 @@ class EnginePitchTest(unittest.TestCase):
             pitch = _engine_target_hz(step / 100.0)
             self.assertGreater(pitch, previous, f"ratio={step / 100}")
             previous = pitch
-        # Combustão ouvida: lenta ~340 Hz, máxima ~919 Hz, turbo >1 kHz.
-        self.assertAlmostEqual(_engine_target_hz(0.0), 340.0, delta=5)
-        self.assertGreater(previous, 1100.0)
+        # Combustão alvo medida/realista: lenta 100 Hz, máxima
+        # 250 Hz, turbo acima disso (antes se afirmava 340-1100 Hz
+        # sobre uma gravação de 87 Hz: o ouvido ouvia 30-80 Hz).
+        self.assertAlmostEqual(_engine_target_hz(0.0), 100.0, delta=1)
+        self.assertAlmostEqual(_engine_target_hz(1.0), 250.0, delta=1)
+        self.assertGreater(previous, 340.0)
+
+    def test_band_crossfade_weights_cover_rpm_range(self):
+        from kart_acessivel.audio import _engine_band_weights
+
+        idle = _engine_band_weights(100.0)
+        mid = _engine_band_weights(180.0)
+        high = _engine_band_weights(310.0)
+        self.assertEqual(idle, (1.0, 0.0, 0.0))
+        self.assertGreater(mid[1], mid[0])
+        self.assertGreater(mid[1], mid[2])
+        self.assertEqual(high, (0.0, 0.0, 1.0))
+        for hz in range(90, 361, 10):
+            weights = _engine_band_weights(float(hz))
+            self.assertGreaterEqual(max(weights), 0.5, hz)
+            self.assertTrue(all(0.0 <= w <= 1.0 for w in weights))
+
+    def test_engine_load_rises_accelerating_falls_braking(self):
+        bank = SoundBank(volume=0.8)
+        bank._engine_ratio = 0.2
+        bank._engine_load_at = 0.0
+        import time as _time
+        bank._engine_load_at = _time.monotonic() - 0.05
+        bank.update_engine(0.24)  # acelerando forte
+        self.assertGreater(bank._engine_load, 0.0)
+        bank._engine_load_at = _time.monotonic() - 0.05
+        bank.update_engine(0.10)  # aliviando/freando
+        self.assertLess(bank._engine_load, 0.0)
 
     def test_reverse_pitch_rises_with_reverse_speed(self):
         from kart_acessivel.audio import _engine_band_for
@@ -759,7 +797,9 @@ class CreditsAndPackagingTest(unittest.TestCase):
                        "music_intro.ogg", "Juhani Junkala",
                        "music_race_1.ogg", "music_results.ogg",
                        "engine_kart_loop.ogg", "qubodup",
-                       "engine_real_loop.ogg", "Car Engine Loop"):
+                       "engine_real_loop.ogg", "Car Engine Loop",
+                       "engine_idle_loop.ogg", "engine_mid_loop.ogg",
+                       "engine_high_loop.ogg", "FreeCarSoundsGaming"):
             self.assertIn(needle, credits)
 
     def test_credits_included_in_all_packages(self):
@@ -782,8 +822,8 @@ class ReverseGridAndPcmThreadingTest(unittest.TestCase):
 
         grid = {_engine_key_for(r / 100.0) for r in range(-60, 151)}
         reverse = sorted(k for k in grid if "reverse" in k[0])
-        # Passos de 0,02: 8 chaves (fator 0,30-0,44; ré = motor
-        # real em tom baixo + bip duplo próprio reverse_beep).
+        # Passos de 0,02: 8 chaves (fator 0,30-0,44; ré = lenta
+        # real a 0,90-1,32x + bip duplo próprio reverse_beep).
         self.assertEqual(len(reverse), 8)
         factors = [factor for _name, factor in reverse]
         self.assertEqual(factors, sorted(factors))
@@ -1897,17 +1937,18 @@ class StudioRejudgment80Test(unittest.TestCase):
 
         bank = self.make_bank()
         # Toda chave que update_positional_engine pode pedir nos
-        # baldes distantes está na grade aquecida: oponente lento
-        # (0,36/0,42), turbo do jogo (1,08), teto da API (1,20) e
-        # ré (0,30/0,36/0,42) incluídos -- nenhum miss garantido.
+        # baldes distantes está na grade aquecida: oponente parado
+        # (1,05), turbo do jogo (3,15), teto da API (3,45) e ré
+        # (0,30/0,36/0,42) incluídos -- nenhum miss garantido.
         for centi in range(-60, 151):
             base = _engine_key_for(centi / 100.0)
-            factor = round(round(base[1] / 0.06) * 0.06, 2)
+            step = 0.06 if base[0] == ENGINE_REVERSE_FILE else 0.15
+            factor = round(round(base[1] / step) * step, 2)
             if base[0] == ENGINE_REVERSE_FILE:
                 self.assertIn(factor, bank._POSITIONAL_REVERSE_FACTORS)
             else:
                 self.assertIn(factor, bank._POSITIONAL_ENGINE_FACTORS)
-        for factor in (0.36, 0.42, 1.08):
+        for factor in (1.05, 3.15, 3.45):
             self.assertIn(factor, bank._POSITIONAL_ENGINE_FACTORS)
 
     def test_warmup_yield_by_elapsed_time_not_per_item(self):
@@ -1967,7 +2008,7 @@ class StudioRejudgment80Test(unittest.TestCase):
         from kart_acessivel.audio import (
             ENGINE_REAL_FILE, ENGINE_REVERSE_FILE)
         for bucket in (25, 45, 65):
-            for factor in (0.36, 0.42, 1.08, 1.20):
+            for factor in (1.05, 1.20, 3.15, 3.45):
                 key = (ENGINE_REAL_FILE, factor, bucket)
                 self.assertIn(key, bank._engine_pcm_cache)
                 self.assertIn(key, bank._pinned_engine_keys)

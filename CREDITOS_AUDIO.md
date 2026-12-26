@@ -25,7 +25,8 @@ significados (ré, volta-à-pista e fim-de-curva ganharam sinais
 próprios: `reverse_beep`, `back_on_track`, `curve_end`).
 
 - **Datas do download e da verificação de licenças:** 24/12/2026
-  (base) e 25/12/2026 (revisão de estúdio).
+  (base), 25/12/2026 (revisão de estúdio) e 26/12/2026 (motor
+  multi-banda, abaixo).
 - **Licença:** Creative Commons Zero (CC0 1.0, domínio público) — uso
   pessoal e comercial livre, crédito não obrigatório —, **exceto
   `skid.ogg` (derrapagem) e `engine_real_loop.ogg` (motor), CC-BY
@@ -152,7 +153,10 @@ indicado nas tabelas.
 | `offroad.ogg` | fora da pista (terra/cascalho) | Freesound "Car driving at fast speed on dirt road", felix.blume, CC0 — https://freesound.org/s/685233/ | recorte + crossfade circular no arquivo e emenda fechada no PCM em jogo (emenda < 0,01 FS) + masterização RMS -19,1 dB/centroide ~2,1 kHz casados |
 | `skid.ogg` | derrapagem (pneu cantando) | OpenGameArt, audible-edge (Tom Haigh) via qubodup, **CC-BY 3.0** (acima) | recorte + crossfade circular no arquivo e emenda fechada no PCM em jogo (emenda < 0,01 FS; antes clique de até 0,149 FS a cada volta) + masterização RMS -19,7 dB |
 | `engine_kart_loop.ogg` | camada de presença do motor (kart real) | Freesound "Go Kart Racing", qubodup, CC0 — https://freesound.org/s/189622/ | recorte 8,0-10,4 s, passa-altas, centroide ~923 Hz, RMS -17,6 dB no arquivo; em jogo ganho 0,70 põe a camada a -3,6 dB RMS relativos à base (medido: sem ganho as duas empatavam em ~-17,5 dB) |
-| `engine_real_loop.ogg` | motor (base) | OpenGameArt "Car Engine Loop 96kHz, 4s", qubodup, **CC-BY 3.0** (acima) | ver fonte acima |
+| `engine_idle_loop.ogg` | motor, banda de lenta (combustão ~108 Hz) | Freesound "Muscle_Idle.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535038/ | preview HQ público, aparo de padding, passa-altas 35 Hz, loop com crossfade circular, RMS -16,0 dB/pico -8,6 dBFS |
+| `engine_mid_loop.ogg` | motor, banda média (combustão ~180 Hz) | Freesound "Revving.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535041/ | idem, RMS -16,0 dB/pico -7,3 dBFS |
+| `engine_high_loop.ogg` | motor, banda alta (harmônicos 400/600 Hz) | Freesound "Revving_2.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535040/ | idem, RMS -16,0 dB/pico -7,6 dBFS |
+| `engine_real_loop.ogg` | motor, corpo grave (passa-baixas) | OpenGameArt "Car Engine Loop 96kHz, 4s", qubodup, **CC-BY 3.0** (acima) | ver fonte acima |
 | `reverse_beep.ogg` | aviso de ré (sinal único) | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 (família do bong, não o vidro do ping) | bong duplo grave (tom 0,72x, dois pulsos), RMS -16,5 dB |
 | `back_on_track.ogg` | voltou para a pista (sinal único) | pneu real (`skid_3.ogg`, CC-BY 3.0 acima) + Kenney `pluck_002.ogg`, CC0 | chirp de pneu no asfalto + pluck subindo (não reutiliza o som de confirmar do menu), RMS -16,5 dB |
 | `brake_warning.ogg` | aviso de freio (sinal único) | Kenney Interface Sounds, `Audio/error_004.ogg`, CC0 | zumbido triplo descendente (tons 0,85/0,80/0,75x) com EQ de harmônicos sobre a mesma gravação (shelf +8 dB acima de 750 Hz, pico em 1150 Hz, corte em 320 Hz, joelho suave): banda 800-2500 Hz de -26,2 para -19,8 dB e 800-1500 Hz de -29,7 para -22,6 dB, RMS -15,8 dB após o codec — família distinta de curva (pluck), ping (vidro) e ré (bong) |
@@ -186,31 +190,40 @@ por corrida) e ducking forte sob a voz.
 
 ## Motor
 
-Gravação real de motor de carro + kart real, nenhuma banda
-sintetizada (feedback direto do Jonathan jogando em 25/12/2026: o
-motor anterior, de bandas quase senoidais de 59-76 Hz com camada
-decorativa a -9,3 dB, não soava motor de carro de verdade — as
-bandas `engine_loop_1..5.wav` foram removidas).
+Crossfade de bandas de RPM com gravações reais (26/12/2026).
+Diagnóstico do motor anterior, reprovado pelo Jonathan jogando
+dentro da corrida: a gravação-base de qubodup tem combustão medida
+de ~87 Hz (picos 87/522/1004 Hz), não ~999 Hz/~7470 rpm como se
+afirmava (999 Hz é harmônico alto); reamostrada a 0,34-0,92, a
+combustão ouvida ficava entre ~30 e ~80 Hz -- zumbido subgrave que
+nunca acelera, com assobio de kart por cima.
 
-- **Base:** `engine_real_loop.ogg` — "Car Engine Loop 96kHz, 4s" de
-  qubodup (Iwan Gabovitch), OpenGameArt, **CC-BY 3.0** (crédito
-  obrigatório acima): motor de carro de verdade a ~7470 rpm
-  (combustão ~999 Hz), 4 s estáveis (RMS uniforme ±0,1 dB).
-- **Presença:** `engine_kart_loop.ogg` — kart de verdade (qubodup,
-  Freesound, CC0), raspado de escape na escala do kart, com ganho
-  0,70 em jogo = -3,6 dB RMS relativos à base (medido; sem ganho
-  base e camada empatavam em ~-17,5 dB RMS).
-- **Em jogo:** trecho estável de 1,4 s da base reamostrado pelo tom
-  da velocidade (marcha lenta fator 0,34 ≈ 2540 rpm, máxima 0,92 ≈
-  6870 rpm, turbo até 1,18 ≈ 8820 rpm), camada de kart no mesmo
-  fator, composto fechado com crossfade circular — emenda medida
-  pior caso 0,0020 FS em toda a grade -0,6..1,5 (ré incluída),
-  pico ≤ -6,4 dBFS no PCM; no canal RMS ~-26,9 dB em marcha lenta
-  e ~-22,6 dB na máxima (abaixo da orientação), centroide 188 Hz
-  (lenta) a 695 Hz (turbo). Crossfade de 140 ms entre tomes.
-- **Ré:** o mesmo motor real em tom baixo (fator 0,30-0,44) com o
-  bip duplo próprio `reverse_beep.ogg` a cada 0,85 s — sinal único,
-  nunca o ping de item.
+- **Bandas (mesmo carro/microfone lavalier, FreeCarSoundsGaming,
+  Freesound, CC0, licença verificada na página de cada som em
+  26/12/2026; previews HQ públicos):** lenta `engine_idle_loop.ogg`
+  ("Muscle_Idle.ogg" 535038, combustão ~108 Hz), média
+  `engine_mid_loop.ogg` ("Revving.ogg" 535041, ~180 Hz) e alta
+  `engine_high_loop.ogg` ("Revving_2.ogg" 535040, harmônicos
+  400/600 Hz). Masterização: aparo do padding do preview,
+  passa-altas 35 Hz, crossfade circular de loop, RMS -16,0 dB,
+  pico <= -7,3 dBFS, Vorbis q6.
+- **Corpo grave:** `engine_real_loop.ogg` (qubodup, CC-BY 3.0,
+  crédito obrigatório acima), passa-baixas 900 Hz, peso 0,55 na
+  lenta caindo a 0,25 no giro alto. **Presença:** kart real
+  `engine_kart_loop.ogg` (qubodup, CC0), ganho 0,70, reamostrado na
+  escala da rotação.
+- **Em jogo:** combustão alvo 100 Hz (lenta) -> 250 Hz (máxima) ->
+  ~310 Hz (turbo); pesos trapezoidais cruzam as bandas (lenta até
+  ~120 Hz, média 120-300, alta acima de 190), cada banda
+  reamostrada só para alinhar a combustão à alvo. Composto de
+  1,6 s com crossfade circular; medido por simulação da mesma
+  cadeia: centroide sobe de ~1,9 kHz (lenta) a ~3,5 kHz (turbo),
+  RMS no canal ~-26,8 dB (lenta) a ~-23,3 dB (turbo), abaixo da
+  orientação. Carga derivada da aceleração: pé no fundo +~2 dB,
+  aliviando/freando -~3 dB (overrun). Kart de uma marcha só: sem
+  troca de marcha artificial.
+- **Ré:** lenta real a 0,90-1,32x (combustão ~97-143 Hz) com o bip
+  duplo próprio `reverse_beep.ogg` a cada 0,85 s.
 
 ## SHA-256 dos arquivos em `assets/audio/`
 
@@ -225,7 +238,10 @@ d73dbb26fe4adea1fbcf533aafc00a110f9a0779dd7a671ca8d9c9908d6e7089  curve.ogg
 4bf44822ed604e75999b9e16cee4a071892ee3fbe6b731d752939d336e3cceb9  curve_2.ogg
 c810286a3feb2bf359885c21cd3b38bbab41f1d17de8d06fd586edf248057b08  curve_3.ogg
 605ea8fe9d55baaa01878c8001a5ae9f2118ccd0e6fe45171d16f02e2397b8e6  curve_end.ogg
+21c6b8c4483fa3688fbd7289b4f210361369cfe1291dbc2ef9f4013bcd89ab0a  engine_high_loop.ogg
+ef6c3c9d31af4bd21cf53ee641647511fa370dcfa79938ca5127cf9bd6137b85  engine_idle_loop.ogg
 e1fbe85446972bcfdf56afa6f06118470abcacdfefd94289b3afbbe6f6f692f9  engine_kart_loop.ogg
+8bd253ad02aff7e395d80af96e5340b41bad7c9b44cebe4133a29048c3a11727  engine_mid_loop.ogg
 7e71b5b107e7dab03c84f12cb154741506efe7bb4869f66b30d471c5575f92d5  engine_real_loop.ogg
 f76e2ef982506eb0b17b25b529afb5cdd33f97ba1f7c1a133b3aea49a09fa56a  error.ogg
 9e41fecb2d25e66bd757cf4fc6cc020bc3cc730e7cc5b87f95b32a56dee81a62  finish.ogg

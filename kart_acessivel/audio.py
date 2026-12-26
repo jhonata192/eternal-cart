@@ -140,15 +140,25 @@ Trocar de arquivo é fade-out completo seguido de fade-in (stream
 corrida têm passa-altas de 120 Hz: a energia grave não compete com
 o motor real.
 
-Motor: gravação real de motor de carro (``engine_real_loop.ogg``,
-"Car Engine Loop 96kHz, 4s" de qubodup, OpenGameArt, CC-BY 3.0,
-~7470 rpm) com camada de **kart de verdade**
-(``engine_kart_loop.ogg``, qubodup, Freesound, CC0) em nível
-comparável, tom por reamostragem conforme a velocidade (marcha
-lenta ~2540 rpm, máxima ~6870 rpm, turbo até ~8820 rpm), loop
-fechado com crossfade circular (emenda < 0,01 FS em toda a grade) e
-crossfade de 140 ms entre tomes. A ré é o mesmo motor real em tom
-baixo com o bip duplo próprio (``reverse_beep``) por cima.
+Motor (revisão 26/12/2026, feedback do Jonathan jogando: dentro da
+corrida não soava motor de carro real): **três gravações reais do
+mesmo carro/microfone em rotações diferentes** (FreeCarSoundsGaming,
+Freesound, CC0 -- lenta ``engine_idle_loop.ogg``, média
+``engine_mid_loop.ogg``, alta ``engine_high_loop.ogg``) cruzadas por
+peso conforme a rotação pedida, cada uma reamostrada só o bastante
+para a frequência de combustão alvo (100 Hz na lenta, 250 Hz na
+máxima, ~310 Hz no turbo), mais o corpo grave da gravação de carro
+de qubodup (``engine_real_loop.ogg``, CC-BY 3.0, passa-baixas) e a
+camada de **kart de verdade** (``engine_kart_loop.ogg``, CC0). A
+versão anterior usava uma gravação só cuja combustão medida é
+~87 Hz (não 999 Hz como se afirmava) reamostrada a 0,34-0,92: a
+combustão ouvida ficava entre 30 e 80 Hz, um zumbido grave que
+nunca "acelerava" -- daí a reprovação. Carga: acelerar sobe o nível
+do motor e aliviar/frear derruba (overrun), derivado da variação da
+velocidade, sem enterrar a orientação. Loop composto fechado com
+crossfade circular e crossfade equal-power entre tomes. A ré é a
+gravação de lenta em tom baixo com o bip duplo próprio
+(``reverse_beep``) por cima.
 
 Mixagem de estúdio (25/12/2026): cada efeito masterizado no arquivo
 (passa-altas/DC fora, compressão suave + limitador, pico <= -6 dBFS)
@@ -1280,39 +1290,61 @@ def _clamp_engine_ratio(speed_ratio):
     return _clamp(ratio, ENGINE_RATIO_MIN, ENGINE_RATIO_MAX)
 
 
-#: Motor REAL (feedback direto do Jonathan jogando, 25/12/2026: o
-#: motor anterior não soava motor de carro de verdade). A base é a
-#: gravação real "Car Engine Loop 96kHz, 4s" de qubodup (OpenGameArt,
-#: CC-BY 3.0, crédito obrigatório em CREDITOS_AUDIO.md): motor de
-#: carro de verdade a ~7470 rpm (pico de combustão ~999 Hz medido
-#: pelo autor), 4 s estáveis, loop fechado com crossfade circular.
-#: Por cima, no mesmo tom, a gravação real de kart (qubodup,
-#: Freesound, CC0) como camada de presença/raspado -- as duas são
-#: gravações, nenhuma banda sintetizada. As antigas bandas
-#: engine_loop_1..5.wav (quase senoidais, 59-76 Hz) foram removidas.
-#: ENGINE_BANDS mantém o formato histórico (Hz, arquivo) com a única
-#: banda real: 999 Hz é a frequência de combustão da gravação.
+#: Motor REAL multi-banda (26/12/2026). Diagnóstico medido do motor
+#: anterior, reprovado pelo Jonathan jogando ("não ficou som de motor
+#: de carro real" dentro da corrida): a única gravação-base
+#: (``engine_real_loop.ogg``, qubodup, CC-BY 3.0) tem frequência de
+#: combustão medida de ~87 Hz (picos espectrais 87/522/1004 Hz,
+#: autocorrelação 44 Hz de virabrequim), NÃO os 999 Hz que o código
+#: afirmava (999 Hz é só um harmônico alto). Reamostrada pelo fator
+#: antigo 0,34 (lenta) a 0,92 (máxima), a combustão ouvida ficava
+#: entre ~30 e ~80 Hz: zumbido subgrave que nunca sobe como um motor
+#: acelerando, com a camada de kart (assobio ~390 Hz) por cima.
+#:
+#: Correção de sonoplastia, no padrão de jogo de corrida: TRÊS
+#: gravações reais do mesmo carro/microfone em rotações diferentes
+#: (FreeCarSoundsGaming, Freesound, CC0, microfone lavalier, loops
+#: otimizados pelo autor), cruzadas por peso conforme a rotação
+#: pedida -- como um crossfade de bandas de RPM de estúdio:
+#:
+#: - ``engine_idle_loop.ogg``: lenta real, combustão ~108 Hz;
+#: - ``engine_mid_loop.ogg``: giro médio real, combustão ~180 Hz;
+#: - ``engine_high_loop.ogg``: giro alto real, harmônicos 400/600 Hz
+#:   (espaçamento de combustão ~200 Hz).
+#:
+#: Cada banda é reamostrada só o bastante para alinhar sua combustão
+#: à alvo (100 Hz lenta -> 250 Hz máxima -> ~310 Hz turbo), então o
+#: timbre muda de verdade com a rotação (escape abrindo), em vez de
+#: um único sample esticado por quase 3 oitavas. Por baixo, o corpo
+#: grave da gravação de qubodup (passa-baixas, peso decrescente) e a
+#: camada de kart real (``engine_kart_loop.ogg``, CC0) na escala do
+#: kart. Nenhuma banda sintetizada; créditos em CREDITOS_AUDIO.md.
+#: ENGINE_BANDS = (combustão medida Hz, arquivo) de cada banda.
 ENGINE_REAL_FILE = "engine_real_loop.ogg"
-ENGINE_BANDS = ((999.0, ENGINE_REAL_FILE),)
+ENGINE_IDLE_FILE = "engine_idle_loop.ogg"
+ENGINE_MID_FILE = "engine_mid_loop.ogg"
+ENGINE_HIGH_FILE = "engine_high_loop.ogg"
+ENGINE_BANDS = ((108.0, ENGINE_IDLE_FILE),
+                (180.0, ENGINE_MID_FILE),
+                (200.0, ENGINE_HIGH_FILE))
+#: Combustão medida da gravação de corpo grave (qubodup).
+_ENGINE_BODY_HZ = 87.0
 
-#: Chave do loop da ré: o mesmo motor real em tom baixo com o bip
-#: duplo próprio (``reverse_beep``, sinal único -- nunca o ping de
-#: item) por cima, como aviso sonoro de ré de verdade.
+#: Chave do loop da ré: a gravação de lenta real em tom baixo com o
+#: bip duplo próprio (``reverse_beep``, sinal único -- nunca o ping
+#: de item) por cima, como aviso sonoro de ré de verdade.
 ENGINE_REVERSE_FILE = "engine_reverse.ogg"
 
 #: Camada de presença: kart de verdade (qubodup, Freesound, CC0),
-#: raspado de escape do kart. Medido: base (trecho usado) -17,2 dB
-#: RMS após o ganho e camada -17,7 dB sem ganho -- empatados, não
-#: -3,6 dB como se afirmava. Ganho 0,70 põe a camada de verdade a
-#: ~-3,6 dB RMS relativos à base.
+#: raspado de escape do kart, reamostrada na escala da rotação
+#: (assobio ~390 Hz na gravação; em jogo sobe com a velocidade).
 ENGINE_KART_LAYER_FILE = "engine_kart_loop.ogg"
 _ENGINE_KART_LAYER_GAIN = 0.70
 
 #: Ganho do motor composto e nível de canal. O motor contínuo NÃO
 #: pode enterrar a orientação: com _ENGINE_CHANNEL_LEVEL o RMS no
-#: canal fica ~-23 dB na velocidade máxima (antes -15,9 dB, acima
-#: do bip de curva típico) e ~-27 dB em marcha lenta. Pico do
-#: composto <= -7,1 dBFS no PCM, ~-15 dBFS no canal.
+#: canal fica ~-23 dB na velocidade máxima e ~-27 dB em marcha
+#: lenta (composto masterizado a ~-16 dB RMS no PCM, pico limitado).
 _ENGINE_GAIN = 0.62
 _ENGINE_CHANNEL_LEVEL = 0.42
 
@@ -1321,35 +1353,57 @@ _ENGINE_CHANNEL_LEVEL = 0.42
 _REVERSE_ENGINE_GAIN = 0.62
 
 
-def _engine_pitch_factor(ratio):
-    """Fator de reamostragem da gravação real para ``speed_ratio``.
+def _engine_target_hz(ratio):
+    """Frequência de combustão alvo (Hz) para ``speed_ratio``.
 
-    A gravação é um motor a ~7470 rpm; o fator mapeia a velocidade
-    do kart para a rotação ouvida: marcha lenta 0,34 (~2540 rpm,
-    motor pequeno de kart em lenta alta), máxima normal 0,92
-    (~6870 rpm) e turbo continua subindo até 1,18 em 1,5 (~8820 rpm)
-    sem saturar -- o jogador ouve o turbo empurrando além do normal.
-    A curva é suave (sem degraus de marcha) e monotônica; freio/
-    aceleração aparecem como queda/subida contínua do tom porque o
-    jogo manda o ratio a cada quadro e o loop cruza com crossfade.
+    Lenta 100 Hz (motor pequeno em lenta alta, escala de kart),
+    máxima normal 250 Hz e turbo continua subindo (310 Hz em 1,3,
+    350 Hz no teto 1,5) sem saturar -- o jogador ouve o turbo
+    empurrando além do normal. Curva suave e monotônica; freio/
+    aceleração aparecem como queda/subida contínua porque o jogo
+    manda o ratio a cada quadro e o loop cruza com crossfade.
     """
     ratio = _clamp(ratio, 0.0, ENGINE_RATIO_MAX)
     if ratio <= 1.0:
-        return 0.34 + 0.58 * ratio ** 1.15
-    return 0.92 + 0.52 * (ratio - 1.0)
+        return 100.0 + 150.0 * ratio ** 1.1
+    return 250.0 + 200.0 * (ratio - 1.0)
 
 
-def _engine_target_hz(ratio):
-    """Frequência de combustão ouvida (Hz): 999 Hz x fator de tom."""
-    return 999.0 * _engine_pitch_factor(ratio)
+def _engine_pitch_factor(ratio):
+    """Fator de tom do motor: combustão alvo / 100 (1,0 lenta..3,5).
+
+    É a coordenada da grade de PCM pré-computada (quantizada em
+    0,05, ~51 chaves como antes); a reamostragem de cada banda é
+    derivada dela em :meth:`SoundBank._generate_engine_pcm`.
+    """
+    return _engine_target_hz(ratio) / 100.0
+
+
+def _engine_band_weights(target_hz):
+    """Pesos (lenta, média, alta) do crossfade de bandas de RPM.
+
+    Janelas trapezoidais sobrepostas (equal-power aproximado pela
+    normalização em quem mistura): lenta domina até ~120 Hz e some
+    aos 190; média sobe 120-180 e cai 230-300; alta entra aos 190 e
+    domina acima de 260. Sempre há pelo menos uma banda cheia.
+    """
+    def ramp(x, lo, hi):
+        return _clamp((x - lo) / (hi - lo), 0.0, 1.0)
+    idle = 1.0 - ramp(target_hz, 120.0, 190.0)
+    mid = ramp(target_hz, 120.0, 180.0) * (1.0 - ramp(target_hz, 230.0, 300.0))
+    high = ramp(target_hz, 190.0, 260.0)
+    return idle, mid, high
 
 
 def _engine_band_for(ratio):
-    """``(arquivo, fator)`` do motor real para ``ratio``.
+    """``(arquivo, fator)`` do motor para ``ratio``.
 
     Ré usa a chave própria com tom baixo subindo com a velocidade de
-    ré (0,30 parado -> 0,44 na ré máxima); para frente, sempre a
-    gravação real com o fator de :func:`_engine_pitch_factor`.
+    ré (0,30 parado -> 0,44 na ré máxima; a geração mapeia isso para
+    a gravação de lenta a 0,90-1,32x, combustão audível); para
+    frente, a chave é o composto multi-banda (nome histórico do
+    arquivo de corpo) com o fator de tom de
+    :func:`_engine_pitch_factor`.
     """
     ratio = _clamp_engine_ratio(ratio)
     if ratio < 0:
@@ -1361,15 +1415,16 @@ def _engine_band_for(ratio):
 def _engine_key_for(ratio):
     """Chave ``(arquivo, fator)`` do motor para ``ratio``, sem gerar PCM.
 
-    Fator quantizado em passos de 0,02: a grade inteira que
-    -0,6..1,5 pode pedir (~51 chaves) cabe pré-computada no warmup
-    mesmo sem numpy (passo de 0,01 dobrava a grade e, nos motores
-    posicionais, cada aceleração enfileirava geração nova); o
+    Fator quantizado em passos de 0,05 (~5% de tom na lenta, ~1,5%
+    no turbo): a grade inteira que -0,6..1,5 pode pedir (~59
+    chaves) cabe pré-computada no warmup mesmo sem numpy; o
     reinício tem crossfade equal-power e histerese, então o passo
     não vira degrau audível de tom.
     """
     filename, factor = _engine_band_for(ratio)
-    return (filename, round(factor * 50) / 50)
+    if filename == ENGINE_REVERSE_FILE:
+        return (filename, round(factor * 50) / 50)
+    return (filename, round(factor * 20) / 20)
 
 
 # ---------------------------------------------------------------------------
@@ -3613,6 +3668,10 @@ class SoundBank:
         self._engine_key = None
         self._engine_pan = 0.0
         self._engine_last_update = 0.0
+        # Carga do motor do jogador (acelerando/aliviando), derivada
+        # da variação do ratio entre updates: -1..1 suavizado.
+        self._engine_load = 0.0
+        self._engine_load_at = 0.0
         # key -> {channel, fade_channel, channels, channel_index,
         #         ratio, engine_key, pan, gain, last_update}
         self._positional_engines = {}
@@ -3682,16 +3741,15 @@ class SoundBank:
     }
     #: Fatores dos motores posicionais nos baldes de distância que
     #: o jogo pede: a grade INTEIRA que a quantização de
-    #: ``update_positional_engine`` pode pedir (passos de 0,06),
-    #: do oponente quase parado (0,36) ao turbo do jogo (1,08 em
-    #: ratio 1,3) e ao teto da API (1,20 em ratio 1,5). Antes a
-    #: grade começava em 0,48: oponente lento (0,36/0,42) e turbo
-    #: (1,08) eram miss garantido nos três baldes, e o fallback
-    #: tocava o fator mais próximo em cache (0,48, +5 semitons
-    #: sobre um oponente lento) até a geração em fundo fechar.
-    _POSITIONAL_ENGINE_FACTORS = (0.36, 0.42, 0.48, 0.54, 0.60,
-                                  0.66, 0.72, 0.78, 0.84, 0.90,
-                                  0.96, 1.02, 1.08, 1.14, 1.20)
+    #: ``update_positional_engine`` pode pedir (passos de 0,15 no
+    #: fator de tom 1,0=lenta..3,5=turbo), do oponente parado
+    #: (1,05) ao turbo do jogo (3,15 em ratio 1,3) e ao teto da API
+    #: (3,45 em ratio 1,5) -- miss garantido nos baldes distantes
+    #: faria o fallback tocar tom errado até a geração fechar.
+    _POSITIONAL_ENGINE_FACTORS = (1.05, 1.20, 1.35, 1.50, 1.65,
+                                  1.80, 1.95, 2.10, 2.25, 2.40,
+                                  2.55, 2.70, 2.85, 3.00, 3.15,
+                                  3.30, 3.45)
     #: Idem para oponente em ré (arquivo próprio, fatores 0,30-0,42
     #: quantizados em 0,06): sem aquecer, toda ré posicional nos
     #: baldes distantes era miss (fallback sem o passa-baixas do
@@ -3978,9 +4036,10 @@ class SoundBank:
             missing.append("engine")
         if not self._file_exists(ENGINE_KART_LAYER_FILE):
             missing.append("engine_kart_layer")
-        # A ré não tem arquivo próprio (é gerada da banda grave + bip):
-        # ela só falta se a banda grave ou o bip faltarem.
-        if not self._file_exists(ENGINE_REAL_FILE) \
+        # A ré não tem arquivo próprio (é gerada da lenta real + bip):
+        # ela só falta se lenta/corpo ou o bip faltarem.
+        if (not self._file_exists(ENGINE_IDLE_FILE)
+                and not self._file_exists(ENGINE_REAL_FILE)) \
                 or not self._file_exists(SOUND_FILES["reverse_beep"]):
             missing.append("engine_reverse")
         for name, filename in MUSIC_FILES.items():
@@ -4062,69 +4121,106 @@ class SoundBank:
         """Gera e cacheia o PCM da chave do motor (sob a trava).
 
         Só chamar de thread de fundo (warmup ou geração enfileirada).
-        O composto é 100% gravação real: motor de carro de verdade
-        (``engine_real_loop.ogg``, qubodup CC-BY 3.0) reamostrado
-        para o tom da velocidade + kart de verdade
-        (``engine_kart_loop.ogg``, CC0) no mesmo fator, em nível
-        comparável. A camada é repetida até o comprimento da base e
-        o composto fecha com crossfade circular
-        (:func:`_circular_crossfade_pcm`): emenda < 0,01 FS em toda
-        a grade, sem o clique de 0,17 FS a cada 0,26 s da camada
-        truncada em fase arbitrária. A ré é o mesmo motor real em
-        tom baixo, loop de 1,7 s fechado circularmente, com o bip
-        duplo próprio (``reverse_beep`` -- sinal único, nunca o
-        ping de item) a cada 0,85 s.
+        O composto é 100% gravação real, crossfade de bandas de RPM:
+        lenta/média/alta do mesmo carro (CC0) com pesos de
+        :func:`_engine_band_weights`, cada uma reamostrada para
+        alinhar sua combustão medida à alvo da chave, mais o corpo
+        grave de qubodup (passa-baixas 900 Hz, peso 0,55->0,25) e a
+        camada de kart real. Loop composto de 1,6 s fechado com
+        crossfade circular (emenda < 0,01 FS), RMS/picos pela cadeia
+        de limitador de :func:`_mix_pcm`/:func:`_gain_pcm`. Banda
+        ausente = peso redistribuído às presentes (nunca silêncio se
+        alguma gravação existir). A ré é a lenta real a 0,90-1,32x
+        (combustão ~97-143 Hz, audível -- antes era a gravação de
+        87 Hz a 0,30x = 26 Hz, inaudível) com o bip duplo próprio a
+        cada 0,85 s.
         """
         with self._pcm_gen_lock:
             pcm, found = self._lru_get(self._engine_pcm_cache, key)
             if found:
                 return pcm
             filename, factor = key[0], key[1]
-            raw = self._file_pcm(ENGINE_REAL_FILE)
-            if raw:
-                # Trecho estável de 1,4 s da gravação (RMS uniforme):
-                # sem o recorte, o tom de marcha lenta (fator 0,34)
-                # geraria loop de 10,7 s e ~100 MB de cache na grade.
-                start = int(1.0 * _SAMPLE_RATE) * 4
-                raw = raw[start:start + int(1.4 * _SAMPLE_RATE) * 4] or raw
-            if raw is None:
-                pcm = None
-            elif filename == ENGINE_REVERSE_FILE:
-                # O PCM da ré não varia por balde: gera uma vez por
-                # fator e compartilha o mesmo objeto entre baldes.
+            if filename == ENGINE_REVERSE_FILE:
                 pcm = self._engine_composite_cache.get(key[:2])
                 if pcm is None:
-                    base = _resample_pcm(raw, factor)
-                    frames = int(1.7 * _SAMPLE_RATE)
-                    tiled = (base * (frames * 4 // max(1, len(base)) + 1))
-                    pcm = _gain_pcm(tiled[:frames * 4],
-                                    _REVERSE_ENGINE_GAIN)
-                    pcm = _circular_crossfade_pcm(pcm, fade_frames=2048)
-                    beep = self._effect_pcm("reverse_beep")
-                    if beep:
-                        for offset in (0, int(0.85 * _SAMPLE_RATE)):
-                            pcm = _mix_pcm(pcm, beep, layer_gain=0.85,
-                                           tile=False,
-                                           offset_frames=offset)
+                    raw = self._file_pcm(ENGINE_IDLE_FILE) \
+                        or self._file_pcm(ENGINE_REAL_FILE)
+                    if raw is None:
+                        pcm = None
+                    else:
+                        base = _resample_pcm(raw, factor * 3.0)
+                        frames = int(1.7 * _SAMPLE_RATE)
+                        tiled = (base * (frames * 4
+                                         // max(1, len(base)) + 1))
+                        pcm = _gain_pcm(tiled[:frames * 4],
+                                        _REVERSE_ENGINE_GAIN)
+                        pcm = _circular_crossfade_pcm(pcm,
+                                                      fade_frames=2048)
+                        beep = self._effect_pcm("reverse_beep")
+                        if beep:
+                            for offset in (0, int(0.85 * _SAMPLE_RATE)):
+                                pcm = _mix_pcm(pcm, beep, layer_gain=0.85,
+                                               tile=False,
+                                               offset_frames=offset)
                     if factor in self._POSITIONAL_REVERSE_FACTORS:
                         self._engine_composite_cache[key[:2]] = pcm
             else:
-                # Composto (base+camada) por fator posicional é o
-                # mesmo nos três baldes: reaproveitar evita repetir
-                # reamostragem/mixagem 3x por fator no warmup (a
-                # grade posicional completa custava ~1/3 da CPU do
-                # warmup só nisso). Saída idêntica, byte a byte.
+                # Composto por fator posicional é o mesmo nos três
+                # baldes: reaproveitar evita repetir a mixagem 3x por
+                # fator no warmup. Saída idêntica, byte a byte.
                 pcm = self._engine_composite_cache.get(key[:2]) \
                     if factor in self._POSITIONAL_ENGINE_FACTORS \
                     else None
                 if pcm is None:
-                    pcm = _gain_pcm(_resample_pcm(raw, factor),
-                                    _ENGINE_GAIN)
-                    layer = self._file_pcm(ENGINE_KART_LAYER_FILE)
-                    if layer:
-                        pcm = _mix_pcm(
-                            pcm, _resample_pcm(layer, factor),
-                            layer_gain=_ENGINE_KART_LAYER_GAIN)
+                    target_hz = factor * 100.0
+                    frames = int(1.6 * _SAMPLE_RATE)
+                    layers = []
+                    weights = _engine_band_weights(target_hz)
+                    for (band_hz, band_file), weight in zip(
+                            ENGINE_BANDS, weights):
+                        if weight <= 0.01:
+                            continue
+                        raw = self._file_pcm(band_file)
+                        if raw:
+                            layers.append((
+                                _resample_pcm(raw, target_hz / band_hz),
+                                weight))
+                    if not layers:
+                        raw = self._file_pcm(ENGINE_REAL_FILE)
+                        if raw:
+                            layers.append((
+                                _resample_pcm(raw,
+                                              target_hz / _ENGINE_BODY_HZ),
+                                1.0))
+                    if not layers:
+                        pcm = None
+                    else:
+                        total = sum(w for _pcm, w in layers)
+                        # Base silenciosa do tamanho do loop; cada
+                        # banda entra repetida (tile) com seu peso
+                        # normalizado (equal-power aproximado).
+                        pcm = b"\x00" * (frames * 4)
+                        for layer_pcm, weight in layers:
+                            pcm = _mix_pcm(pcm, layer_pcm,
+                                           layer_gain=weight / total)
+                        body = self._file_pcm(ENGINE_REAL_FILE)
+                        if body:
+                            body_weight = 0.55 - 0.30 * min(
+                                1.0, max(0.0, (target_hz - 100.0) / 200.0))
+                            pcm = _mix_pcm(
+                                pcm,
+                                _lowpass_pcm(
+                                    _resample_pcm(
+                                        body, target_hz / _ENGINE_BODY_HZ),
+                                    900.0),
+                                layer_gain=body_weight)
+                        kart = self._file_pcm(ENGINE_KART_LAYER_FILE)
+                        if kart:
+                            pcm = _mix_pcm(
+                                pcm,
+                                _resample_pcm(kart, target_hz / 260.0),
+                                layer_gain=_ENGINE_KART_LAYER_GAIN)
+                        pcm = _gain_pcm(pcm, _ENGINE_GAIN)
                     if factor in self._POSITIONAL_ENGINE_FACTORS:
                         self._engine_composite_cache[key[:2]] = pcm
                 # Motor posicional distante perde agudos (ar/oclusão):
@@ -4132,12 +4228,13 @@ class SoundBank:
                 # passa-baixas entra antes do crossfade circular para
                 # a emenda continuar fechada. Geração é sempre fora
                 # do quadro (warmup/thread), nunca trava o jogo.
-                if len(key) > 2 and key[2]:
+                if pcm is not None and len(key) > 2 and key[2]:
                     distance = float(key[2])
                     cutoff = 16000.0 * (900.0 / 16000.0) ** min(
                         1.0, distance / 100.0)
                     pcm = _lowpass_pcm(pcm, cutoff)
-                pcm = _circular_crossfade_pcm(pcm, fade_frames=4096)
+                if pcm is not None:
+                    pcm = _circular_crossfade_pcm(pcm, fade_frames=4096)
             self._lru_put(self._engine_pcm_cache, key, pcm,
                           self._ENGINE_CACHE_MAX,
                           pinned=self._pinned_engine_keys)
@@ -5188,9 +5285,15 @@ class SoundBank:
 
     def _engine_channel_levels(self):
         ratio = abs(self._engine_ratio or 0.0)
+        # Carga: pé no fundo o motor "enche" (+~2 dB), aliviando/
+        # freando cai para overrun (-~3 dB) -- é o que separa motor
+        # de verdade de um loop de tom variável, sem passar do teto
+        # que protege a orientação (carga máxima só com ratio alto).
+        load_gain = 1.0 + 0.25 * self._engine_load \
+            if self._engine_load >= 0 else 1.0 + 0.35 * self._engine_load
         level = self._volume * self._duck_level \
             * _ENGINE_CHANNEL_LEVEL * (0.60 + 0.40 * min(1.0, ratio)) \
-            * self._sidechain_factor()
+            * load_gain * self._sidechain_factor()
         pan = self._engine_pan * 0.35
         left = level if pan <= 0 else level * (1.0 - pan)
         right = level if pan >= 0 else level * (1.0 + pan)
@@ -5322,6 +5425,21 @@ class SoundBank:
         except (TypeError, ValueError):
             return
         self._engine_running = True
+        # Carga pela derivada do ratio (aceleração do kart): o jogo
+        # manda ratio a cada quadro; suavização exponencial com
+        # constante ~0,25 s evita bombeamento e segue o pé do
+        # jogador. Parado/ré: carga volta a zero.
+        now_load = time.monotonic()
+        previous = self._engine_ratio
+        if previous is not None and ratio >= 0 and previous >= 0:
+            dt = now_load - self._engine_load_at
+            if 0.001 < dt < 1.0:
+                accel = _clamp((ratio - previous) / dt / 0.8, -1.0, 1.0)
+                blend = 1.0 - math.exp(-dt / 0.25)
+                self._engine_load += (accel - self._engine_load) * blend
+        elif ratio < 0:
+            self._engine_load = 0.0
+        self._engine_load_at = now_load
         self._engine_ratio, self._engine_pan = ratio, pan
         if not self.available:
             return
@@ -5338,7 +5456,8 @@ class SoundBank:
         now = time.monotonic()
         if (channel_busy and self._engine_key is not None
                 and key[0] == self._engine_key[0]
-                and abs(key[1] - self._engine_key[1]) < 0.012):
+                and abs(key[1] - self._engine_key[1])
+                < 0.03 * max(1.0, self._engine_key[1])):
             return  # mesmo loop, tom quase igual: não picota
         if channel_busy and now - self._engine_last_update < 0.055:
             return  # passos de tom pequenos e frequentes (histerese
@@ -5481,12 +5600,15 @@ class SoundBank:
             # Balde 0 é a própria grade do jogador (chave de 2):
             # oponente perto reaproveita o PCM já aquecido/fixado.
             # Nos baldes distantes o fator quantiza em passos de
-            # 0,06 -- exatamente a grade aquecida -- para a
-            # aceleração não gerar miss a cada passo de 0,02.
+            # 0,15 (ré: 0,06, grade própria) -- exatamente a grade
+            # aquecida -- para a aceleração não gerar miss a cada
+            # passo de 0,05 do jogador.
             if bucket == 0:
                 engine_key = base_key
             else:
-                factor = round(base_key[1] / 0.06) * 0.06
+                step = 0.06 if base_key[0] == ENGINE_REVERSE_FILE \
+                    else 0.15
+                factor = round(base_key[1] / step) * step
                 engine_key = (base_key[0], round(factor, 2), bucket)
             self._engine_wanted[key] = engine_key
             channel_busy = (entry["channel"] is not None
@@ -5499,7 +5621,7 @@ class SoundBank:
                                    if len(entry["engine_key"]) > 2
                                    else 0)
                     and abs(engine_key[1] - entry["engine_key"][1])
-                    < 0.012):
+                    < 0.03 * max(1.0, entry["engine_key"][1])):
                 return True  # mesmo loop, tom quase igual
             if channel_busy and now - entry["last_update"] < 0.07:
                 return True  # tom atualiza na próxima chamada liberada
