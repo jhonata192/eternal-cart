@@ -922,22 +922,24 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         # aparece de tras, nao some atras de uma caixa.
         b.box((0, 0.72, -0.8), (0.6, 0.6, 0.16), _DARK, "banco",
               pitch=math.radians(14))
-        b.box((0, 1.0, -0.88), (0.34, 0.16, 0.1), _DARK, "apoio-cabeca",
-              pitch=math.radians(14))
+        if lod == 0:
+            b.box((0, 1.0, -0.88), (0.34, 0.16, 0.1), _DARK,
+                  "apoio-cabeca", pitch=math.radians(14))
         b.tapered_box((0, 0.58, -1.05), (1.02, 0.5), (0.86, 0.42), 0.48,
                       body, "carroceria")
         _number_plate(b, number, outline, lod)
         # Traseira com leitura mecanica (v14): grade do motor,
         # lanterna e difusor, em vez de face plana da carroceria.
-        b.box((0, 0.52, -1.3), (0.78, 0.3, 0.04), (18, 22, 36),
-              "grade-motor")
-        b.box((0, 0.92, -1.3), (0.62, 0.07, 0.04), (235, 45, 55),
-              "lanterna")
-        for fin_x in (-0.3, -0.1, 0.1, 0.3):
-            b.box((fin_x, 0.3, -1.32), (0.05, 0.22, 0.18), _DARK,
-                  "difusor")
-        b.cylinder((0, 0.42, -0.84), 0.05, 1.6, _METAL, "eixo-traseiro",
-                   axis=(1, 0, 0), segments=6)
+        if lod == 0:  # detalhe mecanico so no jogador (orcamento)
+            b.box((0, 0.52, -1.3), (0.78, 0.3, 0.04), (18, 22, 36),
+                  "grade-motor")
+            b.box((0, 0.92, -1.3), (0.62, 0.07, 0.04), (235, 45, 55),
+                  "lanterna")
+            for fin_x in (-0.3, -0.1, 0.1, 0.3):
+                b.box((fin_x, 0.3, -1.32), (0.05, 0.22, 0.18), _DARK,
+                      "difusor")
+            b.cylinder((0, 0.42, -0.84), 0.05, 1.6, _METAL,
+                       "eixo-traseiro", axis=(1, 0, 0), segments=6)
         for side in (-1, 1):  # escapamentos
             b.cylinder((side * 0.3, 0.46, -1.34), 0.075, 0.3, _METAL,
                        "escapamento", axis=(0, 0, 1),
@@ -950,8 +952,9 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
             # alta virava moldura de caixa em volta do kart.
             b.box((side * 0.57, 1.14, -1.22), (0.06, 0.26, 0.5),
                   wing, "aerofolio-ponta")
-            b.box((side * 0.57, 1.26, -1.22), (0.07, 0.04, 0.5),
-                  accent, "aerofolio-filete")
+            if lod == 0:
+                b.box((side * 0.57, 1.26, -1.22), (0.07, 0.04, 0.5),
+                      accent, "aerofolio-filete")
         b.box((0, 1.22, -1.22), (1.12, 0.07, 0.4), wing, "aerofolio",
               pitch=math.radians(-10))
         # Filete do acento na borda traseira do aerofólio: a asa
@@ -972,8 +975,9 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         b.tapered_box((0, 0.96, -0.5), (0.6, 0.38), (0.52, 0.34), 0.66,
                       suit, "macacao", pitch=math.radians(10))
         # Ombros largos acima do banco (anatomia de tras, v14).
-        b.box((0, 1.22, -0.58), (0.78, 0.2, 0.3), suit, "macacao",
-              pitch=math.radians(10))
+        if lod == 0:
+            b.box((0, 1.22, -0.58), (0.78, 0.2, 0.3), suit, "macacao",
+                  pitch=math.radians(10))
         b.box((0, 1.02, -0.28), (0.4, 0.44, 0.05), accent, "faixa",
               pitch=math.radians(10))
         # Faixa vertical nas costas (o que a câmera atrás vê):
