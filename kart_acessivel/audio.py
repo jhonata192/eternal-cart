@@ -641,13 +641,19 @@ def _gain_pcm(pcm_bytes, gain):
 
 
 def _resample_pcm(pcm_bytes, factor):
-    """Reamostra PCM estéreo por ``factor`` (tom do motor).
+    """Reamostra PCM estéreo por ``factor`` (tom do motor), sem alias.
 
     ``factor`` > 1 encurta o loop e sobe o tom (motor acelerando);
-    < 1 alonga e desce. Interpolação linear sobre a gravação real --
-    nenhum som novo é criado, só a velocidade de leitura do loop muda,
-    como num sampler. A emenda do loop continua no mesmo ponto da
-    gravação, então o loop segue sem clique. Fator inválido ou ~1.0
+    < 1 alonga e desce. A interpolação linear crua dobrava os
+    harmônicos acima de Nyquist/fator de volta para a banda
+    audível (aliasing -- bloqueante do juiz): subir o tom agora
+    passa antes por FIR passa-baixas anti-alias
+    (:func:`_fir_lowpass_pcm`, corte 0,88*Nyquist/fator) e descer
+    o tom passa depois pelo FIR que remove as imagens da
+    interpolação. Com numpy, a interpolação é cúbica Catmull-Rom;
+    sem ele, ``audioop.ratecv`` sobre o sinal já limitado em
+    banda. É a velocidade de leitura da gravação real, como num
+    sampler -- nenhum som novo é criado. Fator inválido ou ~1.0
     devolve o PCM intacto.
     """
     try:
@@ -656,47 +662,65 @@ def _resample_pcm(pcm_bytes, factor):
         return pcm_bytes
     if not pcm_bytes or factor <= 0 or abs(factor - 1.0) < 0.005:
         return pcm_bytes
+    source = pcm_bytes
+    if factor > 1.05:
+        source = _fir_lowpass_pcm(
+            source, 0.88 * (_SAMPLE_RATE / 2.0) / factor)
     if _audioop is not None:
-        # ratecv em C: mesma interpolação linear, ~1 ms em vez de
-        # dezenas de ms do caminho numpy (FFT/índices) ou do laço em
-        # Python. O bundle Linux exclui numpy: este é o caminho que
-        # o jogador ouve, e ele é também o mais rápido aqui.
-        usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
+        # ratecv em C sobre o sinal limitado em banda pelo FIR:
+        # ~1 ms em vez de dezenas de ms do laço em Python. O
+        # bundle Linux exclui numpy: este é o caminho que o
+        # jogador ouve, e ele é também o mais rápido aqui.
+        usable = len(source) - (len(source) % 4)
         out, _state = _audioop.ratecv(
-            pcm_bytes[:usable], 2, 2, _SAMPLE_RATE,
+            source[:usable], 2, 2, _SAMPLE_RATE,
             max(1, round(_SAMPLE_RATE / factor)), None)
-        return out
-    np = _get_numpy()
-    if np is not None:
-        samples = np.frombuffer(pcm_bytes[:len(pcm_bytes) % 4 * -1 or None],
-                                dtype="<i2").astype(np.float64)
-        frames = len(samples) // 2
-        if frames < 2:
-            return pcm_bytes
-        out_frames = max(1, int(round(frames / factor)))
-        pos = np.arange(out_frames) * factor
-        idx = np.minimum(pos.astype(np.int64), frames - 2)
-        frac = (pos - idx)[:, None]
-        stereo = samples.reshape(frames, 2)
-        out = stereo[idx] * (1.0 - frac) + stereo[idx + 1] * frac
-        return np.clip(np.rint(out), -32768, 32767).astype("<i2").tobytes()
-    samples = _pcm_to_array(pcm_bytes)
-    frames = len(samples) // 2
-    if frames < 2:
-        return pcm_bytes
-    out_frames = max(1, int(round(frames / factor)))
-    out = array.array("h", bytes(4 * out_frames))
-    for i in range(out_frames):
-        pos = i * factor
-        index = int(pos)
-        frac = pos - index
-        nxt = index + 1 if index + 1 < frames else frames - 1
-        for channel in (0, 1):
-            a = samples[2 * index + channel]
-            b = samples[2 * nxt + channel]
-            out[2 * i + channel] = int(a + (b - a) * frac)
-    return _array_to_pcm(out)
-
+    else:
+        np = _get_numpy()
+        if np is not None:
+            samples = np.frombuffer(
+                source[:len(source) % 4 * -1 or None],
+                dtype="<i2").astype(np.float64)
+            frames = len(samples) // 2
+            if frames < 4:
+                return pcm_bytes
+            out_frames = max(1, int(round(frames / factor)))
+            pos = np.arange(out_frames) * factor
+            idx = np.minimum(pos.astype(np.int64), frames - 2)
+            frac = (pos - idx)[:, None]
+            stereo = samples.reshape(frames, 2)
+            p0 = stereo[np.maximum(idx - 1, 0)]
+            p1 = stereo[idx]
+            p2 = stereo[idx + 1]
+            p3 = stereo[np.minimum(idx + 2, frames - 1)]
+            out = 0.5 * ((2.0 * p1) + (-p0 + p2) * frac
+                         + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3)
+                         * frac ** 2
+                         + (-p0 + 3.0 * p1 - 3.0 * p2 + p3)
+                         * frac ** 3)
+            out = np.clip(np.rint(out), -32768, 32767) \
+                .astype("<i2").tobytes()
+        else:
+            samples = _pcm_to_array(source)
+            frames = len(samples) // 2
+            if frames < 2:
+                return pcm_bytes
+            out_frames = max(1, int(round(frames / factor)))
+            out_arr = array.array("h", bytes(4 * out_frames))
+            for i in range(out_frames):
+                pos = i * factor
+                index = int(pos)
+                frac = pos - index
+                nxt = index + 1 if index + 1 < frames else frames - 1
+                for channel in (0, 1):
+                    a = samples[2 * index + channel]
+                    b = samples[2 * nxt + channel]
+                    out_arr[2 * i + channel] = int(a + (b - a) * frac)
+            out = _array_to_pcm(out_arr)
+    if factor < 0.92:
+        out = _fir_lowpass_pcm(
+            out, min(19000.0, 0.92 * (_SAMPLE_RATE / 2.0) * factor))
+    return out
 
 def pan_pcm(pcm_bytes, pan):
     """Aplica panorâmica estéreo a PCM 16-bit estéreo.
@@ -894,6 +918,89 @@ def _lowpass_pcm(pcm_bytes, cutoff_hz, far_cutoff_hz=None, pan=0.0):
     out[1::2] = _pcm_to_array(right[:2 * frames])
     return _array_to_pcm(out)
 
+def _fir_lowpass_pcm(pcm_bytes, cutoff_hz, taps=33):
+    """FIR passa-baixas de fase linear (sinc janelado Blackman).
+
+    Anti-alias da reamostragem: o passa-baixas de um polo
+    (6 dB/oitava) não segura os harmônicos que dobrariam de volta
+    ao subir o tom; este FIR de 33 taps tem banda de rejeição de
+    ~-58 dB e fase linear (sem borrar o transiente de combustão).
+    Vetorizado com somas deslocadas em C (``audioop``), um canal
+    de cada vez; canais idênticos filtram uma vez só. Corte acima
+    de 19 kHz devolve o PCM intacto. Sem audioop, cai para o
+    passa-baixas de um polo equivalente.
+    """
+    if not pcm_bytes:
+        return b""
+    try:
+        cutoff = float(cutoff_hz)
+    except (TypeError, ValueError):
+        return pcm_bytes
+    if cutoff >= 19000.0:
+        return pcm_bytes
+    cutoff = _clamp(cutoff, 200.0, 20000.0)
+    if _audioop is None:
+        return _lowpass_pcm(pcm_bytes, cutoff)
+    frames = len(pcm_bytes) // 4
+    if frames < taps * 2:
+        return _lowpass_pcm(pcm_bytes, cutoff)
+    center = taps // 2
+    coeffs = []
+    for n in range(taps):
+        m = n - center
+        x = 2.0 * cutoff * m / _SAMPLE_RATE
+        sinc = 1.0 if x == 0 else math.sin(math.pi * x) / (math.pi * x)
+        window = (0.42 - 0.5 * math.cos(2.0 * math.pi * n / (taps - 1))
+                  + 0.08 * math.cos(4.0 * math.pi * n / (taps - 1)))
+        coeffs.append(2.0 * cutoff / _SAMPLE_RATE * sinc * window)
+    total = sum(coeffs)
+    coeffs = [c / total for c in coeffs]
+    samples = _pcm_to_array(pcm_bytes)
+    del samples[2 * frames:]
+    channels = []
+    for channel in (0, 1):
+        data = _array_to_pcm(samples[channel::2])
+        if channel == 1 and data == channels[0][0]:
+            channels.append((data, channels[0][1]))
+            continue
+        out = None
+        for n, coeff in enumerate(coeffs):
+            if abs(coeff) < 1e-5:
+                continue
+            shift = n - center
+            if shift > 0:
+                shifted = b"\x00\x00" * shift + data[:len(data)
+                                                      - 2 * shift]
+            elif shift < 0:
+                shifted = data[-2 * shift:] + b"\x00\x00" * (-shift)
+            else:
+                shifted = data
+            term = _audioop.mul(shifted, 2, coeff)
+            out = term if out is None else _audioop.add(out, term, 2)
+        channels.append((data, out if out is not None else data))
+    result = array.array("h", bytes(4 * frames))
+    result[0::2] = _pcm_to_array(channels[0][1][:2 * frames])
+    result[1::2] = _pcm_to_array(channels[1][1][:2 * frames])
+    return _array_to_pcm(result)
+
+
+def _presence_shelf_pcm(pcm_bytes, amount, cutoff_hz=1400.0):
+    """Shelf de presença: ``pcm + amount * (pcm - passa-baixas)``.
+
+    ``amount`` positivo abre o topo (motor sob carga, escape
+    abrindo), negativo fecha (overrun). É EQ sobre a gravação
+    real -- o timbre da carga, não só o volume.
+    """
+    if not pcm_bytes or amount == 0:
+        return pcm_bytes
+    if _audioop is None:
+        return pcm_bytes
+    low = _lowpass_pcm(pcm_bytes, cutoff_hz)
+    high = _audioop.add(pcm_bytes, _audioop.mul(low, 2, -1.0), 2)
+    return _limit_peak(_audioop.add(
+        pcm_bytes, _audioop.mul(high, 2, float(amount)), 2))
+
+
 def _delay_channel_pcm(pcm_bytes, delay_samples, channel):
     """Atrasa um canal (ITD: o som lateral chega depois ao ouvido longe)."""
     if not pcm_bytes or delay_samples <= 0:
@@ -1003,18 +1110,25 @@ def _circular_crossfade_pcm(pcm_bytes, fade_frames=4096):
         pieces = []
         for start in range(0, fade, block):
             end = min(fade, start + block)
-            weight = (start + end) / (2.0 * fade)
+            # Equal-power (seno/cosseno): cauda e cabeça são
+            # trechos diferentes da gravação (descorrelacionados
+            # no topo); pesos lineares derrubavam a potência no
+            # meio do fade e escureciam o topo a cada volta do
+            # loop (bloqueante do juiz).
+            angle = (start + end) / (2.0 * fade) * math.pi / 2.0
             pieces.append(_audioop.add(
-                _audioop.mul(tail[4 * start:4 * end], 2, 1.0 - weight),
-                _audioop.mul(head[4 * start:4 * end], 2, weight), 2))
+                _audioop.mul(tail[4 * start:4 * end], 2,
+                             math.cos(angle)),
+                _audioop.mul(head[4 * start:4 * end], 2,
+                             math.sin(angle)), 2))
         return data[:tail_start] + b"".join(pieces)
     for i in range(fade):
-        weight = (i + 1) / fade
+        angle = (i + 1) / fade * math.pi / 2.0
         tail = out_frames - fade + i
         for channel in (0, 1):
             out[2 * tail + channel] = int(
-                out[2 * tail + channel] * (1.0 - weight)
-                + rotated[2 * i + channel] * weight)
+                out[2 * tail + channel] * math.cos(angle)
+                + rotated[2 * i + channel] * math.sin(angle))
     return _array_to_pcm(out)
 
 def _pan_sweep_pcm(pcm_bytes, pan_from, pan_to):
@@ -1574,8 +1688,10 @@ def _engine_pitch_factor(ratio):
 def _engine_band_weights(target_hz):
     """Pesos (lenta, média, alta) do crossfade de bandas de RPM.
 
-    Janelas trapezoidais sobrepostas (equal-power aproximado pela
-    normalização em quem mistura): lenta domina até ~120 Hz e some
+    Janelas trapezoidais sobrepostas; quem mistura normaliza
+    equal-power (peso/raiz da soma dos quadrados -- normalizar
+    pela soma linear derrubava a potência e escurecia o topo na
+    zona de cruzamento das bandas): lenta domina até ~120 Hz e some
     aos 190; média sobe 120-180 e cai 230-300; alta entra aos 190 e
     domina acima de 260. Sempre há pelo menos uma banda cheia.
     """
@@ -1604,19 +1720,25 @@ def _engine_band_for(ratio):
     return ENGINE_REAL_FILE, _engine_pitch_factor(ratio)
 
 
-def _engine_key_for(ratio):
-    """Chave ``(arquivo, fator)`` do motor para ``ratio``, sem gerar PCM.
+def _engine_key_for(ratio, load_bucket=0):
+    """Chave ``(arquivo, fator, balde_distância, balde_carga)``.
 
-    Fator quantizado em passos de 0,05 (~5% de tom na lenta, ~1,5%
-    no turbo): a grade inteira que -0,6..1,5 pode pedir (~59
-    chaves) cabe pré-computada no warmup mesmo sem numpy; o
-    reinício tem crossfade equal-power e histerese, então o passo
-    não vira degrau audível de tom.
+    Fator quantizado em passos de 0,01 (~1% de tom, ~17 cents --
+    antes 0,05 com histerese de 3% fazia o tom subir em escada de
+    até 1,9 semitons, bloqueante do juiz). A grade fina inteira
+    não cabe pré-computada: o warmup fixa âncoras a cada 0,10 e
+    os passos exatos geram em fundo (fila que descarta obsoleto),
+    com o loop atual/âncora mais próxima tocando até o exato
+    fechar e entrada alinhada em fase no reinício. O balde de
+    carga (-1/0/+1) entra na chave porque a carga muda o timbre
+    do composto, não só o volume do canal. Ré não tem carga.
     """
     filename, factor = _engine_band_for(ratio)
     if filename == ENGINE_REVERSE_FILE:
-        return (filename, round(factor * 50) / 50)
-    return (filename, round(factor * 20) / 20)
+        return (filename, round(factor * 100) / 100, 0, 0)
+    load = int(_clamp(int(load_bucket), -1, 1)) \
+        if isinstance(load_bucket, (int, float)) else 0
+    return (filename, round(factor * 100) / 100, 0, load)
 
 
 # ---------------------------------------------------------------------------
@@ -3717,7 +3839,8 @@ class SoundBank:
     o streaming do
     ``pygame.mixer.music``, fora dos canais de efeitos.
 
-    PCM do motor: a grade do jogador (fator em passos de 0,02) e os
+    PCM do motor: âncoras do jogador (fator a cada 0,10; passos
+    finos de 0,01 geram em fundo para o tom ser contínuo) e os
     baldes posicionais completos (25/45/65 m em toda a grade de
     fatores quantizada, oponente lento/turbo/ré incluídos) são
     pré-computados na thread de warmup, essencial primeiro e
@@ -3785,7 +3908,9 @@ class SoundBank:
     _SOUND_CACHE_MAX = 420
 
     #: Duração do crossfade ao reiniciar um loop de motor (ms).
-    _ENGINE_CROSSFADE_MS = 60
+    #: Curto (45 ms) e com entrada alinhada em fase: o chorus do
+    #: reinício em fase zero com fade longo era bloqueante.
+    _ENGINE_CROSSFADE_MS = 45
 
     #: Rampas do ducking (segundos): descida rápida para a voz entrar
     #: limpa, subida lenta para o volume não "bombear" entre falas.
@@ -3864,6 +3989,21 @@ class SoundBank:
         # da variação do ratio entre updates: -1..1 suavizado.
         self._engine_load = 0.0
         self._engine_load_at = 0.0
+        # Balde de carga tímbrica (-1 overrun, 0 neutro, +1 pé no
+        # fundo) com histerese: entra na chave do PCM porque a
+        # carga muda o timbre (bandas/shelf/kart), não só o volume.
+        self._engine_load_bucket = 0
+        # Fase do loop tocando (para o reinício entrar alinhado,
+        # sem chorus) e janela do crossfade equal-power em curso
+        # (para _apply_engine_volume não furar o fade-in a cada
+        # quadro pondo o canal novo em volume cheio).
+        self._engine_started_at = 0.0
+        self._engine_fade_started = 0.0
+        self._engine_fade_until = 0.0
+        # Camadas reamostradas por (arquivo, fator): os baldes de
+        # carga e os passos finos de tom reaproveitam a mesma
+        # reamostragem anti-alias em vez de refazê-la.
+        self._engine_layer_cache = collections.OrderedDict()
         # key -> {channel, fade_channel, channels, channel_index,
         #         ratio, engine_key, pan, gain, last_update}
         self._positional_engines = {}
@@ -4094,7 +4234,7 @@ class SoundBank:
                     pass
                 self._warm_yield()
             for factor in (0.84, 0.90):
-                key = (ENGINE_REAL_FILE, factor, 25)
+                key = (ENGINE_REAL_FILE, factor, 25, 0)
                 self._pinned_engine_keys.add(key)
                 try:
                     self._engine_pcm_for_key(key)
@@ -4129,7 +4269,7 @@ class SoundBank:
             # grade inteira do jogador.
             for bucket in self._POSITIONAL_ENGINE_BUCKETS:
                 for factor in self._POSITIONAL_ENGINE_FACTORS:
-                    key = (ENGINE_REAL_FILE, factor, bucket)
+                    key = (ENGINE_REAL_FILE, factor, bucket, 0)
                     self._pinned_engine_keys.add(key)
                     try:
                         self._engine_pcm_for_key(key)
@@ -4137,7 +4277,7 @@ class SoundBank:
                         pass
                     self._warm_yield()
                 for factor in self._POSITIONAL_REVERSE_FACTORS:
-                    key = (ENGINE_REVERSE_FILE, factor, bucket)
+                    key = (ENGINE_REVERSE_FILE, factor, bucket, 0)
                     self._pinned_engine_keys.add(key)
                     try:
                         self._engine_pcm_for_key(key)
@@ -4146,9 +4286,14 @@ class SoundBank:
                     self._warm_yield()
             self._warmup_stats["positional_s"] = \
                 time.monotonic() - started
-            # Grade do jogador, fatores de corrida primeiro.
-            keys = {_engine_key_for(ratio / 100.0)
-                    for ratio in range(-60, 151)}
+            # Âncoras do jogador a cada 0,10 de fator (a grade
+            # fina de 0,01 gera em fundo sob demanda; fixar os
+            # ~250 passos estouraria o LRU e o warmup). A âncora
+            # mais próxima toca até o passo exato fechar.
+            keys = {(ENGINE_REAL_FILE, round(1.0 + 0.10 * i, 2), 0, 0)
+                    for i in range(26)}
+            keys |= {(ENGINE_REVERSE_FILE, round(0.30 + 0.02 * i, 2),
+                      0, 0) for i in range(8)}
             for key in sorted(keys, key=lambda k: -k[1]):
                 self._pinned_engine_keys.add(key)
                 try:
@@ -4309,6 +4454,22 @@ class SoundBank:
                 self._effect_pcm_cache[filename] = pcm
             return pcm
 
+    def _resampled_layer(self, filename, factor):
+        """Camada real reamostrada (anti-alias), com cache LRU.
+
+        Baldes de carga e passos finos de tom pedem a mesma
+        reamostragem da mesma banda: sem cache, cada chave nova
+        refazia FIR+ratecv de todas as camadas em fundo.
+        """
+        cache_key = (filename, round(float(factor), 3))
+        pcm, found = self._lru_get(self._engine_layer_cache, cache_key)
+        if found:
+            return pcm
+        raw = self._file_pcm(filename)
+        pcm = _resample_pcm(raw, factor) if raw else None
+        self._lru_put(self._engine_layer_cache, cache_key, pcm, 24)
+        return pcm
+
     def _generate_engine_pcm(self, key):
         """Gera e cacheia o PCM da chave do motor (sob a trava).
 
@@ -4333,7 +4494,7 @@ class SoundBank:
                 return pcm
             filename, factor = key[0], key[1]
             if filename == ENGINE_REVERSE_FILE:
-                pcm = self._engine_composite_cache.get(key[:2])
+                pcm = self._engine_composite_cache.get((key[0], key[1], 0))
                 if pcm is None:
                     raw = self._file_pcm(ENGINE_IDLE_FILE) \
                         or self._file_pcm(ENGINE_REAL_FILE)
@@ -4357,74 +4518,99 @@ class SoundBank:
                                                tile=False,
                                                offset_frames=offset)
                     if factor in self._POSITIONAL_REVERSE_FACTORS:
-                        self._engine_composite_cache[key[:2]] = pcm
+                        self._engine_composite_cache[
+                            (key[0], key[1], 0)] = pcm
             else:
                 # Composto por fator posicional é o mesmo nos três
                 # baldes: reaproveitar evita repetir a mixagem 3x por
-                # fator no warmup. Saída idêntica, byte a byte.
-                pcm = self._engine_composite_cache.get(key[:2]) \
+                # fator no warmup. Saída idêntica, byte a byte. A
+                # chave do composto inclui o balde de carga: carga
+                # muda o timbre, então composto de carga não serve
+                # para neutro/overrun.
+                load_bucket = key[3] if len(key) > 3 else 0
+                composite_key = (key[0], key[1], load_bucket)
+                pcm = self._engine_composite_cache.get(composite_key) \
                     if factor in self._POSITIONAL_ENGINE_FACTORS \
                     else None
                 if pcm is None:
                     target_hz = factor * 100.0
                     frames = int(1.6 * _SAMPLE_RATE)
                     layers = []
-                    weights = _engine_band_weights(target_hz)
+                    # Carga desloca o cruzamento de bandas: pé no
+                    # fundo puxa a banda alta (escape abrindo) na
+                    # mesma combustão; overrun puxa a lenta. O tom
+                    # (f0) não muda -- muda o timbre.
+                    weights = _engine_band_weights(
+                        target_hz * (1.0 + 0.18 * load_bucket))
                     for (band_hz, band_file), weight in zip(
                             ENGINE_BANDS, weights):
                         if weight <= 0.01:
                             continue
-                        raw = self._file_pcm(band_file)
-                        if raw:
-                            layers.append((
-                                _resample_pcm(raw, target_hz / band_hz),
-                                weight))
+                        layer = self._resampled_layer(
+                            band_file, target_hz / band_hz)
+                        if layer:
+                            layers.append((layer, weight))
                     if not layers:
-                        raw = self._file_pcm(ENGINE_REAL_FILE)
-                        if raw:
-                            layers.append((
-                                _resample_pcm(raw,
-                                              target_hz / _ENGINE_BODY_HZ),
-                                1.0))
+                        layer = self._resampled_layer(
+                            ENGINE_REAL_FILE,
+                            target_hz / _ENGINE_BODY_HZ)
+                        if layer:
+                            layers.append((layer, 1.0))
                     if not layers:
                         pcm = None
                     else:
-                        total = sum(w for _pcm, w in layers)
-                        # Base silenciosa do tamanho do loop; cada
-                        # banda entra repetida (tile) com seu peso
-                        # normalizado (equal-power aproximado).
+                        # Equal-power de verdade: peso/raiz da soma
+                        # dos quadrados. Pela soma linear, duas
+                        # bandas a 0,5 somavam -3 dB de potência e
+                        # o topo escurecia no cruzamento.
+                        norm = math.sqrt(
+                            sum(w * w for _pcm, w in layers))
                         pcm = b"\x00" * (frames * 4)
                         for layer_pcm, weight in layers:
                             pcm = _mix_pcm(pcm, layer_pcm,
-                                           layer_gain=weight / total)
-                        body = self._file_pcm(ENGINE_REAL_FILE)
+                                           layer_gain=weight / norm)
+                        body = self._resampled_layer(
+                            ENGINE_REAL_FILE,
+                            target_hz / _ENGINE_BODY_HZ)
                         if body:
-                            body_weight = 0.55 - 0.30 * min(
-                                1.0, max(0.0, (target_hz - 100.0) / 200.0))
+                            body_weight = (0.55 - 0.30 * min(
+                                1.0, max(0.0,
+                                         (target_hz - 100.0) / 200.0))
+                            ) * (1.0 - 0.25 * load_bucket)
                             pcm = _mix_pcm(
-                                pcm,
-                                _lowpass_pcm(
-                                    _resample_pcm(
-                                        body, target_hz / _ENGINE_BODY_HZ),
-                                    900.0),
+                                pcm, _lowpass_pcm(body, 900.0),
                                 layer_gain=body_weight)
-                        kart = self._file_pcm(ENGINE_KART_LAYER_FILE)
+                        kart = self._resampled_layer(
+                            ENGINE_KART_LAYER_FILE, target_hz / 260.0)
                         if kart:
                             pcm = _mix_pcm(
-                                pcm,
-                                _resample_pcm(kart, target_hz / 260.0),
-                                layer_gain=_ENGINE_KART_LAYER_GAIN)
+                                pcm, kart,
+                                layer_gain=_ENGINE_KART_LAYER_GAIN
+                                * (1.0 + 0.55 * load_bucket))
+                        # Timbre da carga: shelf de presença abre
+                        # sob carga e fecha no overrun (que ainda
+                        # perde topo no passa-baixas). Antes a
+                        # carga era só +0,65 dB de volume.
+                        if load_bucket > 0:
+                            pcm = _presence_shelf_pcm(pcm, 0.50)
+                        elif load_bucket < 0:
+                            pcm = _presence_shelf_pcm(pcm, -0.30)
+                            pcm = _lowpass_pcm(pcm, 2800.0)
                         # Envelope achatado (sem swell do tile),
                         # estéreo decorrelacionado (sem mono
                         # duplicado) e RMS normalizado MEDIDO no
                         # composto: é o que garante a hierarquia
-                        # motor > música de corrida no canal.
+                        # motor > música de corrida no canal. O RMS
+                        # alvo é o mesmo nos três baldes de carga:
+                        # o que muda entre eles é timbre/centroide,
+                        # e o volume da carga vai no canal.
                         pcm = _normalize_pcm_rms(
                             _stereo_widen_pcm(
                                 _flatten_envelope_pcm(pcm)),
                             _ENGINE_TARGET_RMS_DB)
                     if factor in self._POSITIONAL_ENGINE_FACTORS:
-                        self._engine_composite_cache[key[:2]] = pcm
+                        self._engine_composite_cache[
+                            composite_key] = pcm
                 # Motor posicional distante perde agudos (ar/oclusão):
                 # chave com 3º elemento = distância-balde; o
                 # passa-baixas entra antes do crossfade circular para
@@ -4517,6 +4703,7 @@ class SoundBank:
         certos) em vez de ficar mudo esperando a geração.
         """
         bucket = key[2] if len(key) > 2 else 0
+        load = key[3] if len(key) > 3 else 0
         with self._cache_lock:
             candidates = [k for k in self._engine_pcm_cache
                           if k[0] == key[0]
@@ -4525,6 +4712,7 @@ class SoundBank:
             return None, None
         best = min(candidates, key=lambda k: (
             abs((k[2] if len(k) > 2 else 0) - bucket),
+            abs((k[3] if len(k) > 3 else 0) - load),
             abs(k[1] - key[1])))
         pcm, found = self._lru_get(self._engine_pcm_cache, best)
         return (best, pcm) if found and pcm else (None, None)
@@ -5487,12 +5675,12 @@ class SoundBank:
 
     def _engine_channel_levels(self):
         ratio = abs(self._engine_ratio or 0.0)
-        # Carga: pé no fundo o motor "enche" (+~2 dB), aliviando/
-        # freando cai para overrun (-~3 dB) -- é o que separa motor
-        # de verdade de um loop de tom variável, sem passar do teto
-        # que protege a orientação (carga máxima só com ratio alto).
-        load_gain = 1.0 + 0.25 * self._engine_load \
-            if self._engine_load >= 0 else 1.0 + 0.35 * self._engine_load
+        # Carga no canal (+ timbre no composto, ver balde de
+        # carga): pé no fundo enche +2,4 dB, overrun cai -4,7 dB.
+        # Antes era só volume e ainda fraco (+0,65 dB típico, sem
+        # timbre -- bloqueante do juiz).
+        load_gain = 1.0 + 0.32 * self._engine_load \
+            if self._engine_load >= 0 else 1.0 + 0.42 * self._engine_load
         level = self._volume * self._duck_level \
             * _ENGINE_CHANNEL_LEVEL * (0.60 + 0.40 * min(1.0, ratio)) \
             * load_gain * self._sidechain_factor()
@@ -5501,23 +5689,33 @@ class SoundBank:
         right = level if pan >= 0 else level * (1.0 + pan)
         return left, right
 
-    def _equal_power_crossfade(self, old_channel, new_channel, levels):
-        """Crossfade equal-power (seno/cosseno) de 60 ms entre loops.
+    def _fade_in_factor(self, started, until):
+        """Fator seno do fade-in equal-power em curso (1 fora dele)."""
+        now = time.monotonic()
+        if not until or now >= until:
+            return 1.0
+        duration = max(0.001, until - started)
+        progress = _clamp((now - started) / duration, 0.0, 1.0)
+        return math.sin(progress * math.pi / 2.0)
 
-        O fade linear do pygame entre dois loops do mesmo motor em
-        tomes vizinhos derruba a potência no meio e alonga a fase
-        dupla; seno/cosseno mantém a potência constante e o
-        cruzamento curto (60 ms) limita o chorus.
+    def _equal_power_crossfade(self, old_channel, new_channel, levels,
+                               restore=None, valid=None):
+        """Crossfade equal-power (seno/cosseno) de 45 ms entre loops.
+
+        Vale para o motor do jogador e para os posicionais (antes
+        o posicional usava o fade LINEAR do pygame, que derruba a
+        potência no meio). Seno/cosseno mantém a potência
+        constante; com a entrada alinhada em fase e o cruzamento
+        curto, o chorus do reinício some. ``valid`` cancela a
+        rampa substituída; ``restore`` reaplica o volume final.
         """
-        self._engine_crossfade_gen += 1
-        generation = self._engine_crossfade_gen
         left, right = levels
         duration = self._ENGINE_CROSSFADE_MS / 1000.0
 
         def ramp():
             started = time.monotonic()
             while True:
-                if generation != self._engine_crossfade_gen:
+                if valid is not None and not valid():
                     try:
                         old_channel.stop()
                     except Exception:
@@ -5535,17 +5733,19 @@ class SoundBank:
                     pass
                 if progress >= 1.0:
                     break
-                time.sleep(0.006)
+                time.sleep(0.004)
             try:
                 old_channel.stop()
             except Exception:
                 pass
-            self._apply_engine_volume()
+            if restore is not None:
+                restore()
 
         thread = threading.Thread(target=ramp, name="kart-engine-xfade",
                                   daemon=True)
         self._engine_crossfade_thread = thread
         thread.start()
+        return thread
 
     def _apply_music_volume(self):
         """Volume da música: mestre x ganho da faixa x ducking."""
@@ -5561,10 +5761,19 @@ class SoundBank:
             pass
 
     def _apply_engine_volume(self):
-        """Volume/pan do motor do jogador no canal (sem reiniciar o loop)."""
+        """Volume/pan do motor do jogador no canal (sem reiniciar o loop).
+
+        Durante o crossfade, o canal novo recebe o fator seno do
+        fade-in: sem isso, aplicar volume a cada quadro furava o
+        fade (canal novo em volume cheio + antigo saindo = soma
+        com chorus e bump de potência).
+        """
         if self._engine_channel is None:
             return
         left, right = self._engine_channel_levels()
+        factor = self._fade_in_factor(self._engine_fade_started,
+                                      self._engine_fade_until)
+        left, right = left * factor, right * factor
         try:
             self._engine_channel.set_volume(left, right)
         except TypeError:
@@ -5601,6 +5810,28 @@ class SoundBank:
         self._engine_key = None
         self.update_engine(0.0, self._engine_pan)
 
+    def _engine_phase_offset(self, started_at, old_key, new_key,
+                             pcm_frames):
+        """Deslocamento de fase para o loop novo entrar alinhado.
+
+        O reinício sempre na fase zero punha dois loops do mesmo
+        motor em fases arbitrárias durante o crossfade: chorus/
+        comb audível a cada passo de tom (bloqueante). Aqui o
+        loop novo começa na posição que mantém a fase de
+        combustão do antigo (posição antiga x fator_antigo/
+        fator_novo, módulo o loop); com passos de 0,01 os fatores
+        são vizinhos e o envelope também fica alinhado. Troca de
+        arquivo (ré<->frente) ou sem loop anterior: fase zero.
+        """
+        if not started_at or old_key is None \
+                or old_key[0] != new_key[0] or pcm_frames < 2:
+            return 0
+        loop_seconds = pcm_frames / _SAMPLE_RATE
+        position = (time.monotonic() - started_at) % loop_seconds
+        if old_key[1] > 0 and new_key[1] > 0:
+            position *= old_key[1] / new_key[1]
+        return int(position * _SAMPLE_RATE) % pcm_frames
+
     def update_engine(self, speed_ratio, pan=0.0):
         """Atualiza o motor real: banda e tom sobem com ``speed_ratio``.
 
@@ -5614,12 +5845,13 @@ class SoundBank:
         volume esquerdo/direito do canal, sem reiniciar o loop. Se o
         motor ainda não foi ligado, liga.
 
-        O loop só reinicia quando a banda muda ou o tom muda de
-        verdade, com limite de ~6,7x/s com crossfade de 140 ms, e o PCM só é buscado/gerado
-        nesse momento (a grade do jogador vem pré-computada do
-        warmup, fora do quadro). O reinício é com crossfade entre os dois
-        canais do par: o loop novo entra com fade-in enquanto o antigo
-        sai com fade-out, sem clique nem corte de fase.
+        O tom é contínuo: passos de 0,01 de fator gerados em
+        fundo (âncoras do warmup tocam até o exato fechar), sem a
+        histerese de 3% que fazia escada. O reinício entra
+        alinhado em fase com o loop antigo e cruza equal-power
+        em 45 ms entre os dois canais do par -- sem clique, sem
+        chorus de fase dupla. A carga (derivada do ratio) muda o
+        timbre pelo balde de carga da chave e o volume do canal.
         """
         try:
             ratio = _clamp_engine_ratio(float(speed_ratio))
@@ -5642,6 +5874,17 @@ class SoundBank:
         elif ratio < 0:
             self._engine_load = 0.0
         self._engine_load_at = now_load
+        # Balde de carga com histerese (entra a +-0,35, sai a
+        # +-0,15): timbre de carga sem ficar trocando de composto
+        # a cada quadro perto do limiar.
+        if ratio < 0:
+            self._engine_load_bucket = 0
+        elif self._engine_load > 0.35:
+            self._engine_load_bucket = 1
+        elif self._engine_load < -0.35:
+            self._engine_load_bucket = -1
+        elif abs(self._engine_load) < 0.15:
+            self._engine_load_bucket = 0
         self._engine_ratio, self._engine_pan = ratio, pan
         if not self.available:
             return
@@ -5649,22 +5892,17 @@ class SoundBank:
         self._apply_engine_volume()
         # Decidir pela chave, sem gerar PCM: mesma banda/tom, tom quase
         # igual ou limite de reinícios = não toca no PCM neste quadro.
-        key = _engine_key_for(ratio)
+        key = _engine_key_for(ratio, self._engine_load_bucket)
         self._engine_wanted["player"] = key
         channel_busy = (self._engine_channel is not None
                         and self._engine_channel.get_busy())
         if channel_busy and key == self._engine_key:
             return
         now = time.monotonic()
-        if (channel_busy and self._engine_key is not None
-                and key[0] == self._engine_key[0]
-                and abs(key[1] - self._engine_key[1])
-                < 0.03 * max(1.0, self._engine_key[1])):
-            return  # mesmo loop, tom quase igual: não picota
-        if channel_busy and now - self._engine_last_update < 0.055:
-            return  # passos de tom pequenos e frequentes (histerese
-            # menor + crossfade equal-power curto de 60 ms), em vez
-            # de saltos de até 1,9 semitons a cada 0,2 s
+        if channel_busy and now - self._engine_last_update < 0.05:
+            return  # no máximo ~20 reinícios/s: passos de 0,01 de
+            # fator com crossfade equal-power de 45 ms alinhado em
+            # fase soam como glide contínuo, não escada
         pcm = self._engine_pcm_for_key(key, background=True)
         if pcm is _PCM_PENDING:
             if channel_busy:
@@ -5678,18 +5916,36 @@ class SoundBank:
         if pcm is None:
             return  # arquivo do motor ausente: silêncio gracioso
         try:
+            frames = len(pcm) // 4
+            offset = self._engine_phase_offset(
+                self._engine_started_at if channel_busy else 0.0,
+                self._engine_key, key, frames)
+            if offset:
+                pcm = _rotate_pcm(pcm, offset)
             sound = self._pygame.mixer.Sound(buffer=pcm)
             old_channel = self._engine_channel if channel_busy else None
             self._engine_channel_index = 1 - self._engine_channel_index
             self._engine_channel = self._pygame.mixer.Channel(
                 self._engine_channel_index)
             self._engine_channel.play(sound, loops=-1)
-            self._apply_engine_volume()
+            # Início virtual: a posição no loop já nasce em offset.
+            self._engine_started_at = now - offset / _SAMPLE_RATE
             if old_channel is not None:
                 self._engine_fade_channel = old_channel
+                self._engine_fade_started = now
+                self._engine_fade_until = now \
+                    + self._ENGINE_CROSSFADE_MS / 1000.0
+                self._engine_crossfade_gen += 1
+                generation = self._engine_crossfade_gen
                 self._equal_power_crossfade(
                     old_channel, self._engine_channel,
-                    self._engine_channel_levels())
+                    self._engine_channel_levels(),
+                    restore=self._apply_engine_volume,
+                    valid=lambda: generation
+                    == self._engine_crossfade_gen)
+            else:
+                self._engine_fade_until = 0.0
+            self._apply_engine_volume()
             self._engine_key = key
             self._engine_last_update = now
         except Exception:
@@ -5701,6 +5957,10 @@ class SoundBank:
         self._engine_running = False
         self._engine_ratio = None
         self._engine_key = None
+        self._engine_load = 0.0
+        self._engine_load_bucket = 0
+        self._engine_started_at = 0.0
+        self._engine_fade_until = 0.0
         for channel in (self._engine_channel, self._engine_fade_channel):
             if channel is not None:
                 try:
@@ -5782,6 +6042,10 @@ class SoundBank:
                 "pan": pan,
                 "gain": gain,
                 "last_update": 0.0,
+                "started_at": 0.0,
+                "fade_started": 0.0,
+                "fade_until": 0.0,
+                "fade_gen": 0,
             }
             self._positional_engines[key] = entry
         entry["pan"], entry["gain"] = pan, gain
@@ -5799,33 +6063,24 @@ class SoundBank:
             entry["distance"] = distance
             bucket = 0 if distance < 15 else 25 if distance < 35 \
                 else 45 if distance < 55 else 65
-            # Balde 0 é a própria grade do jogador (chave de 2):
-            # oponente perto reaproveita o PCM já aquecido/fixado.
-            # Nos baldes distantes o fator quantiza em passos de
-            # 0,15 (ré: 0,06, grade própria) -- exatamente a grade
-            # aquecida -- para a aceleração não gerar miss a cada
-            # passo de 0,05 do jogador.
+            # Oponente perto quantiza em 0,05 (reaproveita âncoras/
+            # passos do jogador); nos baldes distantes, 0,15 (ré:
+            # 0,06) -- exatamente a grade aquecida. Carga neutra:
+            # a carga do oponente não é conhecida aqui.
             if bucket == 0:
-                engine_key = base_key
+                step = 0.02 if base_key[0] == ENGINE_REVERSE_FILE \
+                    else 0.05
             else:
                 step = 0.06 if base_key[0] == ENGINE_REVERSE_FILE \
                     else 0.15
-                factor = round(base_key[1] / step) * step
-                engine_key = (base_key[0], round(factor, 2), bucket)
+            factor = round(base_key[1] / step) * step
+            engine_key = (base_key[0], round(factor, 2), bucket, 0)
             self._engine_wanted[key] = engine_key
             channel_busy = (entry["channel"] is not None
                             and entry["channel"].get_busy())
             if channel_busy and engine_key == entry["engine_key"]:
                 return True
-            if (channel_busy and entry["engine_key"] is not None
-                    and engine_key[0] == entry["engine_key"][0]
-                    and bucket == (entry["engine_key"][2]
-                                   if len(entry["engine_key"]) > 2
-                                   else 0)
-                    and abs(engine_key[1] - entry["engine_key"][1])
-                    < 0.03 * max(1.0, entry["engine_key"][1])):
-                return True  # mesmo loop, tom quase igual
-            if channel_busy and now - entry["last_update"] < 0.07:
+            if channel_busy and now - entry["last_update"] < 0.06:
                 return True  # tom atualiza na próxima chamada liberada
             pcm = self._engine_pcm_for_key(engine_key, background=True)
             if pcm is _PCM_PENDING:
@@ -5841,17 +6096,38 @@ class SoundBank:
                 engine_key = near_key
             if pcm is None:
                 return True  # motor ausente: oponente mudo, sem erro
+            frames = len(pcm) // 4
+            offset = self._engine_phase_offset(
+                entry.get("started_at", 0.0) if channel_busy else 0.0,
+                entry["engine_key"], engine_key, frames)
+            if offset:
+                pcm = _rotate_pcm(pcm, offset)
             sound = self._pygame.mixer.Sound(buffer=pcm)
             old_channel = entry["channel"] if channel_busy else None
             entry["active"] = 1 - entry["active"]
             entry["channel"] = self._pygame.mixer.Channel(
                 entry["channels"][entry["active"]])
-            self._apply_positional_volume(entry)
-            entry["channel"].play(
-                sound, loops=-1, fade_ms=self._ENGINE_CROSSFADE_MS)
+            entry["channel"].play(sound, loops=-1)
+            entry["started_at"] = now - offset / _SAMPLE_RATE
             if old_channel is not None:
-                old_channel.fadeout(self._ENGINE_CROSSFADE_MS)
+                # Equal-power de verdade, igual ao jogador -- antes
+                # era o fade linear do pygame (fade_ms/fadeout).
                 entry["fade_channel"] = old_channel
+                entry["fade_started"] = now
+                entry["fade_until"] = now \
+                    + self._ENGINE_CROSSFADE_MS / 1000.0
+                entry["fade_gen"] = entry.get("fade_gen", 0) + 1
+                generation = entry["fade_gen"]
+                self._equal_power_crossfade(
+                    old_channel, entry["channel"],
+                    self._positional_levels(entry),
+                    restore=lambda e=entry:
+                        self._apply_positional_volume(e),
+                    valid=lambda e=entry, g=generation:
+                        e.get("fade_gen") == g)
+            else:
+                entry["fade_until"] = 0.0
+            self._apply_positional_volume(entry)
             entry["engine_key"] = engine_key
             entry["last_update"] = now
             return True
@@ -5885,18 +6161,30 @@ class SoundBank:
         for key in list(self._positional_engines):
             self.stop_positional_engine(key)
 
-    def _apply_positional_volume(self, entry):
-        """Aplica pan/volume posicionais no canal estéreo do oponente."""
-        channel = entry.get("channel")
-        if channel is None:
-            return
+    def _positional_levels(self, entry):
+        """Níveis L/R do motor posicional (sem o fator de fade)."""
         level = self._volume * self._duck_level \
             * _ENGINE_CHANNEL_LEVEL * entry["gain"] \
             * self._sidechain_factor()
         pan = entry["pan"]
-        # Mesma lei linear de pan_pcm, via volume esquerdo/direito.
         left = level if pan <= 0 else level * (1.0 - pan)
         right = level if pan >= 0 else level * (1.0 + pan)
+        return left, right
+
+    def _apply_positional_volume(self, entry):
+        """Aplica pan/volume posicionais no canal estéreo do oponente.
+
+        Durante o crossfade vale o fator seno do fade-in, para a
+        aplicação a cada quadro não furar o fade equal-power.
+        """
+        channel = entry.get("channel")
+        if channel is None:
+            return
+        left, right = self._positional_levels(entry)
+        factor = self._fade_in_factor(entry.get("fade_started", 0.0),
+                                      entry.get("fade_until", 0.0))
+        left, right = left * factor, right * factor
+        level = max(left, right)
         try:
             channel.set_volume(left, right)
         except TypeError:

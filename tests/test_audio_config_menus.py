@@ -630,12 +630,19 @@ class EngineCacheAndCrossfadeTest(unittest.TestCase):
             return SoundBank(volume=0.8)
 
     def test_warmup_precomputes_whole_engine_grid(self):
-        from kart_acessivel.audio import _engine_key_for
+        from kart_acessivel.audio import (
+            ENGINE_REAL_FILE, ENGINE_REVERSE_FILE)
 
         bank = self.make_bank()
         bank._warm_sound_cache()
-        grid = {_engine_key_for(r / 100.0) for r in range(-60, 151)}
-        self.assertTrue(grid.issubset(bank._engine_pcm_cache))
+        # Âncoras a cada 0,10 de fator fixadas no warmup; os
+        # passos finos de 0,01 (tom contínuo) geram em fundo.
+        anchors = {(ENGINE_REAL_FILE, round(1.0 + 0.10 * i, 2), 0, 0)
+                   for i in range(26)}
+        anchors |= {(ENGINE_REVERSE_FILE, round(0.30 + 0.02 * i, 2),
+                     0, 0) for i in range(8)}
+        self.assertTrue(anchors.issubset(bank._engine_pcm_cache))
+        self.assertTrue(anchors.issubset(bank._pinned_engine_keys))
         self.assertLessEqual(len(bank._engine_pcm_cache),
                              SoundBank._ENGINE_CACHE_MAX)
 
@@ -699,17 +706,24 @@ class EngineCacheAndCrossfadeTest(unittest.TestCase):
         bank._engine_last_update = 0.0
 
         bank.update_engine(0.5)    # mesma chave: nada de PCM
-        bank.update_engine(0.51)   # tom quase igual: nada de PCM
+        # Passo fino de tom dentro do intervalo mínimo de
+        # reinício (50 ms): nada de PCM neste quadro; o passo
+        # exato entra no próximo reinício liberado (tom contínuo
+        # sem a antiga histerese de 3% que fazia escada).
+        import time as _time
+        bank._engine_last_update = _time.monotonic()
+        bank.update_engine(0.51)
         self.assertEqual(calls, [])
 
+        bank._engine_last_update = 0.0
         bank.update_engine(0.9)    # reinício de verdade: PCM 1x + crossfade
         self.assertEqual(len(calls), 1)
         self.assertEqual(bank._engine_channel.index, 1)  # outro canal do par
-        # Crossfade equal-power manual de 60 ms (seno/cosseno), não o
+        # Crossfade equal-power manual de 45 ms (seno/cosseno), não o
         # fade linear do pygame: play sem fade_ms e a rampa roda em
         # thread até parar o canal antigo.
         self.assertEqual(bank._engine_channel.played, [(-1, 0)])
-        self.assertEqual(SoundBank._ENGINE_CROSSFADE_MS, 60)
+        self.assertEqual(SoundBank._ENGINE_CROSSFADE_MS, 45)
         if bank._engine_crossfade_thread is not None:
             bank._engine_crossfade_thread.join(timeout=2.0)
 
@@ -822,9 +836,9 @@ class ReverseGridAndPcmThreadingTest(unittest.TestCase):
 
         grid = {_engine_key_for(r / 100.0) for r in range(-60, 151)}
         reverse = sorted(k for k in grid if "reverse" in k[0])
-        # Passos de 0,02: 8 chaves (fator 0,30-0,44; ré = lenta
+        # Passos de 0,01: 15 chaves (fator 0,30-0,44; ré = lenta
         # real a 0,90-1,32x + bip duplo próprio reverse_beep).
-        self.assertEqual(len(reverse), 8)
+        self.assertEqual(len(reverse), 15)
         factors = [factor for _name, factor in reverse]
         self.assertEqual(factors, sorted(factors))
         # Tom da ré sobe monotonicamente com a velocidade de ré.
@@ -1669,15 +1683,16 @@ class StudioRejudgment75Test(unittest.TestCase):
         from kart_acessivel.audio import ENGINE_REAL_FILE
         for bucket in (25, 45, 65):
             for factor in bank._POSITIONAL_ENGINE_FACTORS:
-                key = (ENGINE_REAL_FILE, factor, bucket)
+                key = (ENGINE_REAL_FILE, factor, bucket, 0)
                 self.assertIn(key, bank._engine_pcm_cache)
                 self.assertIn(key, bank._pinned_engine_keys)
-        player = {k for k in bank._engine_pcm_cache if len(k) == 2}
-        self.assertGreaterEqual(len(player), 51)
+        player = {k for k in bank._engine_pcm_cache
+                  if len(k) == 4 and k[2] == 0 and k[3] == 0}
+        self.assertGreaterEqual(len(player), 26)
         # Miss posicional não despeja a grade do jogador do LRU.
         for i in range(200):
             bank._lru_put(bank._engine_pcm_cache,
-                          (ENGINE_REAL_FILE, 2.0 + i, 65), b"x",
+                          (ENGINE_REAL_FILE, 2.0 + i, 65, 0), b"x",
                           SoundBank._ENGINE_CACHE_MAX,
                           pinned=bank._pinned_engine_keys)
         self.assertTrue(player.issubset(bank._engine_pcm_cache))
@@ -1690,8 +1705,8 @@ class StudioRejudgment75Test(unittest.TestCase):
         bank = self.make_bank()
         calls = []
         bank._generate_engine_pcm = lambda key: calls.append(key)
-        stale = ("engine_real_loop.ogg", 0.50, 25)
-        wanted = ("engine_real_loop.ogg", 0.90, 25)
+        stale = ("engine_real_loop.ogg", 0.50, 25, 0)
+        wanted = ("engine_real_loop.ogg", 0.90, 25, 0)
         bank._engine_wanted["opp"] = wanted
         self.assertIs(bank._engine_pcm_for_key(stale, background=True),
                       _PCM_PENDING)
@@ -2015,11 +2030,11 @@ class StudioRejudgment80Test(unittest.TestCase):
             ENGINE_REAL_FILE, ENGINE_REVERSE_FILE)
         for bucket in (25, 45, 65):
             for factor in (1.05, 1.20, 3.15, 3.45):
-                key = (ENGINE_REAL_FILE, factor, bucket)
+                key = (ENGINE_REAL_FILE, factor, bucket, 0)
                 self.assertIn(key, bank._engine_pcm_cache)
                 self.assertIn(key, bank._pinned_engine_keys)
             for factor in bank._POSITIONAL_REVERSE_FACTORS:
-                key = (ENGINE_REVERSE_FILE, factor, bucket)
+                key = (ENGINE_REVERSE_FILE, factor, bucket, 0)
                 self.assertIn(key, bank._engine_pcm_cache)
         # Baldes posicionais prontos antes do fim do warmup, com
         # poucos yields (por tempo, não por item).
