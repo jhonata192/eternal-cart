@@ -10,11 +10,14 @@ testar manualmente nos dois sistemas.
 A configuração fica em [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 > **Releases:** além deste CI, cada commit na `main` gera uma release
-> automática com cinco pacotes (jogo portátil `.zip`, instalador
-> `.exe` e servidor `.exe` para Windows; `.deb` do jogo —
-> autossuficiente, com Python/pygame embutidos, sem depender de
-> `python3-pygame` — e `.deb` do servidor para Linux), publicada só
-> se os testes passarem. O pipeline fica em
+> automática com os cinco pacotes de Windows/Linux (jogo portátil
+> `.zip`, instalador `.exe` e servidor `.exe` para Windows; `.deb` do
+> jogo — autossuficiente, com Python/pygame embutidos, sem depender
+> de `python3-pygame` — e `.deb` do servidor para Linux) e, quando o
+> build de macOS dá certo, mais dois pacotes de macOS arm64 (jogo
+> `.app` e servidor, em `.zip`, assinatura ad-hoc). O macOS tem
+> isolamento de falha: se ele falhar, a release sai só com os cinco.
+> A release só é publicada se os testes passarem. O pipeline fica em
 > [`.github/workflows/release.yml`](.github/workflows/release.yml) e
 > está documentado no [`RELEASE.md`](RELEASE.md).
 
@@ -46,7 +49,8 @@ Em cada uma das 4 combinações, nesta ordem:
    `run_server.py`, todos os módulos de `kart_acessivel/` e os arquivos de
    `tests/`. Um erro de sintaxe reprova aqui, antes de qualquer teste.
 4. **Confere a sintaxe dos scripts shell** com `bash -n` (só no Linux):
-   `install.sh`, `run.sh`, `run_server.sh` e `packaging/build_deb.sh`.
+   `install.sh`, `run.sh`, `run_server.sh`, `packaging/build_deb.sh` e
+   `packaging/build_macos.sh`.
 5. **Instala as dependências** do `requirements.txt` — na prática, o
    pygame. As dependências opcionais (`accessible-output2`, `pyttsx3`)
    ficam de fora, como já acontece no `requirements.txt`.
@@ -98,6 +102,7 @@ bash -n install.sh
 bash -n run.sh
 bash -n run_server.sh
 bash -n packaging/build_deb.sh
+bash -n packaging/build_macos.sh
 
 # Testes automatizados
 python3 -m unittest discover -s tests -v

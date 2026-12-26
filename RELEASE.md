@@ -1,10 +1,14 @@
-# Releases do Eternal Cart: os cinco pacotes de cada commit
+# Releases do Eternal Cart: os pacotes de cada commit
 
 ![Release](https://github.com/jhonata192/eternal-cart/actions/workflows/release.yml/badge.svg)
 
 A cada commit que entra no branch `main`, o GitHub Actions roda os
-testes e, se eles passarem, publica uma **release** nova com
-**exatamente cinco pacotes** — só Windows e Linux:
+testes e, se eles passarem, publica uma **release** nova com os
+**cinco pacotes de Windows/Linux** e, quando o build de macOS dá
+certo, **mais dois pacotes de macOS** (sete no total). O macOS tem
+**isolamento de falha**: se o build dele falhar ou for cancelado, a
+release sai só com os cinco de Windows/Linux, com o motivo registrado
+nas notas — o Mac nunca bloqueia a publicação dos outros:
 
 | # | Arquivo | O que é |
 | --- | --- | --- |
@@ -13,11 +17,14 @@ testes e, se eles passarem, publica uma **release** nova com
 | 3 | `eternal-cart-server-<versão>-windows-x64.exe` | **Servidor** compilado para Windows, arquivo único, janela de console. |
 | 4 | `eternal-cart_<versão-deb>_amd64.deb` | **Jogo** para Linux (Debian/Ubuntu e derivados, amd64), **autossuficiente**: Python, pygame e SDL embutidos, sem precisar de `python3-pygame`. |
 | 5 | `eternal-cart-server_<versão-deb>_all.deb` | **Servidor** para Linux (Debian/Ubuntu e derivados, qualquer arquitetura). |
+| 6 | `eternal-cart-<versão>-macos-arm64.zip` | **Jogo** para macOS em **Apple Silicon (arm64)**: `eternal-cart.app` compilado, sem precisar de Python. Mac com Intel **não** é suportado neste pacote. |
+| 7 | `eternal-cart-server-<versão>-macos-arm64.zip` | **Servidor** compilado para macOS arm64, executável de console para o Terminal. |
 
 A configuração fica em
 [`.github/workflows/release.yml`](.github/workflows/release.yml) e os
 scripts de empacotamento em [`packaging/`](packaging/):
-`build_exe.ps1` (Windows), `build_deb.sh` (Linux) e
+`build_exe.ps1` (Windows), `build_deb.sh` (Linux),
+`build_macos.sh` (macOS) e
 `windows/eternal-cart.iss` (instalador Inno Setup). O CI de testes
 continua separado, em [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 e no [`CI.md`](CI.md); o workflow de release roda a mesma bateria de
@@ -35,7 +42,9 @@ data do commit (UTC), do número da execução do pipeline e do SHA:
   `2026.12.24.42+abc1234`
 
 As notas de cada release trazem o SHA completo, a mensagem do commit e
-a lista dos cinco pacotes. Se o mesmo pipeline for reexecutado, a tag
+a lista dos pacotes publicados (cinco, ou sete com o macOS; sem os
+pacotes de Mac, as notas dizem que o build de macOS não foi publicado
+naquela release). Se o mesmo pipeline for reexecutado, a tag
 é a mesma e os arquivos são reenviados por cima: não nasce release
 duplicada para o mesmo commit, e o job não falha por isso.
 
@@ -46,7 +55,8 @@ Na página do repositório
 direita, ou direto em
 <https://github.com/jhonata192/eternal-cart/releases>). A release mais
 recente é a do commit mais novo da `main`; dentro dela, a seção
-**Assets** lista os cinco arquivos para baixar. Para conferir o
+**Assets** lista os arquivos para baixar (cinco, ou sete com o
+macOS). Para conferir o
 andamento de uma publicação, abra a aba **Actions** e procure a
 execução chamada **Release**.
 
@@ -230,6 +240,104 @@ separadas e não sobrescrevem arquivos um do outro.
 > distribuição — então a versão do pygame do sistema, antiga ou
 > ausente, não afeta o jogo instalado.
 
+## Os pacotes de macOS (Apple Silicon, arm64)
+
+Os dois são compilados no runner `macos-15` (ARM64) com Python 3.12 e
+PyInstaller, então **não precisam de Python instalado** no Mac do
+jogador. São **só para Apple Silicon (arm64)** — M1, M2, M3, M4 e
+seguintes. **Mac com processador Intel não roda estes pacotes**: não
+há build universal2 (ele só entra se um dia for provado com
+Python/pygame/Prism universais de verdade, sem prometer o que não foi
+testado). Nesta etapa também **não há `.dmg`**: os pacotes são `.zip`
+gerados com o `ditto` do próprio macOS, que preserva a estrutura do
+`.app`, as permissões e a assinatura.
+
+### 6. Jogo (`.app` dentro do `.zip`)
+
+1. Baixe `eternal-cart-<versão>-macos-arm64.zip`.
+2. Descompacte (clique duplo no Finder). Dentro vem o
+   `eternal-cart.app`.
+3. Abra o `eternal-cart.app` — ou arraste para a pasta
+   **Aplicativos**, se preferir. Não instala nada além disso e não
+   pede senha de administrador. Para remover, apague o `.app`.
+4. Na primeira abertura, o jogo pergunta — já com a fala ativa — se
+   você quer ativar a acessibilidade (leitor de tela, voz e áudio
+   posicional). A escolha fica salva, como nos outros sistemas.
+
+O `.app` é PyInstaller *one-folder* com `--windowed` (sem janela de
+Terminal disputando o foco do VoiceOver), com Python, pygame, SDL e a
+pasta `assets` embutidos. As licenças das bibliotecas e a
+documentação (`README.md`, este `RELEASE.md`, `PROTOCOLO.md` e os
+créditos de áudio `CREDITOS_AUDIO.md`/`CREDITOS_SONS.md`, obrigatórios
+pelo som em CC-BY) vão dentro do `.app`, em `Contents/Resources`
+(licenças em `Contents/Resources/licenses`). A configuração do
+jogador continua em `~/.kart_acessivel/config.json`, fora do `.app`,
+então trocar de versão não apaga as preferências.
+
+### 7. Servidor (executável de console dentro do `.zip`)
+
+Arquivo único compilado com PyInstaller (*one-file*, como no Windows,
+porque o servidor usa só a biblioteca padrão). O `.zip` traz uma pasta
+com o executável `eternal-cart-server` e a documentação.
+
+```sh
+./eternal-cart-server            # porta 8765
+./eternal-cart-server --port 9000
+./eternal-cart-server --help
+```
+
+Pare com Ctrl+C. O formato das mensagens está no
+[`PROTOCOLO.md`](PROTOCOLO.md).
+
+### Assinatura ad-hoc, sem notarização, e o Gatekeeper
+
+Os pacotes de macOS têm apenas **assinatura ad-hoc**
+(`codesign --sign -`), **sem notarização**: assinar com Developer ID e
+notarizar exige a conta paga de desenvolvedor Apple, que o projeto
+não tem. A assinatura ad-hoc é o mínimo que o macOS exige para
+executar binário arm64 e sela o conteúdo do `.app` (conferida no
+build com `codesign --verify --deep --strict`), mas, como o arquivo
+foi baixado da internet e não é notarizado, o **Gatekeeper pode
+bloquear a primeira abertura** com um aviso de que o desenvolvedor
+não pôde ser verificado. Isso é o comportamento normal para programa
+sem notarização — mas só continue se o arquivo veio da página oficial
+de releases do projeto.
+
+Para abrir mesmo assim, na primeira vez:
+
+1. Clique com o **botão direito** no `eternal-cart.app` (ou
+   Control+clique) e escolha **Abrir**; confirme em **Abrir** na caixa
+   de diálogo. O macOS costuma lembrar a escolha para aquele app.
+2. Se a opção **Abrir** não aparecer (versões mais novas do macOS),
+   tente abrir o app uma vez, depois vá em **Ajustes do Sistema →
+   Privacidade e Segurança**, role até a mensagem sobre o Eternal
+   Cart e clique em **Abrir Mesmo Assim**.
+
+O mesmo cuidado pode valer para o **servidor** no Terminal: se o
+macOS bloquear a execução dele, libere em **Ajustes do Sistema →
+Privacidade e Segurança → Abrir Mesmo Assim** e rode o comando de
+novo.
+
+### Voz no macOS (limitação honesta)
+
+O pipeline tenta instalar o Prism (`prismatoid`) no runner em etapa
+própria, igual ao Windows: se ele estiver importável, vai embutido no
+`.app` (com a extensão nativa de `prism/_native` incluída
+explicitamente) e é o primeiro caminho de voz tentado pelo código. Se
+não houver wheel do prismatoid para macOS arm64 ou a instalação
+falhar, o build **continua sem Prism** — com aviso no log do job e
+registrado nas notas da release, nunca em silêncio — e a fala usa o
+fallback já previsto no código para macOS: a **voz do sistema pelo
+comando `say`**.
+
+O que **não** prometemos: **integração com o VoiceOver via Prism no
+Mac ainda não foi testada num Mac real** (não há VoiceOver no runner
+do GitHub Actions). Se o Prism estiver embutido, ele é tentado
+primeiro e o fallback `say` assume se ele estiver indisponível,
+falhar ou ficar em silêncio; mas se a fala sai pelo VoiceOver, só o
+teste manual num Mac de verdade confirma. Os sons posicionais do jogo
+funcionam independentemente do caminho de voz.
+
 ## Como o pipeline funciona
 
 A cada push na `main` (e também pelo botão manual *Run workflow* na
@@ -251,10 +359,28 @@ aba Actions, só a partir da `main`):
    o `Depends` do jogo **não** menciona `python3` e roda o smoke
    test do executável extraído do `.deb` do jogo (sem janela nem
    som), provando que o pacote abre sozinho.
-5. **Publicar** — junta os arquivos, confere que são **exatamente
-   cinco** e cria a release com o `gh` CLI usando o `GITHUB_TOKEN`
-   (só este job tem `contents: write`). Se a release da tag já
-   existir, reenvia os arquivos por cima (`--clobber`).
+5. **macOS** — em `macos-15` (ARM64), em paralelo com Windows e
+   Linux: instala Python 3.12, pygame e PyInstaller, tenta o
+   `prismatoid` em etapa própria (sem quebrar o build se não houver
+   wheel macOS arm64, mas com aviso visível), e
+   `packaging/build_macos.sh` compila o jogo (*one-folder*,
+   `--windowed`, gerando o `.app`) e o servidor (*one-file*,
+   console), copia licenças/documentação/créditos para dentro do
+   `.app`, assina os dois de forma ad-hoc, confere a assinatura e
+   gera os dois `.zip` com `ditto`. O workflow extrai os `.zip` de
+   volta e roda o smoke test do binário interno do `.app` (sem
+   janela nem som) e o `--help` do servidor, conferindo estrutura,
+   assinatura, arquitetura arm64, assets, licenças e créditos.
+6. **Publicar** — espera Windows, Linux e macOS terminarem, mas só
+   exige sucesso de Windows e Linux (**isolamento de falha** do
+   macOS): confere os cinco pacotes de Windows/Linux um a um, pelo
+   nome, e aceita **0 ou 2** pacotes de Mac (build de macOS com
+   sucesso exige os dois `.zip`; falho/cancelado publica só os
+   cinco, com o registro nas notas). Cria a release com o `gh` CLI
+   usando o `GITHUB_TOKEN` (só este job tem `contents: write`). Se a
+   release da tag já existir, reenvia os arquivos por cima
+   (`--clobber`) e remove zips de Mac de uma tentativa anterior se
+   desta vez o macOS não foi publicado.
 
 Não há cancelamento de execuções antigas de propósito: cada commit da
 `main` merece a sua release, então um push novo não cancela a release
@@ -282,27 +408,55 @@ powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1 `
     -Version 2026.12.24.1 -OutputDir dist
 ```
 
+macOS (`.app` e servidor em `.zip`) — precisa de um Mac com Apple
+Silicon (arm64) e Python 3.12 arm64 com pygame e PyInstaller; o
+`prismatoid` é opcional (sem ele, o pacote sai sem Prism, com aviso, e
+a voz usa o `say` do sistema). O ícone `.icns` é gerado das
+ferramentas do próprio macOS (`sips`/`iconutil`), sem Pillow:
+
+```sh
+python3 -m pip install -r requirements.txt "pyinstaller>=6,<7"
+python3 -m pip install prismatoid   # opcional, voz principal
+packaging/build_macos.sh 2026.12.26.1 dist
+```
+
 ## Limitações e o que só o primeiro push confirma
 
 - **Sem assinatura de código** nos executáveis de Windows: SmartScreen
   e antivírus podem alertar, como explicado acima. Assinar exige um
-  certificado pago e fica para depois.
-- **O build de Windows não roda fora do Windows.** PyInstaller não é
+  certificado pago e fica para depois. No macOS, só assinatura
+  **ad-hoc, sem notarização** (sem conta paga de desenvolvedor
+  Apple): o Gatekeeper pode bloquear a primeira abertura, como
+  explicado na seção de macOS. Notarizar também fica para depois, se
+  um dia houver a conta.
+- **Os builds não rodam fora do próprio sistema.** PyInstaller não é
   compilador cruzado: `.exe` e instalador só são gerados no runner
-  `windows-latest` (ou num Windows de verdade). Da mesma forma, o
-  GitHub Actions não roda localmente. O que dá para validar antes do
-  push é a sintaxe dos YAML, a sintaxe dos scripts shell e a geração
-  e o conteúdo dos dois `.deb` — o restante só se confirma na
-  primeira execução do workflow após o push, olhando a aba Actions.
+  `windows-latest` (ou num Windows de verdade), e o `.app`/servidor
+  de macOS só no runner `macos-15` (ou num Mac Apple Silicon de
+  verdade). Da mesma forma, o GitHub Actions não roda localmente. O
+  que dá para validar antes do push é a sintaxe dos YAML, a sintaxe
+  dos scripts shell e a geração e o conteúdo dos dois `.deb` — o
+  restante só se confirma na primeira execução do workflow após o
+  push, olhando a aba Actions. No macOS, isso inclui: se existe
+  wheel do `prismatoid` para macOS arm64, se pygame/SDL abrem no
+  runner, a estrutura final do `.app`, a assinatura ad-hoc e o
+  `ditto`, e o comportamento real do Gatekeeper num Mac de verdade.
+  Como o macOS tem isolamento de falha, se algo disso quebrar, a
+  release sai com os cinco pacotes de Windows/Linux e o registro nas
+  notas, em vez de não sair release nenhuma.
 - **Acessibilidade real não é testada no pipeline.** Não há NVDA no
-  runner de Windows nem Orca no de Linux: se a fala sai pelo NVDA na
-  build compilada, se o instalador é confortável com o leitor e se o
-  alerta do SmartScreen aparece, só o teste manual num Windows de
-  verdade confirma. Idem para o `.deb` instalado numa distribuição
-  real com Orca.
-- **Só x64/amd64 no jogo (Windows e Linux).** Não há build para
-  Windows ARM nem `.deb` do jogo para ARM: o bundle embutido é
-  binário da arquitetura de build. O `.deb` do **servidor** continua
+  runner de Windows, Orca no de Linux nem VoiceOver no de macOS: se
+  a fala sai pelo NVDA na build compilada, se o instalador é
+  confortável com o leitor e se o alerta do SmartScreen aparece, só
+  o teste manual num Windows de verdade confirma. Idem para o `.deb`
+  instalado numa distribuição real com Orca, e para o `.app` num Mac
+  real com VoiceOver (integração via Prism não prometida sem esse
+  teste; o fallback é a voz do sistema pelo `say`).
+- **Arquitetura do jogo por sistema: x64/amd64 (Windows e Linux) e
+  arm64 (macOS).** Não há build para Windows ARM, `.deb` do jogo
+  para ARM nem pacote de macOS para Intel (sem universal2 não
+  provado): o bundle embutido é binário da arquitetura de build. O
+  `.deb` do **servidor** continua
   `Architecture: all` (código Python, só biblioteca padrão) e roda
   em qualquer arquitetura com `python3 >= 3.10`. O `.deb` do jogo
   também pede o piso de glibc do build (Ubuntu 22.04+ / Debian 12+,

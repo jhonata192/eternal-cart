@@ -1,16 +1,24 @@
 # Eternal Cart - release automatica a cada commit na main.
 #
 # Ordem do Jonathan (24/12/2026): todo commit que entra na main gera
-# uma release nova no GitHub com EXATAMENTE cinco pacotes:
+# uma release nova no GitHub com os cinco pacotes de Windows/Linux:
 #   1. jogo portatil para Windows (.zip, PyInstaller one-folder)
 #   2. instalador do jogo para Windows (.exe, Inno Setup)
 #   3. servidor compilado para Windows (.exe de console)
 #   4. .deb do jogo para Linux (autossuficiente: Python+pygame+SDL
 #      embutidos via PyInstaller, sem depender de python3-pygame)
 #   5. .deb do servidor para Linux (so biblioteca padrao, python3)
-# So Windows e Linux. Os testes rodam antes e a release so e
-# publicada se eles passarem. Veja RELEASE.md para o que cada pacote
-# contem, como instalar e as limitacoes.
+# E, desde 26/12/2026, mais dois pacotes de macOS (Apple Silicon,
+# arm64), com ISOLAMENTO DE FALHA:
+#   6. jogo para macOS (.app em .zip, PyInstaller one-folder,
+#      assinatura ad-hoc, sem notarizacao)
+#   7. servidor para macOS (executavel de console em .zip, ad-hoc)
+# Se o build de macOS falhar ou for cancelado, a release sai so com
+# os cinco de Windows/Linux (registrado nas notas): o publish espera
+# o macOS terminar para inclui-lo quando da certo, mas nunca deixa
+# uma falha dele bloquear a publicacao dos cinco. Os testes rodam antes
+# e nada e publicado se eles passarem. Veja RELEASE.md para o que
+# cada pacote contem, como instalar e as limitacoes.
 #
 # Versionamento por commit:
 #   versao  = AAAA.MM.DD.<numero do run>   (ex.: 2026.12.24.42)
@@ -120,7 +128,7 @@ jobs:
       - name: Conferir a sintaxe dos scripts shell (bash -n)
         if: runner.os == 'Linux'
         run: |
-          for script in install.sh run.sh run_server.sh packaging/build_deb.sh; do
+          for script in install.sh run.sh run_server.sh packaging/build_deb.sh packaging/build_macos.sh; do
             echo "bash -n $script"
             bash -n "$script"
           done
@@ -287,10 +295,153 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # ----------------------------------------------------------- macOS
+  # Pacotes de macOS (26/12/2026): SO Apple Silicon (arm64), sem
+  # universal2 nao provado -- Mac com Intel nao roda estes pacotes.
+  # O runner macos-15 e ARM64. Assinatura AD-HOC (codesign --sign -),
+  # sem notarizacao: nao ha conta paga de desenvolvedor Apple, e a
+  # falta dela nao reprova o pacote (o Gatekeeper pode bloquear a
+  # primeira abertura; instrucoes nas notas e no RELEASE.md).
+  # ISOLAMENTO DE FALHA: este job roda em paralelo com Windows/Linux
+  # e o publish so exige sucesso de Windows/Linux; se o macOS
+  # falhar/cancelar, a release sai com os cinco pacotes de sempre.
+  build-macos:
+    name: Pacotes de macOS arm64 (.app do jogo e servidor)
+    needs: [version, test]
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      prism: ${{ steps.prism.outputs.status }}
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+
+      - name: Instalar o Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Conferir a arquitetura do runner (arm64)
+        run: |
+          uname -a
+          echo "Arquitetura: $(uname -m)"
+          test "$(uname -m)" = "arm64"
+          python -c "import platform; print('Python:', platform.python_version(), platform.machine())"
+
+      - name: Instalar pygame e PyInstaller (ferramentas de build)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6,<7"
+
+      # Voz principal: Prism (prismatoid). Etapa propria, igual ao
+      # Windows: ausencia de wheel macOS arm64 NAO quebra o build,
+      # mas tambem nunca e silenciosa -- vira aviso no log, resumo
+      # do job e nota na release, e o pacote sai com a voz pelo
+      # fallback do codigo para macOS (comando `say` do sistema).
+      # O status sai do import real, nao so do codigo do pip.
+      - name: Tentar instalar o Prism (prismatoid, voz principal)
+        id: prism
+        run: |
+          if python -m pip install prismatoid; then
+            echo "pip install prismatoid terminou bem; conferindo o import."
+          else
+            echo "::warning::pip install prismatoid falhou no macOS arm64; o pacote pode sair sem Prism (voz pelo fallback 'say')."
+          fi
+          if python -c "import prism; assert callable(prism.Context)"; then
+            echo "status=embutido" >> "$GITHUB_OUTPUT"
+            echo "Prism importavel: sera embutido no .app." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "status=ausente" >> "$GITHUB_OUTPUT"
+            echo "::warning::prismatoid nao importavel no macOS arm64: pacote SEM Prism, voz pelo fallback 'say' do sistema (sem promessa de VoiceOver via Prism)."
+            echo "Prism AUSENTE neste build de macOS: voz pelo fallback 'say' do sistema." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Conferir a sintaxe do script de macOS (bash -n)
+        run: bash -n packaging/build_macos.sh
+
+      - name: Gerar os dois pacotes de macOS (.app e servidor)
+        env:
+          PYTHON: python
+        run: |
+          chmod +x packaging/build_macos.sh
+          packaging/build_macos.sh "${{ needs.version.outputs.version }}" dist
+
+      - name: Conferir os dois pacotes de macOS
+        run: |
+          ls -lh dist
+          count="$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          echo "Pacotes de macOS encontrados: $count"
+          test "$count" -eq 2
+          test -f "dist/eternal-cart-${{ needs.version.outputs.version }}-macos-arm64.zip"
+          test -f "dist/eternal-cart-server-${{ needs.version.outputs.version }}-macos-arm64.zip"
+
+      # Prova de que os zips abrem sozinhos: extrai com ditto (o
+      # mesmo caminho do jogador), confere estrutura/assinatura/
+      # arquitetura/assets/licencas/creditos e roda o binario
+      # interno do .app com --smoke (SDL dummy, HOME temporario) e
+      # o servidor com --help. O perl com alarm e o timeout (o
+      # macOS nao traz o comando timeout do GNU).
+      - name: Smoke test dos pacotes de macOS extraidos
+        env:
+          HOME: ${{ runner.temp }}/eternal-cart-home
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p "$HOME"
+          extract="$(mktemp -d)"
+          ditto -x -k "dist/eternal-cart-$VERSION-macos-arm64.zip" "$extract"
+          ditto -x -k "dist/eternal-cart-server-$VERSION-macos-arm64.zip" "$extract"
+          ls -la "$extract"
+          app="$extract/eternal-cart.app"
+          test -d "$app"
+          test -f "$app/Contents/Info.plist"
+          test -x "$app/Contents/MacOS/eternal-cart"
+          test -f "$app/Contents/Resources/CREDITOS_AUDIO.md"
+          test -f "$app/Contents/Resources/README.md"
+          test -f "$app/Contents/Resources/RELEASE.md"
+          test -f "$app/Contents/Resources/PROTOCOLO.md"
+          test -d "$app/Contents/Resources/licenses"
+          test -n "$(find "$app/Contents/Resources/licenses" -type f -print -quit)"
+          test -n "$(find "$app" -path '*assets*' -type f -print -quit)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          echo "Jogo: $(file "$app/Contents/MacOS/eternal-cart")"
+          lipo -info "$app/Contents/MacOS/eternal-cart"
+          lipo -info "$app/Contents/MacOS/eternal-cart" | grep -q arm64
+          perl -e 'alarm shift; exec @ARGV' 180 \
+            "$app/Contents/MacOS/eternal-cart" --smoke
+          server_dir="$extract/eternal-cart-server-$VERSION-macos-arm64"
+          test -x "$server_dir/eternal-cart-server"
+          codesign --verify --strict --verbose=2 "$server_dir/eternal-cart-server"
+          echo "Servidor: $(file "$server_dir/eternal-cart-server")"
+          lipo -info "$server_dir/eternal-cart-server"
+          lipo -info "$server_dir/eternal-cart-server" | grep -q arm64
+          perl -e 'alarm shift; exec @ARGV' 60 \
+            "$server_dir/eternal-cart-server" --help
+
+      - name: Guardar os pacotes de macOS
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacotes-macos
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
   # --------------------------------------------------------- publicar
   publish:
     name: Publicar a release no GitHub
-    needs: [version, build-windows, build-linux]
+    needs: [version, build-windows, build-linux, build-macos]
+    # ISOLAMENTO DE FALHA do macOS: espera o build-macos terminar
+    # (para incluir os pacotes dele quando da certo), mas so exige
+    # sucesso de version + Windows + Linux. Mac falho/cancelado/
+    # pulado nao bloqueia a release dos cinco pacotes de sempre.
+    # Se os testes falharem, Windows/Linux sao pulados e este job
+    # tambem nao roda, como antes.
+    if: >-
+      ${{ !cancelled() &&
+      needs.version.result == 'success' &&
+      needs.build-windows.result == 'success' &&
+      needs.build-linux.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -299,26 +450,85 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.version.outputs.tag }}
       VERSION: ${{ needs.version.outputs.version }}
+      DEB_VERSION: ${{ needs.version.outputs.deb-version }}
+      MAC_RESULT: ${{ needs.build-macos.result }}
+      MAC_PRISM: ${{ needs.build-macos.outputs.prism }}
     steps:
       - name: Baixar o codigo (para a mensagem do commit)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Baixar os pacotes de Windows e de Linux
+      - name: Baixar os pacotes de Windows
         uses: actions/download-artifact@v4
         with:
+          name: pacotes-windows
           path: pacotes
-          merge-multiple: true
 
-      - name: Conferir que sao exatamente cinco pacotes
+      - name: Baixar os pacotes de Linux
+        uses: actions/download-artifact@v4
+        with:
+          name: pacotes-linux
+          path: pacotes
+
+      # So baixa o artefato de macOS se o job dele deu certo; se
+      # falhou/cancelou, nao ha artefato e a release sai com os
+      # cinco de Windows/Linux (isolamento de falha).
+      - name: Baixar os pacotes de macOS (se o build deu certo)
+        if: needs.build-macos.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: pacotes-macos
+          path: pacotes
+
+      # Os cinco de Windows/Linux sao conferidos um a um, pelo nome
+      # (nunca so pela contagem). Mac: 0 ou 2 pacotes -- build com
+      # sucesso exige os dois zips; build falho/cancelado publica
+      # so os cinco, e qualquer zip de Mac que apareca sem sucesso
+      # do job e removido da pasta (nunca publicado sem validacao).
+      - name: Conferir os pacotes (cinco, ou sete com macOS)
         shell: bash
         run: |
           ls -l pacotes
-          count="$(find pacotes -maxdepth 1 -type f | wc -l)"
-          echo "Total de pacotes: $count"
-          if [ "$count" -ne 5 ]; then
-            echo "A release deve ter exatamente 5 pacotes." >&2
+          echo "Resultado do build-macos: $MAC_RESULT (Prism: ${MAC_PRISM:-desconhecido})"
+          expected=(
+            "eternal-cart-$VERSION-windows-x64-portable.zip"
+            "eternal-cart-$VERSION-windows-x64-setup.exe"
+            "eternal-cart-server-$VERSION-windows-x64.exe"
+            "eternal-cart_${DEB_VERSION}_amd64.deb"
+            "eternal-cart-server_${DEB_VERSION}_all.deb"
+          )
+          mac_game="eternal-cart-$VERSION-macos-arm64.zip"
+          mac_server="eternal-cart-server-$VERSION-macos-arm64.zip"
+          for file in "${expected[@]}"; do
+            if [ ! -f "pacotes/$file" ]; then
+              echo "Pacote obrigatorio ausente: $file" >&2
+              exit 1
+            fi
+          done
+          if [ "$MAC_RESULT" = "success" ]; then
+            for file in "$mac_game" "$mac_server"; do
+              if [ ! -f "pacotes/$file" ]; then
+                echo "build-macos deu certo mas falta o pacote: $file" >&2
+                exit 1
+              fi
+            done
+            expected_total=7
+          else
+            echo "::warning::build-macos terminou como '$MAC_RESULT': publicando so os cinco pacotes de Windows/Linux."
+            for file in "$mac_game" "$mac_server"; do
+              if [ -e "pacotes/$file" ]; then
+                echo "Removendo $file: macOS sem sucesso nao e publicado."
+                rm -f "pacotes/$file"
+              fi
+            done
+            expected_total=5
+          fi
+          count="$(find pacotes -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          echo "Total de pacotes: $count (esperado: $expected_total)"
+          if [ "$count" -ne "$expected_total" ]; then
+            echo "A release deve ter exatamente $expected_total pacotes." >&2
+            ls -l pacotes >&2
             exit 1
           fi
 
@@ -357,24 +567,55 @@ jobs:
             echo "1. \`eternal-cart-$VERSION-windows-x64-portable.zip\` - jogo portatil para Windows: descompacte e execute \`eternal-cart.exe\`, sem instalar."
             echo "2. \`eternal-cart-$VERSION-windows-x64-setup.exe\` - instalador do jogo para Windows (atalhos e desinstalador)."
             echo "3. \`eternal-cart-server-$VERSION-windows-x64.exe\` - servidor compilado para Windows (console; porta padrao 8765)."
-            echo "4. \`eternal-cart_${{ needs.version.outputs.deb-version }}_amd64.deb\` - jogo para Linux (Debian/Ubuntu amd64), autossuficiente (Python+pygame embutidos, sem precisar de python3-pygame): \`sudo dpkg -i eternal-cart_*.deb\` ou \`sudo apt install ./eternal-cart_*.deb\`, e depois \`eternal-cart\`."
-            echo "5. \`eternal-cart-server_${{ needs.version.outputs.deb-version }}_all.deb\` - servidor para Linux: \`sudo apt install ./eternal-cart-server_*.deb\` e depois \`eternal-cart-server\`."
+            echo "4. \`eternal-cart_${DEB_VERSION}_amd64.deb\` - jogo para Linux (Debian/Ubuntu amd64), autossuficiente (Python+pygame embutidos, sem precisar de python3-pygame): \`sudo dpkg -i eternal-cart_*.deb\` ou \`sudo apt install ./eternal-cart_*.deb\`, e depois \`eternal-cart\`."
+            echo "5. \`eternal-cart-server_${DEB_VERSION}_all.deb\` - servidor para Linux: \`sudo apt install ./eternal-cart-server_*.deb\` e depois \`eternal-cart-server\`."
+            if [ "$MAC_RESULT" = "success" ]; then
+              echo "6. \`eternal-cart-$VERSION-macos-arm64.zip\` - jogo para macOS em Apple Silicon (arm64; Mac com Intel nao e suportado neste pacote): descompacte e abra \`eternal-cart.app\` (pode arrastar para Aplicativos), sem instalar Python."
+              echo "7. \`eternal-cart-server-$VERSION-macos-arm64.zip\` - servidor para macOS arm64: descompacte e execute \`eternal-cart-server\` no Terminal (console; porta padrao 8765)."
+              echo
+              echo "macOS: assinatura ad-hoc, sem notarizacao (sem conta paga de desenvolvedor Apple). Na primeira abertura o Gatekeeper pode bloquear: clique com o botao direito (ou Control+clique) no app e escolha Abrir; se essa opcao nao aparecer, va em Ajustes do Sistema > Privacidade e Seguranca > Abrir Mesmo Assim. O mesmo cuidado pode valer para o servidor no Terminal."
+              if [ "$MAC_PRISM" = "embutido" ]; then
+                echo "Voz no macOS: Prism (prismatoid) embutido neste build; a integracao com o VoiceOver ainda nao foi testada num Mac real, e o fallback e a voz do sistema (comando say)."
+              else
+                echo "Voz no macOS: Prism NAO embutido neste build (prismatoid indisponivel no runner); a fala usa o fallback do sistema (comando say), sem promessa de VoiceOver via Prism."
+              fi
+            else
+              echo
+              echo "Pacotes de macOS nao publicados nesta release: o build de macOS terminou como '$MAC_RESULT'. Os cinco pacotes de Windows/Linux acima foram publicados normalmente (isolamento de falha do macOS)."
+            fi
             echo
-            echo "Detalhes, acessibilidade do instalador com NVDA e o alerta do SmartScreen: veja RELEASE.md no repositorio."
-            echo "Os executaveis de Windows ainda nao tem assinatura de codigo."
+            echo "Detalhes, acessibilidade do instalador com NVDA, o alerta do SmartScreen e o Gatekeeper do macOS: veja RELEASE.md no repositorio."
+            echo "Os executaveis de Windows ainda nao tem assinatura de codigo; os de macOS tem apenas assinatura ad-hoc, sem notarizacao."
           } > release-notes.md
           cat release-notes.md
 
       # Idempotente: se a tag/release deste commit ja existir (ex.:
-      # reexecucao do mesmo run), os cinco arquivos sao reenviados por
-      # cima e o job termina bem, sem duplicar release.
+      # reexecucao do mesmo run), os arquivos conferidos acima (cinco,
+      # ou sete com macOS) sao reenviados por cima e o job termina
+      # bem, sem duplicar release. Numa reexecucao em que o macOS
+      # falhou depois de ter dado certo, os zips de Mac da tentativa
+      # anterior sao removidos da release, para ela nao anunciar nas
+      # notas uma coisa e entregar outra.
       - name: Criar a release ou atualizar os arquivos dela
         shell: bash
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $TAG ja existe; reenviando os cinco pacotes."
+            echo "Release $TAG ja existe; reenviando os pacotes conferidos."
             gh release upload "$TAG" pacotes/* \
               --repo "$GITHUB_REPOSITORY" --clobber
+            if [ "$MAC_RESULT" != "success" ]; then
+              existing_assets="$(gh release view "$TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --json assets --jq '.assets[].name')"
+              for file in "eternal-cart-$VERSION-macos-arm64.zip" \
+                          "eternal-cart-server-$VERSION-macos-arm64.zip"; do
+                if printf '%s\n' "$existing_assets" | grep -qx "$file"; then
+                  echo "Removendo $file da release (macOS nao publicado nesta execucao)."
+                  gh release delete-asset "$TAG" "$file" \
+                    --repo "$GITHUB_REPOSITORY" --yes
+                fi
+              done
+            fi
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --notes-file release-notes.md
           else
