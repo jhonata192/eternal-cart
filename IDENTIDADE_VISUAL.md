@@ -605,7 +605,28 @@ Arquivos gerados, todos desenhados por código e redistribuíveis:
 O conjunto inteiro fica bem abaixo de 2 megabytes. Se alguma cor, forma
 ou tema mudar em `art.py`, rode o script de novo e os PNGs acompanham.
 
-## 11. Originalidade
+## 11. Kart 3D e HUD da corrida (v13)
+
+A identidade do kart na corrida 3D segue a mesma regra da cena
+hero e do logo: três massas separadas por luminância, nunca um
+bloco da cor do piloto. Capacete claro com banda e faixa na cor
+do piloto escurecida (no kart de carroceria quase branca,
+capacete azul-marinho com banda branca), macacão na cor do
+piloto levada ao azul-marinho com faixa do acento nas costas,
+carroceria na cor do piloto com número e padrão próprios.
+Aerofólio carbono com pontas e filete no acento (dourado no
+jogador, branco nos oponentes), faixa colorida no centro da
+banda do pneu e sombra de contato escura em duas elipses
+aninhadas, para o kart pousar na pista em vez de flutuar.
+
+No HUD, posição e velocidade nunca cortam o topo do glifo, os
+marcadores da barra de progresso ficam dentro da barra, a linha
+do jogador na classificação tem fundo próprio com barra dourada
+e o painel de item sempre mostra uma linha de status (escudo,
+turbo, tecla de uso ou onde pegar item). Prints de avaliação em
+`prints-v13/` (primeira tela, menu e corrida com HUD).
+
+## 12. Originalidade
 
 A identidade do Eternal Cart é original deste projeto: nome, símbolo,
 logo, paleta, padrões dos pilotos, karts, itens, caixas, cenários e
