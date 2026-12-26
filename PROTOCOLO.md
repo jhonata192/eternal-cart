@@ -142,6 +142,12 @@ estiver na sala — inclusive quem entrou depois do fim da corrida anterior
   sempre — um cliente travado não fica acelerando sozinho.
 - `use_item` é tratado como "apertou o botão": fica pendente até o próximo
   tick e é consumido nele, mesmo que outro `input` sem item chegue antes.
+- `seq` (opcional, inteiro crescente por jogador): input com `seq` menor
+  ou igual ao último aceito é **ignorado** (anti-replay — comando velho
+  repetido não reaplica). O `NetClient` numera sozinho. Inputs acima de
+  60/s por jogador são descartados em silêncio (o jogo envia a 20 Hz).
+  A simulação é **autoritativa no servidor**: o cliente só manda comando,
+  nunca posição/velocidade, então não há como teleportar o kart.
 
 ### Sair da sala
 
@@ -150,8 +156,32 @@ estiver na sala — inclusive quem entrou depois do fim da corrida anterior
 ```
 
 Sai da sala (os demais recebem `room_update`), mas mantém a conexão aberta:
-o jogador pode criar ou entrar em outra sala em seguida. Fechar a conexão
-tem o mesmo efeito de sair.
+o jogador pode criar ou entrar em outra sala em seguida. Saída proposital
+(`leave`, ou `NetClient.close()`, que manda `leave` antes) libera a vaga
+**na hora** — inclusive a migração de anfitrião, se quem saiu era ele.
+
+### Retomar a vaga após uma queda (reconexão)
+
+```json
+{"type": "resume", "code": "ABCD", "player_id": "1a2b3c4d",
+ "resume_token": "...", "version": 1}
+```
+
+Se a conexão **cair sem aviso** (queda de rede, Wi-Fi, processo morto),
+o servidor guarda a vaga, o kart e o cargo de anfitrião por
+`reconnect_grace` segundos (padrão **30 s**): os demais veem o jogador
+com `"connected": false` no `room_update` e o kart dele fica neutro
+durante a queda. Para retomar, o cliente reconecta e envia `resume` com
+o `resume_token` recebido em `room_created`/`joined` (só o dono recebe;
+o servidor guarda apenas o hash). A resposta é `resumed` com a sala, o
+estado e — se a corrida estiver rolando — o snapshot atual, além de um
+**token novo** (o usado não serve de novo). Token errado conta no mesmo
+limite anti-força-bruta do `join_room`. Expirada a graça sem retomada, o
+jogador é removido de verdade e o anfitrião migra. Cliente cortado pelo
+servidor por ser lento demais (não lê os estados) **não** ganha graça.
+O `NetClient` faz isso sozinho: enfileira `reconnecting` ao cair,
+`reconnected` ao retomar (para o jogo anunciar por voz) e só enfileira
+`disconnected` se a retomada falhar de vez.
 
 ### Ping
 
@@ -159,9 +189,15 @@ tem o mesmo efeito de sair.
 {"type": "ping"}
 ```
 
-O servidor responde `{"type": "pong"}`. Útil para testar a conexão e medir
-latência. O `NetClient` também envia `ping` sozinho a cada ~25 segundos
-para a conexão não cair por ociosidade enquanto espera na sala.
+O servidor responde `{"type": "pong"}`. Com carimbo —
+`{"type": "ping", "t": 123.456}` — a resposta devolve o mesmo `t` e
+`server_time_ms`, e o cliente mede a latência (RTT): o `NetClient`
+mantém `latency_ms`/`jitter_ms` suavizados e pinga a cada ~2 s durante
+a corrida, além do ping de manutenção a cada ~25 s na sala de espera.
+Os snapshots de `race_started`/`state` trazem `seq` crescente e
+`server_time_ms`; estado com `seq` que não avança é descartado pelo
+cliente, e estados atrasados na fila são coalescidos no `poll()`
+(preservando os eventos) para a narração não ficar para trás.
 
 ## Servidor → cliente
 
@@ -359,6 +395,8 @@ Valores padrão; todos configuráveis no construtor de `KartServer`
 | Tentativas de entrar que falham (`join_failure_limit` por conexão, `join_ip_failure_limit` por IP, janela `join_failure_window`) | 5 / 20 em 60 s | Novas tentativas de `join_room` são recusadas com `error` pedindo para aguardar os segundos restantes da janela (a espera não se prorroga com tentativas recusadas). Isso dificulta adivinhar o código de 4 letras por força bruta. |
 | Ociosidade (`idle_timeout`) | 180 s sem nenhuma mensagem | `error` de ociosidade e desconexão. O `NetClient` manda `ping` a cada ~25 s, então jogador esperando na sala não cai. |
 | Input velho (`input_timeout`) | 2 s sem input novo | O comando volta ao neutro. |
+| Queda sem aviso (`reconnect_grace`) | 30 s de graça | Vaga/kart/anfitrião guardados para `resume` com token; depois, remoção e migração de anfitrião. Saída proposital não tem graça. |
+| Flood de input | 60 inputs/s por jogador | Excesso descartado; `seq` repetido/antigo também é ignorado (anti-replay). |
 | Envio por cliente (`send_timeout`) | 2 s | Cliente que não lê (ou lê devagar demais) é desconectado em poucos segundos: o buffer de envio do socket é pequeno (16 KiB, para não absorver minutos de estados no kernel), a fila de saída é limitada (64 mensagens ≈ 3,2 s de estados), no Linux a janela TCP fechada do cliente é detectada e corta a conexão sem esperar o timeout, e o broadcast dos outros não espera por ele. |
 | Linha gigante | 64 KiB | Um único `error`, descarte até a próxima quebra de linha e ressincronização. |
 | Prazo de DNF (`dnf_timeout`) | 60 s após o 1º terminar | Corrida encerra com DNF dos restantes. |
