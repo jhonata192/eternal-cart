@@ -179,20 +179,35 @@ durante a queda. Para retomar, o cliente reconecta e envia `resume` com
 o `resume_token` recebido em `room_created`/`joined` (só o dono recebe;
 o servidor guarda apenas o hash). A resposta é `resumed` com a sala, o
 estado e — se a corrida estiver rolando — o snapshot atual, além de um
-**token novo**. A retomada é **idempotente**: cada episódio de
-reconexão tem um `resume_id` (nonce do cliente, igual em todas as
-retentativas); se o `resumed` atrasar/se perder depois de o token já
-ter rodado, a retentativa com o token anterior + o mesmo `resume_id`
-retoma de novo dentro da janela — token anterior sem o `resume_id`
-(replay) é recusado com `resume_expired`. `room_created`/`joined`/
+**token novo**. A retomada é **idempotente de verdade**: cada
+episódio de reconexão tem um `resume_id` (nonce do cliente, igual em
+todas as retentativas) e o token do episódio é derivado por HMAC
+(sala + jogador + episódio + token apresentado; o servidor guarda só
+hashes). Se o `resumed` atrasar/se perder depois de o token já ter
+rodado, a retentativa com o token anterior + o mesmo `resume_id`
+retoma recebendo **o mesmo token já emitido**, sem rodar de novo —
+rodar a cada duplicado invalidava o token guardado pelo cliente.
+Duplicado atrasado do mesmo episódio chegando com a sessão já viva
+não faz takeover nem roda o token: responde `error` com código
+`resume_in_progress` (retentável, não conta como falha) e a sessão
+continua; a retentativa só assume a vaga quando a conexão anterior
+caiu de fato (graça). Token anterior sem o `resume_id` (replay) é
+recusado com `resume_expired`, e duplicado de episódio antigo, fora
+de ordem depois de um episódio novo, também não derruba a sessão. A
+validade do token anterior tem teto de 60 s. `room_created`/`joined`/
 `resumed` trazem `reconnect_grace` e `reconnect_window` (detecção do
-servidor + graça, sempre finitos): o orçamento de retentativas do
-cliente segue a janela, porque a graça só começa quando o servidor
-percebe a queda, depois de o cliente perceber. Fechar de propósito
-durante a retomada (`NetClient.close()`) envia `abandon_resume`
-(token atual, ou anterior + `resume_id`) numa conexão nova: a vaga é
-liberada na hora (resposta `left`), sem segurar a sala pelo resto da
-graça, e um `resume` em voo com esses tokens não a ressuscita. Se a corrida **terminou**
+servidor + graça, sempre finitos; padrão 30 s + 30 s = **60 s**): o
+orçamento de retentativas do cliente segue a janela (com teto de
+120 s), porque a graça só começa quando o servidor percebe a queda,
+depois de o cliente perceber. Fechar de propósito durante a retomada
+(`NetClient.close()`, orçamento total de 1,2 s para leave + join +
+abandono) envia `abandon_resume` (token atual, ou anterior +
+`resume_id`) numa conexão nova: a vaga é liberada na hora (resposta
+`left`), sem segurar a sala pelo resto da graça, e um `resume` em voo
+com esses tokens não a ressuscita. `resume` e `abandon_resume` são
+atômicos entre si no servidor: quem chega primeiro vence por inteiro
+(abandonou, o resume é barrado; retomou, o abandono libera a vaga
+nova pelo token anterior + episódio). Se a corrida **terminou**
 enquanto o jogador estava em graça, o `resumed` traz `state: "finished"`,
 o snapshot final e `results`/`dnf` da classificação (o `NetClient`
 reemite isso como `race_finished` na fila, para o jogo mostrar o
@@ -427,7 +442,7 @@ Valores padrão; todos configuráveis no construtor de `KartServer`
 | Salas simultâneas (`max_rooms`) | 32 | `create_room` recebe `error` "Servidor lotado...". |
 | Mensagens por segundo, por conexão (`max_messages_per_second`) | 120 | O excesso é descartado (com um `error` de aviso no máximo a cada 5 s). Input a 20 Hz cabe folgado. |
 | Tentativas de entrar que falham (`join_failure_limit` por conexão, `join_ip_failure_limit` por IP, janela `join_failure_window`) | 5 / 20 em 60 s | Novas tentativas de `join_room` são recusadas com `error` pedindo para aguardar os segundos restantes da janela (a espera não se prorroga com tentativas recusadas). Isso dificulta adivinhar o código de 4 letras por força bruta. |
-| Ociosidade (`idle_timeout`) | 180 s sem nenhuma mensagem | `error` de ociosidade e desconexão. O `NetClient` sonda com `ping` após ~4 s de silêncio, então jogador esperando na sala não cai. Durante a corrida, 15 s de silêncio derrubam a conexão para a graça de retomada (watchdog half-open). |
+| Ociosidade (`idle_timeout`) | 30 s sem nenhuma mensagem | `error` de ociosidade e desconexão. O `NetClient` sonda com `ping` após ~4 s de silêncio, então jogador esperando na sala não cai. Durante a corrida, 15 s de silêncio derrubam a conexão para a graça de retomada (watchdog half-open). |
 | Input velho (`input_timeout`) | 2 s sem input novo | O comando volta ao neutro. |
 | Queda sem aviso (`reconnect_grace`) | 30 s de graça | Vaga/kart/anfitrião guardados para `resume` com token; depois, remoção e migração de anfitrião. Saída proposital não tem graça. |
 | Flood de input | 60 inputs/s por jogador | Excesso descartado; `seq` repetido/antigo também é ignorado (anti-replay). |

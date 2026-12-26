@@ -100,13 +100,16 @@ _RESUME_WAIT_SECONDS = 3.0
 # servidor), backoff (até 5 s) e uma tentativa inteira (~6 s).
 _RECONNECT_MARGIN_SECONDS = 15.0
 # Teto absoluto do orçamento: graça/janela inf ou absurda de um
-# servidor quebrado nunca vira retentativa infinita.
-_MAX_RECONNECT_BUDGET_SECONDS = 3600.0
-# Orçamento total do close() com abandono de vaga (join da
-# receptora + abandon_resume): fechar o jogo nunca pode travar
-# segundos num servidor morto (no Windows, connect p/ porta fechada
-# espera o timeout inteiro em vez de recusar na hora).
-_CLOSE_BUDGET_SECONDS = 1.6
+# servidor quebrado nunca vira retentativa infinita nem segura o
+# jogador em "reconectando" por minutos (janela padrão: 60 s).
+_MAX_RECONNECT_BUDGET_SECONDS = 120.0
+# Orçamento TOTAL do close() (leave + join da receptora +
+# abandon_resume, tudo dentro do mesmo prazo contado do início):
+# fechar o jogo nunca pode travar segundos num servidor morto (no
+# Windows, connect p/ porta fechada espera o timeout inteiro em
+# vez de recusar na hora). Antes o prazo só começava depois do
+# leave, e o total chegava a ~2,6 s.
+_CLOSE_BUDGET_SECONDS = 1.2
 # Ping de medição de latência durante a corrida (estados chegam a
 # 20 Hz, então o ping de ociosidade nunca dispararia sozinho).
 _LATENCY_PING_SECONDS = 2.0
@@ -202,7 +205,9 @@ class NetClient:
         self._port: int = DEFAULT_PORT
         self._input_seq = 0
         self._last_snapshot_seq: int | None = None
-        self._resume_result: bool | None = None
+        # True = retomou, False = recusa definitiva,
+        # "retry" = duplicado do episódio (tenta de novo).
+        self._resume_result: bool | str | None = None
         # Graça de reconexão informada pelo servidor (room_created/
         # joined/resumed). ``_grace_known`` distingue "servidor antigo
         # não informou" de "servidor informou None = graça desligada":
@@ -347,6 +352,9 @@ class NetClient:
         Não enfileira mensagem de ``disconnected``: quem chamou já sabe
         que fechou.
         """
+        # Prazo total contado do início: leave, join e abandono
+        # dividem o mesmo orçamento (ver _CLOSE_BUDGET_SECONDS).
+        close_deadline = time.monotonic() + _CLOSE_BUDGET_SECONDS
         # Marca o fechamento ANTES do "leave": se esse envio falhar
         # (socket já morto), a thread receptora não pode tratar a
         # saída proposital como queda nem tentar reconectar. A
@@ -355,17 +363,26 @@ class NetClient:
         self._closing = True
         self._generation += 1
         self._close_event.set()
+        may_abandon = bool(self._host and self.room_code
+                           and self.player_id and self.resume_token)
         # Saída proposital avisa o servidor ("leave") para liberar a
         # vaga na hora; só queda sem aviso entra no período de graça
         # de reconexão. Sem isso, fechar o jogo seguraria a sala.
+        # O envio do leave tem fatia própria do orçamento (lock +
+        # sendall), reservando o resto p/ join/abandono se ele
+        # falhar: um leave travado não pode comer o prazo todo.
         leave_sent = False
         if (self.connected and self.room_code and not self.reconnecting
                 and not self._send_lock.locked()):
-            try:
-                self._send({"type": "leave"})
-                leave_sent = True
-            except NetError:
-                pass
+            reserve = 0.8 if may_abandon else 0.35
+            leave_deadline = close_deadline - reserve
+            if leave_deadline - time.monotonic() > 0.05:
+                try:
+                    self._send({"type": "leave"},
+                               _deadline=leave_deadline)
+                    leave_sent = True
+                except NetError:
+                    pass
         # Sem leave (reconectando, envio travado, já caído com a vaga
         # em graça): a vaga continua segurada no servidor pelo resto
         # da graça — inclusive se o resume já foi processado e o
@@ -390,17 +407,20 @@ class NetClient:
                 sock.close()
             except OSError:
                 pass
-        close_deadline = time.monotonic() + _CLOSE_BUDGET_SECONDS
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
-            # Join curto: um resume em voo que pouse depois do
+            # Join curto dentro do orçamento, reservando o resto p/
+            # o abandono: um resume em voo que pouse depois do
             # abandono é barrado pelo tombstone do servidor.
-            thread.join(timeout=0.5 if abandon is not None else 1.0)
+            reserve = 0.55 if abandon is not None else 0.0
+            join_slice = close_deadline - reserve - time.monotonic()
+            if join_slice > 0:
+                thread.join(timeout=min(join_slice, 0.5))
         self._thread = None
         if abandon is not None:
-            self._send_abandon(
-                *abandon,
-                timeout=max(0.1, close_deadline - time.monotonic()))
+            remaining = close_deadline - time.monotonic()
+            if remaining > 0.05:
+                self._send_abandon(*abandon, timeout=remaining)
         # Sessão encerrada de propósito: token/episódio não servem
         # mais (um close() repetido não abandona vaga alheia).
         self.resume_token = None
@@ -413,16 +433,21 @@ class NetClient:
                       token: str, resume_id: str | None,
                       timeout: float = 1.0) -> None:
         """``abandon_resume`` best-effort com prazo curto (close())."""
+        if timeout <= 0:
+            return
         deadline = time.monotonic() + timeout
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            sock.settimeout(max(0.01, deadline - time.monotonic()))
             sock.connect((host, port))
             message = {"type": "abandon_resume", "code": code,
                        "player_id": player_id, "resume_token": token,
                        "version": PROTOCOL_VERSION}
             if resume_id:
                 message["resume_id"] = resume_id
+            # Novo prazo p/ o sendall: o timeout do connect não pode
+            # virar uma segunda fatia inteira depois dele.
+            sock.settimeout(max(0.01, deadline - time.monotonic()))
             sock.sendall((json.dumps(message, ensure_ascii=False)
                           + "\n").encode("utf-8"))
             # Espera a confirmação para a vaga já estar liberada
@@ -430,7 +455,7 @@ class NetClient:
             # error de tipo desconhecido: também encerra a espera).
             buffer = b""
             while time.monotonic() < deadline:
-                sock.settimeout(max(0.1, deadline - time.monotonic()))
+                sock.settimeout(max(0.01, deadline - time.monotonic()))
                 chunk = sock.recv(65536)
                 if not chunk:
                     break
@@ -666,7 +691,8 @@ class NetClient:
         self.last_error = None
         self._last_snapshot_seq = None
 
-    def _send(self, message: dict) -> None:
+    def _send(self, message: dict,
+              _deadline: float | None = None) -> None:
         """Envia uma mensagem JSON terminada em quebra de linha."""
         sock = self._socket
         if not self.connected or sock is None:
@@ -677,11 +703,20 @@ class NetClient:
         # Não enfileira atrás de um envio travado: input a 20 Hz
         # bloqueado no lock congela o jogo inteiro (stall). O
         # watchdog derruba o socket travado e libera o lock.
-        if not self._send_lock.acquire(timeout=0.25):
+        lock_timeout = (0.25 if _deadline is None else
+                        max(0.0, _deadline - time.monotonic()))
+        if not self._send_lock.acquire(timeout=lock_timeout):
             raise NetError(
                 "A conexão com o servidor está travada. "
                 "Tentando reconectar.")
         try:
+            if _deadline is not None:
+                # Lock + sendall dividem o mesmo prazo (close()).
+                try:
+                    sock.settimeout(
+                        max(0.01, _deadline - time.monotonic()))
+                except OSError:
+                    pass
             try:
                 sock.sendall(data)
             except OSError:
@@ -876,7 +911,7 @@ class NetClient:
                         while b"\n" in buffer:
                             line, buffer = buffer.split(b"\n", 1)
                             self._handle_line(line, generation)
-                    if self._resume_result:
+                    if self._resume_result is True:
                         if self._closing or generation != self._generation:
                             sock.close()
                             return None
@@ -896,7 +931,19 @@ class NetClient:
                             self._disconnect_notified = False
                         self._enqueue({"type": "reconnected",
                                        "latency_ms": self.latency_ms})
+                        try:
+                            # Confirma a sessão viva no servidor já
+                            # (e mede a latência): duplicado atrasado
+                            # do episódio não pode confundir esta
+                            # conexão com uma tentativa abandonada.
+                            self.send_ping()
+                        except NetError:
+                            pass
                         return sock, buffer
+                    # "retry" (resume_in_progress: duplicado do
+                    # episódio com sessão viva no servidor) cai no
+                    # fechamento da tentativa abaixo e tenta de
+                    # novo após o backoff, com o mesmo token.
                     if self._resume_result is False:
                         # Servidor recusou (vaga expirou/token rodado):
                         # fecha o socket da tentativa em vez de vazar
@@ -971,6 +1018,10 @@ class NetClient:
                 except NetError:
                     pass
         self._update_state(message)
+        if (message.get("type") == "error"
+                and message.get("code") == "resume_in_progress"
+                and self.reconnecting):
+            return  # sinal interno de retentativa, não erro p/ o jogo
         self._enqueue(message)
         if message.get("type") == "resumed" and message.get("results"):
             # Retomada depois do fim da corrida: o servidor manda os
@@ -1170,7 +1221,14 @@ class NetClient:
                 # para servidor antigo. rate_limited NÃO encerra a
                 # retomada: continua tentando dentro da graça.
                 code = message.get("code")
-                if code in ("resume_expired", "version_mismatch") or (
+                if code == "resume_in_progress":
+                    # Duplicado do episódio: sessão viva no
+                    # servidor ou tentativa anterior ainda não
+                    # detectada como caída. Retenta com o mesmo
+                    # token/episódio, sem desistir da retomada.
+                    self._resume_result = "retry"
+                elif code in ("resume_expired",
+                              "version_mismatch") or (
                         code is None and "retomar" in self.last_error):
                     self._resume_result = False
 

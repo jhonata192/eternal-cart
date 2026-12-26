@@ -785,6 +785,8 @@ class ResilienceTest(unittest.TestCase):
                     "resume_id": "episodio-1", "version": 1})
         reply = back.wait_for(["resumed", "error"], timeout=3.0)
         self.assertEqual(reply["type"], "resumed", reply)
+        issued = reply["resume_token"]
+        self.assertNotEqual(issued, token)
         # Replay do token antigo sem o resume_id: recusado.
         replay = self.connect()
         replay._send({"type": "resume", "code": code,
@@ -800,8 +802,25 @@ class ResilienceTest(unittest.TestCase):
                        "resume_id": "episodio-2", "version": 1})
         reply = replay2.wait_for(["resumed", "error"], timeout=3.0)
         self.assertEqual(reply["type"], "error", reply)
-        # Retentativa legítima (mesmo token antigo + mesmo episódio,
-        # como quando o resumed se perdeu): retoma de novo.
+        # Duplicado do mesmo episódio com a sessão VIVA: não derruba
+        # a sessão nem roda o token (era o bloqueante da rodada 3:
+        # o duplicado atrasado matava a sessão e invalidava o token
+        # guardado). Responde resume_in_progress, retentável.
+        dup = self.connect()
+        dup._send({"type": "resume", "code": code,
+                   "player_id": guest_id, "resume_token": token,
+                   "resume_id": "episodio-1", "version": 1})
+        reply = dup.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "error", reply)
+        self.assertEqual(reply.get("code"), "resume_in_progress")
+        self.assertTrue(back.connected)
+        self.assertEqual(back.resume_token, issued)
+        # Retentativa legítima (resumed perdido, conexão anterior
+        # caiu): mesmo token antigo + mesmo episódio retoma e
+        # recebe o MESMO token já emitido, sem rodar de novo.
+        back.resume_token = None  # sem reconexão automática do dono
+        self.drop_connection(back)
+        time.sleep(0.4)
         retry = self.connect()
         retry._send({"type": "resume", "code": code,
                      "player_id": guest_id, "resume_token": token,
@@ -809,6 +828,7 @@ class ResilienceTest(unittest.TestCase):
         reply = retry.wait_for(["resumed", "error"], timeout=3.0)
         self.assertEqual(reply["type"], "resumed", reply)
         self.assertEqual(retry.player_id, guest_id)
+        self.assertEqual(reply["resume_token"], issued)
 
     def test_client_budget_covers_server_grace_window(self):
         # Grave: o orçamento do cliente começava na detecção dele e
@@ -892,6 +912,173 @@ class ResilienceTest(unittest.TestCase):
             self.server._clients.add(placeholder)
         self.server.stop()  # não pode levantar
         self.assertEqual(placeholder.fileno(), -1)
+
+    # -- rodada 3: duplicado fora de ordem / atômico / close / janela --
+
+    def test_duplicate_out_of_order_episodes_do_not_kill_session(self):
+        # Duplicados atrasados, fora de ordem: episódio antigo depois
+        # do novo, e duplicado do episódio atual com sessão viva.
+        # Nenhum derruba a sessão nem invalida o token guardado.
+        host, guest, code = self.make_room()
+        guest_id, t0 = guest.player_id, guest.resume_token
+        guest.resume_token = None
+        self.drop_connection(guest)
+        time.sleep(0.3)
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": t0,
+                    "resume_id": "ep-1", "version": 1})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        t1 = reply["resume_token"]
+        # Nova queda, episódio novo com o token atual: roda p/ t2.
+        back.resume_token = None
+        self.drop_connection(back)
+        time.sleep(0.3)
+        back2 = self.connect()
+        back2._send({"type": "resume", "code": code,
+                     "player_id": guest_id, "resume_token": t1,
+                     "resume_id": "ep-2", "version": 1})
+        reply = back2.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        t2 = reply["resume_token"]
+        self.assertNotEqual(t2, t1)
+        # Duplicado atrasado do episódio ANTIGO (t0/ep-1): recusado,
+        # sessão viva intacta, token guardado continua válido.
+        stale = self.connect()
+        stale._send({"type": "resume", "code": code,
+                     "player_id": guest_id, "resume_token": t0,
+                     "resume_id": "ep-1", "version": 1})
+        reply = stale.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "error", reply)
+        self.assertTrue(back2.connected)
+        self.assertEqual(back2.resume_token, t2)
+        # Duplicado do episódio ATUAL (t1/ep-2) com sessão viva:
+        # resume_in_progress, sem takeover nem rotação.
+        dup = self.connect()
+        dup._send({"type": "resume", "code": code,
+                   "player_id": guest_id, "resume_token": t1,
+                   "resume_id": "ep-2", "version": 1})
+        reply = dup.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply.get("code"), "resume_in_progress", reply)
+        self.assertTrue(back2.connected)
+        self.assertEqual(back2.resume_token, t2)
+        # E a sessão viva segue utilizável (ping/pong).
+        back2.poll()
+        back2.send_ping()
+        pong = back2.wait_for(["pong"], timeout=3.0)
+        self.assertIsNotNone(pong)
+
+    def test_abandon_vs_resume_race_always_frees_slot(self):
+        # abandon x resume concorrentes: atômico -- ou o abandono
+        # vence e o resume é barrado, ou o resume vence e o abandono
+        # libera a vaga nova. Nunca sobra vaga viva após o close().
+        host, guest, code = self.make_room()
+        for round_no in range(8):
+            if round_no:
+                guest = self.connect()
+                guest.join_room(code, f"Bruno{round_no}")
+                joined = guest.wait_for(["joined", "error"], timeout=3.0)
+                self.assertEqual(joined["type"], "joined", joined)
+            guest_id, token = guest.player_id, guest.resume_token
+            guest.resume_token = None
+            self.drop_connection(guest)
+            time.sleep(0.25)
+            racer_resume = self.connect()
+            racer_abandon = self.connect()
+            barrier = threading.Barrier(2)
+            def send_resume():
+                barrier.wait()
+                racer_resume._send({
+                    "type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "resume_id": f"ep-race-{round_no}", "version": 1})
+            def send_abandon():
+                barrier.wait()
+                racer_abandon._send({
+                    "type": "abandon_resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "resume_id": f"ep-race-{round_no}", "version": 1})
+            threads = [threading.Thread(target=send_resume),
+                       threading.Thread(target=send_abandon)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=3.0)
+            abandon_reply = racer_abandon.wait_for(
+                ["left", "error"], timeout=3.0)
+            resume_reply = racer_resume.wait_for(
+                ["resumed", "error"], timeout=3.0)
+            self.assertEqual(abandon_reply["type"], "left",
+                             abandon_reply)
+            # resume_reply pode ser None: se o abandono vence logo
+            # após a retomada, ele fecha a conexão retomada e o
+            # ``resumed`` em voo se perde (o cliente recebe a queda
+            # definitiva). O invariante é a vaga liberada, abaixo.
+            if resume_reply and resume_reply["type"] == "error":
+                self.assertEqual(resume_reply.get("code"),
+                                 "resume_expired", resume_reply)
+            # Invariante: a vaga foi liberada, host sozinho na sala.
+            ok = wait_until(
+                lambda: [p["name"] for p in host.room["players"]]
+                == ["Ana"], timeout=3.0, tick=host.poll)
+            self.assertTrue(ok, host.room)
+            racer_resume.resume_token = None
+            racer_abandon.resume_token = None
+            racer_resume.close()
+            racer_abandon.close()
+
+    def test_close_total_budget_includes_leave_and_abandon(self):
+        # Grave: o orçamento do close() só começava depois do leave
+        # (total ~2,6 s). Agora leave+join+abandono dividem 1,2 s.
+        self.assertLessEqual(
+            net_client_module._CLOSE_BUDGET_SECONDS, 1.2)
+        host, guest, _code = self.make_room()
+        # Abandono que consome todo o timeout que receber (servidor
+        # morto no Windows): o total continua dentro do orçamento.
+        original = NetClient.__dict__["_send_abandon"]
+        seen = {}
+        def slow_abandon(host_, port, code_, player_id, token,
+                         resume_id, timeout=1.0):
+            seen["timeout"] = timeout
+            time.sleep(timeout)
+        NetClient._send_abandon = staticmethod(slow_abandon)
+        self.addCleanup(setattr, NetClient, "_send_abandon", original)
+        guest._send_lock.acquire()  # leave impossível: vai de abandono
+        try:
+            started = time.monotonic()
+            guest.close()
+            elapsed = time.monotonic() - started
+        finally:
+            guest._send_lock.release()
+        self.clients.remove(guest)
+        self.assertIn("timeout", seen)
+        self.assertLess(elapsed, 1.45, elapsed)
+        # Close normal (leave) também fica bem dentro do orçamento.
+        started = time.monotonic()
+        host.close()
+        self.assertLess(time.monotonic() - started, 1.2)
+        self.clients.remove(host)
+
+    def test_reconnect_window_default_is_short(self):
+        # Grave: janela padrão de 210 s (idle 180 + graça 30) segurava
+        # retentativa/token anterior por minutos. Padrão agora: 60 s.
+        default = KartServer(host=HOST, port=0)
+        self.assertEqual(default.reconnect_window, 60.0)
+        client = NetClient()
+        client._apply_grace({"reconnect_grace": 30.0,
+                             "reconnect_window": 60.0})
+        self.assertLessEqual(client._reconnect_budget(), 70.0)
+        # Servidor absurdo não segura o jogador por minutos.
+        client._apply_grace({"reconnect_grace": 3600.0,
+                             "reconnect_window": 3600.0})
+        self.assertLessEqual(client._reconnect_budget(), 120.0)
+        # Token anterior/tombstone têm teto de 60 s mesmo com
+        # janela configurada maior.
+        big = KartServer(host=HOST, port=0, reconnect_grace=600.0,
+                         idle_timeout=600.0)
+        self.assertLessEqual(
+            big._idempotency_deadline() - time.monotonic(), 60.0)
 
     def test_infinite_grace_is_rejected(self):
         # Grave: graça inf/NaN virava Timer/orçamento infinito e

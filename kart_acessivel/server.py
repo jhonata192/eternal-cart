@@ -80,6 +80,7 @@ rede e salas.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import math
@@ -128,7 +129,11 @@ MAX_LAPS = 10
 # Limites/tempos padrão (todos configuráveis no construtor de KartServer).
 DEFAULT_DNF_TIMEOUT = 60.0   # s após o 1º terminar para encerrar com DNF.
 DEFAULT_INPUT_TIMEOUT = 2.0  # s sem input novo -> comando neutro.
-DEFAULT_IDLE_TIMEOUT = 180.0  # s sem nenhuma mensagem -> desconecta.
+DEFAULT_IDLE_TIMEOUT = 30.0   # s sem nenhuma mensagem -> desconecta.
+                              # O NetClient sonda com ping após ~4 s
+                              # de silêncio, então 30 s não derruba quem
+                              # espera na sala; 180 s fazia a janela de
+                              # retomada (detecção + graça) durar 210 s.
 DEFAULT_SEND_TIMEOUT = 2.0   # s para enviar a um cliente antes de cortá-lo.
 MAX_CONNECTIONS = 64         # conexões TCP simultâneas.
 MAX_ROOMS = 32               # salas simultâneas.
@@ -142,6 +147,11 @@ MAX_RECONNECT_GRACE = 3600.0    # teto da graça: inf/gigante viraria
                                 # Timer/orçamento infinito no cliente.
 MAX_RECONNECT_WINDOW = 3600.0   # teto da janela total (detecção+graça)
                                 # informada ao cliente p/ o orçamento.
+RESUME_IDEMPOTENCY_WINDOW = 60.0  # teto da validade do token anterior
+                                # (duplicado do mesmo episódio) e do
+                                # tombstone de abandono: cobre a
+                                # retentativa/detecção sem virar um
+                                # segundo token válido por minutos.
 JOIN_FAILURE_LIMIT = 5       # códigos errados por conexão na janela...
 JOIN_IP_FAILURE_LIMIT = 20   # ...e por IP (somando as conexões dele)...
 JOIN_FAILURE_WINDOW = 60.0   # ...nesta janela, em segundos; depois, espera.
@@ -151,7 +161,7 @@ RACE_SILENCE_TIMEOUT = 15.0  # s sem nenhuma mensagem durante a
                              # corrida (input vai a 20 Hz, ping a
                              # cada ~2 s) = par half-open/morto:
                              # derruba e entra a graça de retomada,
-                             # sem esperar o idle_timeout de 180 s.
+                             # sem esperar o idle_timeout.
 SEND_BUFFER_BYTES = 16 * 1024  # SO_SNDBUF por cliente: buffer de kernel
                              # pequeno faz o cliente que não lê travar o
                              # envio em ~1 s (e cair pelo send_timeout/fila),
@@ -401,7 +411,9 @@ class _Client:
         # Retomada idempotente: hash do token ANTERIOR + resume_id do
         # episódio que o rodou. Se o ``resumed`` se perder/atrasar, a
         # retentativa com o token antigo + mesmo resume_id retoma de
-        # novo; token antigo sozinho (replay) continua recusado.
+        # novo recebendo o MESMO token já emitido (derivado, sem
+        # rodar de novo); token antigo sozinho (replay) é recusado e
+        # duplicado com a sessão viva não derruba a sessão.
         self.prev_resume_token_hash: str | None = None
         self.prev_resume_id: str | None = None
         self.prev_resume_until: float = 0.0
@@ -691,6 +703,21 @@ class KartServer:
         # abandono não ressuscita a vaga liberada pelo close().
         self._abandoned: dict[tuple[str, str],
                               tuple[set[str], float]] = {}
+        # Serializa resume x abandon_resume: sem isto, um abandono e
+        # uma retomada em voo se cruzavam (o abandono identificava a
+        # vaga, a retomada trocava o dono/token, e o abandono removia
+        # o objeto antigo -- no-op -- deixando a vaga viva apesar do
+        # close(), ou o tombstone chegava tarde demais). Com o lock,
+        # quem chega primeiro vence por inteiro: abandonou, o resume
+        # é barrado; retomou, o abandono acha a vaga nova pelo token
+        # anterior+episódio e libera ela.
+        self._resume_lock = threading.Lock()
+        # Segredo p/ derivar o token de cada episódio de retomada:
+        # duplicado do mesmo episódio (mesmo token apresentado +
+        # mesmo resume_id) deriva o MESMO token emitido, então a
+        # idempotência é real -- rodar a cada duplicado invalidava o
+        # token que o cliente já guardava e matava a sessão.
+        self._token_secret = secrets.token_bytes(32)
         self._rng = random.SystemRandom()
 
     @property
@@ -1035,13 +1062,38 @@ class KartServer:
                 return candidate
         return name
 
-    @staticmethod
-    def _issue_resume_token(client: _Client) -> str:
-        """Token de retomada novo; o servidor guarda só o hash dele."""
-        token = secrets.token_urlsafe(24)
+    def _issue_resume_token(self, client: _Client,
+                            code: str | None = None,
+                            episode: str | None = None,
+                            presented_digest: str | None = None) -> str:
+        """Token de retomada; o servidor guarda só o hash dele.
+
+        Na retomada com episódio, o token é derivado por HMAC do
+        segredo do servidor sobre (sala, jogador, episódio, hash do
+        token apresentado): a retentativa/duplicado do mesmo
+        episódio recebe exatamente o mesmo token, sem rodar de novo
+        e sem o servidor guardar o token em claro. Episódio novo (ou
+        entrada na sala) gera token diferente/aleatório.
+        """
+        if episode and presented_digest and code:
+            mac = hmac.new(
+                self._token_secret,
+                f"resume\0{code}\0{client.player_id}\0{episode}"
+                f"\0{presented_digest}".encode("utf-8"),
+                hashlib.sha256).digest()
+            token = base64.urlsafe_b64encode(mac).decode(
+                "ascii").rstrip("=")[:32]
+        else:
+            token = secrets.token_urlsafe(24)
         client.resume_token_hash = hashlib.sha256(
             token.encode("utf-8")).hexdigest()
         return token
+
+    def _idempotency_deadline(self) -> float:
+        """Prazo do token anterior/tombstone, com teto curto."""
+        window = self.reconnect_window or RESUME_IDEMPOTENCY_WINDOW
+        return time.monotonic() + min(window,
+                                      RESUME_IDEMPOTENCY_WINDOW)
 
     def _broadcast_room(self, room: _Room) -> None:
         with room.lock:
@@ -1561,7 +1613,7 @@ class KartServer:
             # Watchdog half-open na corrida: quem some sem fechar o
             # socket para de mandar input/ping; 15 s de silêncio
             # derruba a conexão e a vaga entra na graça (retomada
-            # com token), sem esperar o idle_timeout de 180 s com o
+            # com token), sem esperar o idle_timeout com o
             # kart neutro segurando a corrida/sala.
             for player in players:
                 if (player.connected
@@ -1794,6 +1846,11 @@ class KartServer:
             self._broadcast_room(room)
 
     def _on_resume(self, client: _Client, message: dict) -> None:
+        # Atômico contra abandon_resume (ver _resume_lock).
+        with self._resume_lock:
+            self._on_resume_locked(client, message)
+
+    def _on_resume_locked(self, client: _Client, message: dict) -> None:
         """Retoma a vaga após uma queda, com o token emitido na entrada.
 
         Exige código da sala + player_id + token (comparado pelo hash,
@@ -1802,14 +1859,19 @@ class KartServer:
         (half-open: o cliente detectou o stall pelo watchdog e
         reconectou antes de o servidor perceber a queda) — o token é
         a prova de posse da vaga, e a conexão antiga é derrubada. O
-        token roda a cada retomada, então um token vazado/usado não
-        serve de novo — com uma exceção idempotente: se o ``resumed``
-        se perder/atrasar (o cliente desiste da tentativa após 3 s e
-        retenta com o token antigo), a retentativa com o token
-        anterior + o mesmo ``resume_id`` do episódio retoma de novo
-        dentro da janela. Token anterior sem o ``resume_id`` (replay)
-        continua recusado. Falhas contam no mesmo limite
-        anti-força-bruta do join.
+        token roda a cada episódio novo, então um token vazado/usado
+        não serve de novo — com idempotência real dentro do episódio:
+        se o ``resumed`` se perder/atrasar (o cliente desiste da
+        tentativa após 3 s e retenta com o token antigo), a
+        retentativa com o token anterior + o mesmo ``resume_id``
+        retoma recebendo o MESMO token já emitido (derivado por
+        HMAC), sem rodar de novo. Duplicado atrasado do mesmo
+        episódio chegando com a sessão já viva NÃO faz takeover nem
+        roda o token: responde ``resume_in_progress`` (retentável,
+        sem contar falha) e a sessão continua — antes ele derrubava
+        a conexão viva e invalidava o token guardado pelo cliente.
+        Token anterior sem o ``resume_id`` (replay) continua
+        recusado. Falhas contam no mesmo limite anti-força-bruta.
         """
         if client.room is not None:
             client.send_error("Você já está em uma sala.")
@@ -1823,6 +1885,7 @@ class KartServer:
             room = self._rooms.get(code)
         old = None
         matched_prev = False
+        duplicate_live = False
         if room is not None and isinstance(player_id, str) \
                 and isinstance(token_raw, str) and token_raw:
             digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
@@ -1835,8 +1898,16 @@ class KartServer:
                             continue
                         kind = _token_match(player, digest, resume_id)
                         if kind is not None:
-                            old = player
-                            matched_prev = kind == "prev"
+                            if (kind == "prev" and player.connected
+                                    and player.alive
+                                    and not player._closed):
+                                # Duplicado do episódio já concluído
+                                # com a sessão viva: não derruba nem
+                                # roda o token (ver docstring).
+                                duplicate_live = True
+                            else:
+                                old = player
+                                matched_prev = kind == "prev"
                             break
                     if old is not None:
                         if old.resume_timer is not None:
@@ -1862,18 +1933,21 @@ class KartServer:
                         # derrubada fora do lock, logo abaixo.
                         old.room = None
                         old.connected = False
-                        new_token = self._issue_resume_token(client)
+                        new_token = self._issue_resume_token(
+                            client, code=code, episode=resume_id,
+                            presented_digest=digest)
                         # Idempotência: o token apresentado vira o
                         # "anterior" deste episódio. Se este resumed
                         # se perder, a retentativa (mesmo token +
-                        # mesmo resume_id) retoma; na retentativa o
-                        # prazo original é mantido, não renovado.
+                        # mesmo resume_id) retoma com o MESMO token
+                        # derivado; na retentativa o prazo original
+                        # é mantido, não renovado, e ele tem teto
+                        # curto (não a janela inteira de 210 s).
                         client.prev_resume_token_hash = digest
                         client.prev_resume_id = resume_id
                         client.prev_resume_until = (
                             old.prev_resume_until if matched_prev else
-                            time.monotonic()
-                            + (self.reconnect_window or 60.0))
+                            self._idempotency_deadline())
                         info = room.info()
                         is_host = client.player_id == room.host_id
                         snapshot = None
@@ -1898,6 +1972,16 @@ class KartServer:
             old.close(force=True)  # derruba a conexão substituída
             with self._lock:
                 self._clients.discard(old)
+        if duplicate_live:
+            # Retentável e sem custo: o cliente mantém o token que
+            # já guarda e tenta de novo; se a sessão viva era na
+            # verdade uma tentativa abandonada half-open, ela cai
+            # pela detecção (silêncio/idle) e a próxima retentativa
+            # assume a vaga com o mesmo token.
+            client.send_error(
+                "Sua vaga já foi retomada neste episódio; "
+                "tentando de novo.", code="resume_in_progress")
+            return
         if old is None:
             # Token correto nunca é bloqueado pelo lockout (um
             # impostor no mesmo IP não pode travar o dono fora da
@@ -1939,7 +2023,16 @@ class KartServer:
             entry = self._abandoned.get((code, player_id))
             return entry is not None and digest in entry[0]
 
-    def _on_abandon_resume(self, client: _Client, message: dict) -> None:
+    def _on_abandon_resume(self, client: _Client,
+                           message: dict) -> None:
+        # Atômico contra resume (ver _resume_lock): identificar a
+        # vaga, gravar o tombstone e remover acontecem sem um resume
+        # se cruzar no meio.
+        with self._resume_lock:
+            self._on_abandon_resume_locked(client, message)
+
+    def _on_abandon_resume_locked(self, client: _Client,
+                                  message: dict) -> None:
         """Libera a vaga de propósito a partir de outra conexão.
 
         É o ``close()`` durante a retomada: a conexão original caiu
@@ -1992,8 +2085,7 @@ class KartServer:
         # dos tokens (atual/anterior) não ressuscita a vaga.
         with self._lock:
             self._abandoned[(code, player_id)] = (
-                hashes, time.monotonic()
-                + (self.reconnect_window or 60.0))
+                hashes, self._idempotency_deadline())
         self._remove_from_room(slot)
         slot.close(force=True)
         with self._lock:
