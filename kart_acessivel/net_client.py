@@ -102,8 +102,11 @@ _RECONNECT_MARGIN_SECONDS = 15.0
 # Teto absoluto do orçamento: graça/janela inf ou absurda de um
 # servidor quebrado nunca vira retentativa infinita.
 _MAX_RECONNECT_BUDGET_SECONDS = 3600.0
-# Tempo máximo do abandono de vaga no close() durante a retomada.
-_ABANDON_TIMEOUT_SECONDS = 1.5
+# Orçamento total do close() com abandono de vaga (join da
+# receptora + abandon_resume): fechar o jogo nunca pode travar
+# segundos num servidor morto (no Windows, connect p/ porta fechada
+# espera o timeout inteiro em vez de recusar na hora).
+_CLOSE_BUDGET_SECONDS = 1.6
 # Ping de medição de latência durante a corrida (estados chegam a
 # 20 Hz, então o ping de ociosidade nunca dispararia sozinho).
 _LATENCY_PING_SECONDS = 2.0
@@ -387,12 +390,17 @@ class NetClient:
                 sock.close()
             except OSError:
                 pass
+        close_deadline = time.monotonic() + _CLOSE_BUDGET_SECONDS
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=1.0)
+            # Join curto: um resume em voo que pouse depois do
+            # abandono é barrado pelo tombstone do servidor.
+            thread.join(timeout=0.5 if abandon is not None else 1.0)
         self._thread = None
         if abandon is not None:
-            self._send_abandon(*abandon)
+            self._send_abandon(
+                *abandon,
+                timeout=max(0.1, close_deadline - time.monotonic()))
         # Sessão encerrada de propósito: token/episódio não servem
         # mais (um close() repetido não abandona vaga alheia).
         self.resume_token = None
@@ -402,9 +410,10 @@ class NetClient:
 
     @staticmethod
     def _send_abandon(host: str, port: int, code: str, player_id,
-                      token: str, resume_id: str | None) -> None:
+                      token: str, resume_id: str | None,
+                      timeout: float = 1.0) -> None:
         """``abandon_resume`` best-effort com prazo curto (close())."""
-        deadline = time.monotonic() + _ABANDON_TIMEOUT_SECONDS
+        deadline = time.monotonic() + timeout
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             sock.settimeout(max(0.1, deadline - time.monotonic()))
