@@ -176,9 +176,9 @@ OpenGameArt, **CC0** (página e `INFO.txt` do pacote verificados em
 ~75% para ~30%, sem competir com o motor real; 55 Hz em
 abertura/resultado) e reencode em Ogg Vorbis. Em tempo de execução:
 ganho por contexto (`MUSIC_GAIN`, hierarquia medida em LUFS no
-canal após o juiz 7,8/6,8 medir corrida a -21,8 LUFS sobre o
-motor a ~-28: corrida 0,27, ~-28 LUFS, ~7 LU abaixo do motor
-normalizado), máquina de
+canal: corrida 0,27, ~-27,5 LUFS, ~10 LU abaixo do motor na
+máxima; abertura/resultado 0,57 para o pico da música respeitar
+o teto de 0,44 FS), máquina de
 estados (resultado/pausa não são sobrescritos pelo menu; tema fixo
 por corrida) e ducking forte sob a voz.
 
@@ -222,10 +222,17 @@ nunca acelera, com assobio de kart por cima.
   alvo. Composto de 1,6 s: envelope lento achatado (sem swell do
   tile), estéreo decorrelacionado da própria gravação (sem mono
   duplicado, soma mono compatível), RMS normalizado medido no
-  PCM (-14,5 dB; canal ~-20,5 dB RMS na máxima, acima da música
-  de corrida ~-28 LUFS e abaixo da orientação), crossfade
-  circular equal-power. Tom contínuo em passos de 0,01 com
-  reinício alinhado em fase e crossfade equal-power de 45 ms.
+  PCM (-14,5 dB; canal ~-17,4 LUFS na máxima, acima da música
+  de corrida ~-27,5 LUFS e abaixo dos críticos/orientação com
+  sidechain), crossfade circular equal-power com limitador de
+  pico. Tom contínuo em passos de 0,01 derivados da âncora
+  aquecida mais próxima (geração em poucos ms; o composto
+  inteiro levava 145-254 ms e o tom ficava em escada), reinício
+  alinhado em fase e crossfade de ganho igual de 45 ms (sinal
+  correlacionado: equal-power somava +3 dB por reinício).
+  Hierarquia no canal em LUFS, compensação de vozes por classe
+  com piso, pan de potência constante e oponente audível até
+  60 m: regressão em `HierarchyChannelLufsTest`.
   Carga derivada da aceleração muda o timbre (cruzamento de
   bandas, shelf de presença, camada de kart, passa-baixas do
   overrun) com o mesmo RMS alvo, mais +2,4/-4,7 dB no canal.

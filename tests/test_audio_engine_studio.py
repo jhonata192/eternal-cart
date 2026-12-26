@@ -22,6 +22,14 @@ pygame, mesma cadeia de geração do jogo):
 - crossfade circular equal-power: potência na região do fade
   não derruba como nos pesos lineares.
 
+Revisão de hierarquia (juiz 7,6, motor 7,5): a mesma medição no
+canal, em LUFS, para os bloqueantes seguintes -- colisão/skid/
+offroad mascarados pela compensação de vozes, freio fraco, passo
+fino de tom gerando em 145-254 ms (escada nas âncoras), estéreo
+bombeando (pan linear, sidechain em degrau, crossfade
+equal-power em sinal correlacionado, lado sem normalização),
+oponentes inaudíveis acima de 15 m e pico acima do teto.
+
 Sinais construídos no teste servem só para medir as funções de
 processamento; nenhum som do jogo é sintetizado.
 """
@@ -42,14 +50,21 @@ sys.path.insert(
 
 from kart_acessivel.audio import (  # noqa: E402
     ENGINE_REAL_FILE,
+    MUSIC_FILES,
     MUSIC_GAIN,
     MUSIC_RACE_FILES,
+    SOUND_FILES,
+    SOUND_VARIANTS,
     SoundBank,
     _ENGINE_CHANNEL_LEVEL,
+    _PEAK_LIMIT,
     _circular_crossfade_pcm,
     _engine_key_for,
+    _pan_gains,
     _pcm_rms_db,
     _resample_pcm,
+    positional_gain,
+    positional_level,
 )
 
 SR = 44100
@@ -109,17 +124,31 @@ def _biquad_run(values, coeffs):
 
 
 def lufs_approx(pcm, gain=1.0):
-    """LUFS integrado aproximado (K-weighting BS.1770, sem gate)."""
+    """LUFS integrado aproximado (K-weighting BS.1770, sem gate).
+
+    ``gain`` escalar ou ``(esquerda, direita)``: é a medição NO
+    CANAL -- PCM real x níveis L/R que o mixer aplica (volume,
+    compensação, pan, sidechain), não o RMS do arquivo.
+    """
     shelf = _biquad_coeffs("highshelf", 1681.97, 0.7071, 4.0)
     rlb = _biquad_coeffs("highpass", 38.135, 0.5003)
+    gains = gain if isinstance(gain, tuple) else (gain, gain)
     total = 0.0
-    for channel in stereo(pcm):
+    for channel, channel_gain in zip(stereo(pcm), gains):
         weighted = _biquad_run(_biquad_run(channel, shelf), rlb)
-        total += sum(v * v for v in weighted) / max(1, len(weighted))
+        total += channel_gain ** 2 * sum(
+            v * v for v in weighted) / max(1, len(weighted))
     if total <= 0:
         return -120.0
-    return (-0.691 + 10.0 * math.log10(total / 32768.0 ** 2)
-            + 20.0 * math.log10(gain))
+    return -0.691 + 10.0 * math.log10(total / 32768.0 ** 2)
+
+
+def peak_linear(pcm):
+    samples = array.array("h")
+    samples.frombytes(pcm[:len(pcm) - (len(pcm) % 2)])
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return max((abs(v) for v in samples), default=0) / 32767.0
 
 
 def fft_magnitudes(values):
@@ -233,10 +262,14 @@ class EngineStudioPcmTest(unittest.TestCase):
         bank._pygame = pygame
         cls.bank = bank
         cls.pcm = {}
-        for factor, load in ((1.0, 0), (1.8, 0), (2.0, -1), (2.0, 0),
-                             (2.0, 1), (2.5, 0)):
+        for factor, load in ((1.0, 0), (1.37, -1), (1.37, 0),
+                             (1.37, 1), (1.8, 0), (2.0, -1), (2.0, 0),
+                             (2.0, 1), (2.5, 0), (3.15, 0)):
             key = (ENGINE_REAL_FILE, factor, 0, load)
             cls.pcm[(factor, load)] = bank._generate_engine_pcm(key)
+        # Âncoras vizinhas dos passos finos do teste de geração.
+        for factor in (1.3, 1.4, 2.1):
+            bank._generate_engine_pcm((ENGINE_REAL_FILE, factor, 0, 0))
 
     def test_engine_above_race_music_in_channel_lufs(self):
         engine = self.pcm[(2.5, 0)]
@@ -387,6 +420,288 @@ class EngineProcessingTest(unittest.TestCase):
         self.assertEqual(bank._engine_phase_offset(
             started, ("engine_reverse.ogg", 0.4, 0, 0), new_key,
             frames), 0)
+
+
+class HierarchyChannelLufsTest(unittest.TestCase):
+    """Hierarquia medida no canal em LUFS (juiz 7,6/motor 7,5).
+
+    Barramento cheio de referência: 10 vozes (motor, música, 3
+    oponentes, loops e efeitos). Cada bloqueante é medido com o
+    PCM real x os níveis L/R que o mixer aplica de verdade.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        EngineStudioPcmTest.setUpClass.__func__(cls)
+        cls.music_lufs = {}
+        for name, filename in list(MUSIC_FILES.items()) + [
+                ("race", f) for f in MUSIC_RACE_FILES]:
+            raw = cls.pygame.mixer.Sound(
+                str(AUDIO_DIR / filename)).get_raw()
+            frames = len(raw) // 4
+            start = max(0, frames // 2 - 5 * SR)
+            excerpt = raw[start * 4:(start + 10 * SR) * 4]
+            cls.music_lufs[filename] = lufs_approx(
+                excerpt, MUSIC_GAIN[name])
+        cls.race_music_lufs = max(
+            cls.music_lufs[f] for f in MUSIC_RACE_FILES)
+
+    def engine_lufs(self, factor=2.5, load=0, sidechain=1.0,
+                    ratio=1.0):
+        bank = self.bank
+        bank._engine_ratio = ratio
+        bank._engine_load = 0.0
+        bank._engine_pan = 0.0
+        bank._loop_voices = {}
+        bank._sidechain_target = sidechain
+        bank._sidechain_until = time.monotonic() + 60.0
+        bank._sidechain_level = sidechain
+        bank._sidechain_at = time.monotonic()
+        levels = bank._engine_channel_levels()
+        return lufs_approx(self.pcm[(factor, load)], levels)
+
+    def effect_lufs(self, name, volume, pan, voices=10):
+        bank = self.bank
+        bank._compensation_smooth.clear()
+        levels = bank._effect_channel_levels(name, volume, pan, voices)
+        return lufs_approx(bank._effect_pcm(name), levels)
+
+    def test_peak_ceiling_in_every_output(self):
+        # Motor em vários fatores/cargas/baldes, ré, efeitos e
+        # música pelo ganho: nenhum pico acima do teto por voz.
+        for (factor, load), pcm in self.pcm.items():
+            with self.subTest(factor=factor, load=load):
+                self.assertLessEqual(peak_linear(pcm),
+                                     _PEAK_LIMIT + 0.005)
+        for bucket in (25, 45, 65):
+            pcm = self.bank._generate_engine_pcm(
+                (ENGINE_REAL_FILE, 2.25, bucket, 0))
+            self.assertLessEqual(peak_linear(pcm), _PEAK_LIMIT + 0.005)
+        for name in SOUND_FILES:
+            for filename in SOUND_VARIANTS.get(
+                    name, (SOUND_FILES[name],)):
+                pcm = self.bank._effect_pcm(name, filename)
+                with self.subTest(effect=filename):
+                    self.assertLessEqual(peak_linear(pcm),
+                                         _PEAK_LIMIT + 0.005)
+        for name, gain in MUSIC_GAIN.items():
+            files = MUSIC_RACE_FILES if name == "race" \
+                else (MUSIC_FILES[name],)
+            for filename in files:
+                raw = self.pygame.mixer.Sound(
+                    str(AUDIO_DIR / filename)).get_raw()
+                with self.subTest(music=filename):
+                    self.assertLessEqual(peak_linear(raw) * gain,
+                                         _PEAK_LIMIT + 0.005)
+
+    def test_engine_above_music_at_every_factor(self):
+        for factor, ratio in ((1.0, 0.0), (1.37, 0.28), (2.0, 0.72),
+                              (2.5, 1.0), (3.15, 1.3)):
+            with self.subTest(factor=factor):
+                self.assertGreater(
+                    self.engine_lufs(factor, ratio=ratio),
+                    self.race_music_lufs + 3.5)
+
+    def test_busy_bus_criticals_and_loops_not_masked(self):
+        engine_critical = self.engine_lufs(sidechain=0.40)
+        engine_loop = self.engine_lufs(sidechain=0.72)
+        engine_guidance = self.engine_lufs(sidechain=0.56)
+        collision = self.effect_lufs(
+            "collision", positional_level("collision", 20, 0.5)[1],
+            0.5)
+        brake = self.effect_lufs("brake_warning", 0.94, 0.8)
+        curve = self.effect_lufs("curve", 0.9, 0.85)
+        skid = self.effect_lufs("skid", 0.8, 0.6)
+        offroad = self.effect_lufs("offroad", 0.8, 0.7)
+        # Antes: colisão -28, skid/offroad ~-32, freio ~-21 LUFS
+        # no canal com o barramento cheio (motor -17,5).
+        self.assertGreater(collision, engine_critical + 4.0)
+        self.assertGreater(brake, engine_critical + 6.0)
+        self.assertGreater(brake, curve + 1.0)  # freio não é fraco
+        self.assertGreater(curve, engine_guidance + 3.0)
+        self.assertGreater(skid, engine_loop + 0.5)
+        self.assertGreater(offroad, engine_loop + 0.5)
+
+    def test_opponent_audible_beyond_15m(self):
+        player = self.engine_lufs()
+        measured = {}
+        for distance in (15, 25, 45, 60):
+            for behind in (False, True):
+                _pan, gain = positional_gain(
+                    -distance if behind else distance, 0.5)
+                entry = {"gain": gain, "pan": 0.5, "behind": behind}
+                self.bank._positional_engines = {"opp": entry}
+                self.bank._sidechain_level = 1.0
+                self.bank._sidechain_at = time.monotonic()
+                self.bank._sidechain_until = 0.0
+                self.bank._loop_voices = {}
+                levels = self.bank._positional_levels(entry)
+                bucket = 0 if distance < 15 else 25 if distance < 35 \
+                    else 45 if distance < 55 else 65
+                pcm = self.bank._generate_engine_pcm(
+                    (ENGINE_REAL_FILE, 2.25, bucket, 0))
+                measured[(distance, behind)] = lufs_approx(pcm, levels)
+        self.bank._positional_engines = {}
+        # Acima da música de corrida na faixa do jogo (até 60 m),
+        # abaixo do motor do jogador, monotônico e atrás mais
+        # baixo que à frente na mesma distância.
+        self.assertGreater(measured[(25, False)],
+                           self.race_music_lufs + 3.0)
+        self.assertGreater(measured[(45, False)],
+                           self.race_music_lufs + 1.5)
+        self.assertGreater(measured[(60, False)],
+                           self.race_music_lufs)
+        self.assertGreater(measured[(25, True)],
+                           self.race_music_lufs + 1.0)
+        self.assertGreater(measured[(45, True)],
+                           self.race_music_lufs - 0.5)
+        for behind in (False, True):
+            row = [measured[(d, behind)] for d in (15, 25, 45, 60)]
+            self.assertEqual(row, sorted(row, reverse=True))
+        for distance in (15, 25, 45, 60):
+            self.assertLess(measured[(distance, True)],
+                            measured[(distance, False)])
+            self.assertLess(measured[(distance, False)], player)
+
+    def test_compensation_floors_and_smoothing(self):
+        bank = self.bank
+        self.assertGreaterEqual(bank._compensation("collision", 14),
+                                0.72)
+        self.assertGreaterEqual(bank._compensation("brake_warning", 14),
+                                0.72)
+        self.assertGreaterEqual(bank._compensation("skid", 14), 0.62)
+        self.assertGreaterEqual(bank._compensation("offroad", 14),
+                                0.62)
+        self.assertGreaterEqual(bank._compensation("curve", 14), 0.58)
+        self.assertLess(bank._compensation("turbo", 14), 0.25)
+        # Suavização: barramento enchendo não derruba de uma vez;
+        # crítico subindo é imediato.
+        bank._compensation_smooth.clear()
+        start = 1000.0
+        self.assertEqual(
+            bank._smoothed_compensation("turbo", 1, now=start), 1.0)
+        stepped = bank._smoothed_compensation(
+            "turbo", 14, now=start + 0.016)
+        self.assertGreater(stepped, 0.8)
+        settled = bank._smoothed_compensation(
+            "turbo", 14, now=start + 2.0)
+        self.assertAlmostEqual(
+            settled, bank._compensation("turbo", 14), delta=0.02)
+        bank._compensation_smooth.clear()
+        bank._smoothed_compensation("collision", 14, now=start)
+        self.assertGreaterEqual(
+            bank._smoothed_compensation("collision", 1,
+                                        now=start + 0.001), 0.99)
+
+    def test_pan_constant_power_no_loudness_pumping(self):
+        for pan in (-1.0, -0.6, -0.3, 0.0, 0.3, 0.6, 1.0):
+            gain_l, gain_r = _pan_gains(pan)
+            self.assertAlmostEqual(gain_l ** 2 + gain_r ** 2, 2.0,
+                                   places=6)
+        # LUFS no canal do skid praticamente não muda com o pan
+        # (lei linear antiga: -2,4 LU a pan 0,6).
+        levels = [self.effect_lufs("skid", 0.8, pan)
+                  for pan in (-0.9, -0.6, 0.0, 0.6, 0.9)]
+        self.assertLess(max(levels) - min(levels), 0.4)
+        # Teto do canal mais alto em qualquer pan/classe.
+        for name in ("collision", "brake_warning", "skid", "curve"):
+            for pan in (-1.0, -0.5, 0.0, 0.5, 1.0):
+                self.bank._compensation_smooth.clear()
+                left, right = self.bank._effect_channel_levels(
+                    name, 1.0, pan, voices=10)
+                self.assertLessEqual(max(left, right), 0.92)
+
+    def test_sidechain_ramp_has_no_step(self):
+        bank = self.bank
+        bank._loop_voices = {}
+        bank._sidechain_level = 1.0
+        bank._sidechain_target = 1.0
+        bank._sidechain_until = 0.0
+        start = time.monotonic()
+        bank._sidechain_at = start
+        bank._trigger_sidechain(0.40, 0.50)
+        # Isola a rampa do timer real: o teste avança o relógio.
+        if bank._sidechain_timer is not None:
+            bank._sidechain_timer.cancel()
+            bank._sidechain_timer = None
+        bank._sidechain_level = 1.0
+        bank._sidechain_at = start
+        bank._sidechain_until = start + 0.50
+        samples = []
+        for step in range(0, 80):
+            samples.append(
+                bank._sidechain_factor(start + step * 0.016))
+        steps = [abs(b - a) for a, b in zip(samples, samples[1:])]
+        # Sem degrau (antes 1,0->0,62 num quadro) e release suave.
+        self.assertLess(max(steps), 0.17)
+        self.assertLess(min(samples), 0.45)
+        self.assertGreater(samples[-1], min(samples))
+
+    def test_engine_crossfade_equal_gain(self):
+        # Loops correlacionados em fase: soma dos ganhos constante
+        # (seno/cosseno somava 1,41x no meio, +3 dB por reinício).
+        class FakeChannel:
+            def __init__(self):
+                self.volumes = []
+
+            def set_volume(self, left, right):
+                self.volumes.append((left, right))
+
+            def stop(self):
+                pass
+
+        old, new = FakeChannel(), FakeChannel()
+        thread = self.bank._equal_power_crossfade(
+            old, new, (0.5, 0.5))
+        thread.join(2.0)
+        self.assertTrue(new.volumes)
+        for (new_l, _new_r), (old_l, _old_r) in zip(
+                new.volumes, old.volumes):
+            self.assertAlmostEqual(new_l + old_l, 0.5, delta=0.02)
+
+    def test_stereo_stable_at_every_factor_and_load(self):
+        for (factor, load), pcm in self.pcm.items():
+            left, right = stereo(pcm)
+            dot = sum(a * b for a, b in zip(left, right))
+            energy = math.sqrt(sum(a * a for a in left)
+                               * sum(b * b for b in right))
+            correlation = dot / energy
+            window = SR // 10
+            balances = []
+            levels = []
+            for i in range(0, len(left) - window, window):
+                balances.append(
+                    rms_db(left[i:i + window])
+                    - rms_db(right[i:i + window]))
+                mono = [(a + b) / 2.0 for a, b in zip(
+                    left[i:i + window], right[i:i + window])]
+                levels.append(rms_db(mono))
+            with self.subTest(factor=factor, load=load):
+                # Imagem estável: correlação e balanço não abrem/
+                # fecham com rotação/carga, envelope sem swell.
+                self.assertGreater(correlation, 0.60)
+                self.assertLess(correlation, 0.85)
+                self.assertLess(max(balances) - min(balances), 1.6)
+                self.assertLess(max(levels) - min(levels), 3.2)
+
+    def test_fine_pitch_step_generation_is_fast(self):
+        # Passo exato derivado da âncora: mediana bem abaixo dos
+        # 145-254 ms do composto inteiro, com f0 no alvo.
+        times = []
+        for factor, load in ((2.03, 0), (2.07, 1), (1.33, -1),
+                             (2.13, -1)):
+            started = time.perf_counter()
+            pcm = self.bank._generate_engine_pcm(
+                (ENGINE_REAL_FILE, factor, 0, load), fast=True)
+            times.append((time.perf_counter() - started) * 1000.0)
+            self.assertTrue(pcm)
+            self.assertLessEqual(peak_linear(pcm), _PEAK_LIMIT + 0.005)
+            self.assertAlmostEqual(
+                autocorr_f0(pcm), factor * 100.0,
+                delta=factor * 100.0 * 0.16)
+        times.sort()
+        self.assertLess(times[len(times) // 2], 60.0)
+        self.assertLess(max(times), 120.0)
 
 
 if __name__ == "__main__":

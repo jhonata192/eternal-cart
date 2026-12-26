@@ -78,26 +78,34 @@ class PanPcmTest(unittest.TestCase):
         self.assertEqual(pan_pcm(self.pcm, 0.0), self.pcm)
 
     def test_full_left_silences_right_channel(self):
+        # Potência constante: lado forte sobe sqrt(2) (centro vale
+        # 1,1) para o LUFS total não cair ~3 LU fora do centro.
         left, right = stereo_samples(pan_pcm(self.pcm, -1.0))
-        self.assertEqual(left, self.left)  # canal esquerdo intacto
+        self.assertAlmostEqual(
+            rms(left), rms(self.left) * math.sqrt(2.0), delta=2.0)
         self.assertTrue(all(v == 0 for v in right))
-        self.assertGreater(rms(left), 0)
         self.assertEqual(rms(right), 0.0)
 
     def test_full_right_silences_left_channel(self):
         left, right = stereo_samples(pan_pcm(self.pcm, 1.0))
-        self.assertEqual(right, self.right)  # canal direito intacto
+        self.assertAlmostEqual(
+            rms(right), rms(self.right) * math.sqrt(2.0), delta=2.0)
         self.assertTrue(all(v == 0 for v in left))
-        self.assertGreater(rms(right), 0)
         self.assertEqual(rms(left), 0.0)
 
     def test_partial_pan_attenuates_opposite_channel(self):
+        # Lei seno/cosseno: pan 0,5 -> ganhos (0,54, 1,31).
         left, right = stereo_samples(pan_pcm(self.pcm, -0.5))
-        self.assertAlmostEqual(rms(right), rms(self.right) / 2.0, delta=2.0)
-        self.assertAlmostEqual(rms(left), rms(self.left), delta=2.0)
+        self.assertAlmostEqual(rms(right), rms(self.right) * 0.541,
+                               delta=2.0)
+        self.assertAlmostEqual(rms(left), rms(self.left) * 1.307,
+                               delta=5.0)
         left, right = stereo_samples(pan_pcm(self.pcm, 0.5))
-        self.assertAlmostEqual(rms(left), rms(self.left) / 2.0, delta=2.0)
-        self.assertAlmostEqual(rms(right), rms(self.right), delta=2.0)
+        self.assertAlmostEqual(rms(left), rms(self.left) * 0.541,
+                               delta=2.0)
+        self.assertAlmostEqual(rms(right), rms(self.right) * 1.307,
+                               delta=5.0)
+
 
     def test_pan_is_clamped_and_size_preserved(self):
         self.assertEqual(pan_pcm(self.pcm, 5.0), pan_pcm(self.pcm, 1.0))
@@ -615,9 +623,13 @@ class PositionalLevelTest(unittest.TestCase):
     def test_generic_sounds_keep_plain_positional_gain(self):
         from kart_acessivel.audio import positional_gain, positional_level
 
-        for name in ("curve", "collision", "turbo"):
+        for name in ("curve", "turbo"):
             self.assertEqual(positional_level(name, 20, 0.8),
                              positional_gain(20, 0.8))
+        # Colisão é alerta crítico: lei comprimida, audível a 20 m
+        # (na lei genérica media -28 LUFS no canal, mascarada).
+        self.assertGreater(positional_level("collision", 20, 0.8)[1],
+                           positional_gain(20, 0.8)[1] * 1.4)
         self.assertEqual(positional_gain(100, 0.0)[1], 0.0)
         self.assertGreater(positional_gain(60, 0.0)[1], 0.0)
 
@@ -857,7 +869,7 @@ class ReverseGridAndPcmThreadingTest(unittest.TestCase):
         release = threading.Event()
         calls = []
 
-        def slow_generate(key):
+        def slow_generate(key, fast=False):
             calls.append(key)
             release.wait(2.0)
             return b"pcm"
@@ -1531,8 +1543,10 @@ class StudioRejudgment65Test(unittest.TestCase):
         applied = [c.volumes[-1] for c in channels.values() if c.volumes]
         self.assertTrue(applied)
         for left, right in applied:
-            # Compensação com várias vozes: nada volta a 1.0 no ducking.
-            self.assertLess(max(left, right), 0.75)
+            # Crítico/loop de estado têm piso de compensação (não
+            # somem com o barramento cheio), mas o canal mais alto
+            # respeita o teto de 0,92 do pan de potência constante.
+            self.assertLessEqual(max(left, right), 0.92)
         # Lateralidade preservada: algum canal bem mais alto à direita.
         self.assertTrue(any(r > l * 2 for l, r in applied))
 
@@ -1705,7 +1719,8 @@ class StudioRejudgment75Test(unittest.TestCase):
         from kart_acessivel.audio import _PCM_PENDING
         bank = self.make_bank()
         calls = []
-        bank._generate_engine_pcm = lambda key: calls.append(key)
+        bank._generate_engine_pcm = \
+            lambda key, fast=False: calls.append(key)
         stale = ("engine_real_loop.ogg", 0.50, 25, 0)
         wanted = ("engine_real_loop.ogg", 0.90, 25, 0)
         bank._engine_wanted["opp"] = wanted
