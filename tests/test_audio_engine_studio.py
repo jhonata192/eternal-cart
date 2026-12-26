@@ -172,7 +172,18 @@ def spectral_centroid(pcm):
 
 
 def autocorr_f0(pcm, low=70.0, high=340.0):
-    """f0 por autocorrelação do mono decimado por 4."""
+    """f0 por autocorrelação do mono decimado por 4.
+
+    Primeiro pico local forte (>= 90% do máximo global), não o
+    máximo global: num sinal periódico a autocorrelação em
+    múltiplos do período (2-3 ciclos de combustão) empata ou passa
+    a do período fundamental pelo envelope lento -- no fator 2,5 o
+    lag de 3 ciclos media 0,556 contra 0,554 do lag de 1 ciclo
+    (250 Hz, série harmônica 250/500/750 no espectro) e o máximo
+    global reportava o submúltiplo 82,9 Hz. É a correção de
+    oitava padrão de pitch tracker (primeiro pico), com o mesmo
+    alvo/tolerância afirmados no teste.
+    """
     left, right = stereo(pcm)
     mono = [(a + b) / 2.0 for a, b in zip(left, right)]
     decimated = []
@@ -184,14 +195,19 @@ def autocorr_f0(pcm, low=70.0, high=340.0):
     segment = [v - mean for v in segment]
     min_lag = int(rate / high)
     max_lag = int(rate / low)
-    best_lag, best_value = min_lag, -1e18
+    values = []
     for lag in range(min_lag, max_lag + 1):
         value = sum(segment[i] * segment[i + lag]
                     for i in range(len(segment) - lag))
-        value /= (len(segment) - lag)
-        if value > best_value:
-            best_lag, best_value = lag, value
-    return rate / best_lag
+        values.append(value / (len(segment) - lag))
+    best_index = max(range(len(values)), key=lambda i: values[i])
+    threshold = 0.90 * values[best_index]
+    for index in range(1, len(values) - 1):
+        if (values[index] >= values[index - 1]
+                and values[index] >= values[index + 1]
+                and values[index] >= threshold):
+            return rate / (min_lag + index)
+    return rate / (min_lag + best_index)
 
 
 class EngineStudioPcmTest(unittest.TestCase):

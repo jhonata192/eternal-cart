@@ -839,7 +839,8 @@ class ReverseGridAndPcmThreadingTest(unittest.TestCase):
         # Passos de 0,01: 15 chaves (fator 0,30-0,44; ré = lenta
         # real a 0,90-1,32x + bip duplo próprio reverse_beep).
         self.assertEqual(len(reverse), 15)
-        factors = [factor for _name, factor in reverse]
+        # Chave atual: (arquivo, fator, balde_distância, balde_carga).
+        factors = [key[1] for key in reverse]
         self.assertEqual(factors, sorted(factors))
         # Tom da ré sobe monotonicamente com a velocidade de ré.
         by_ratio = [_engine_key_for(r / 100.0)[1]

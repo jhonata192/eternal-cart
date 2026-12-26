@@ -4819,9 +4819,13 @@ class SoundBank:
                         # Timbre da carga: shelf de presença abre
                         # sob carga e fecha no overrun (que ainda
                         # perde topo no passa-baixas). Antes a
-                        # carga era só +0,65 dB de volume.
+                        # carga era só +0,65 dB de volume. Amount
+                        # 0,85 (não 0,50): com 0,50 o centroide
+                        # espectral sob carga subia só 4,98% sobre
+                        # o neutro no fator 2,0 -- margem nula,
+                        # timbre quase igual ao neutro.
                         if load_bucket > 0:
-                            pcm = _presence_shelf_pcm(pcm, 0.50)
+                            pcm = _presence_shelf_pcm(pcm, 0.85)
                         elif load_bucket < 0:
                             pcm = _presence_shelf_pcm(pcm, -0.30)
                             pcm = _lowpass_pcm(pcm, 2800.0)
