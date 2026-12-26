@@ -657,6 +657,45 @@ turbo, tecla de uso ou onde pegar item). Prints de avaliação em
   HUD; item; Serra; Farol), gerados do jogo real por
   `tools/gerar_prints_v14.py`.
 
+## 11c. Design v15 (correção da reprovação 6,1/10)
+
+- Noite de corrida unificada: menu, hero e as três pistas são
+  marinho/ciano/dourado sob refletor e lua. Vale do Eco ciano,
+  Serra da Neblina roxa com neve e neblina, Circuito do Farol
+  costeiro com mar escuro, reflexo da lua e feixe do farol.
+  Luzes de borda neon na pista, refletores, banners e
+  arquibancada com público são a arte de cenário de cada pista.
+- Antialiasing SSAA na cena 3D: medium ~1,0x efetivo, high
+  1,6x com smoothscale (teto de buffer de 2048 px); o auto
+  preserva a resolução efetiva ao trocar de degrau.
+- Identidade fixa por piloto (`art.PILOT_IDENTITIES`): Luna
+  vermelha placa 2, Theo laranja placa 3, Mia roxa 4, Rafa
+  verde 5, Ivy rosa 6, Nico amarelo 7, Bia turquesa 8, Otto
+  branco 9 — mesma cor no menu, hero, corrida, lobby e
+  classificação, online inclusive (cor por id, nunca pela
+  ordem do snapshot ou pela posição). O jogador não tem
+  número: placa marinho com estrela dourada, para o "1" não
+  ser lido como posição. Oponentes têm macacão, banda do
+  capacete, faixa da asa, lanterna e faixa do pneu saturados
+  na cor do piloto em todos os LODs.
+- HUD com semântica: barra "VELOCIDADE" com marcas 0/turbo e
+  zona de turbo dourada; "PROGRESSO DA CORRIDA" com percentual
+  e marcas de volta. Contagem é semáforo + número sobre véu
+  translúcido (grade e pista visíveis). Item vazio é chip
+  compacto que não tapa oponentes; com item, painel completo.
+- Menu cheio: ícones por item e cartões das três pistas com
+  céu noturno e selo da pista salva. Primeira tela explica sem
+  contradição quem lê a tela (leitor do jogador ou voz do
+  jogo) e quando a voz entra.
+- Caixas de item legíveis: cubo marinho com moldura dourada,
+  núcleo ciano, "?" branca nas faces, brilho no chão e
+  overlay com disco escuro, anel dourado e halo.
+- Prints em `prints-v15/` (15 arquivos, qualidade high/SSAA,
+  semente fixa), gerados do jogo real por
+  `tools/gerar_prints_v15.py`. Testes em
+  `tests/test_design_v15.py`.
+
+
 ## 12. Originalidade
 
 A identidade do Eternal Cart é original deste projeto: nome, símbolo,
