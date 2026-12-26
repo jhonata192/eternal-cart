@@ -826,33 +826,49 @@ def _paint_pattern(b, color_index, lod):
 
 
 def _helmet_pattern(b, color_index, outline, lod, band_color=None):
-    """Desenho do capacete: faixa(s) + banda traseira por piloto."""
+    """Desenho do capacete: o MESMO do menu/hero (v16).
+
+    No menu o capacete e claro com uma faixa central larga na cor
+    do piloto; na corrida da v15 ele virava uma bola branca com
+    uma bandinha fina — kart da corrida nao parecia o do menu.
+    Agora a faixa central desce pelas costas do capacete (segmentos
+    seguindo a esfera, visiveis de tras, que e o que a camera ve),
+    continua no topo e a banda traseira ficou mais alta.
+    """
     index = color_index % 10
     if band_color is None:
         band_color = _PATTERN_COLORS[index]
     # Banda em volta da parte de trás do capacete (quads tangentes).
-    count = (5, 4, 2)[lod]
+    count = (5, 3, 2)[lod]  # orcamento de faces do LOD1 (v16)
     for i in range(count):
         angle = math.pi + (i - (count - 1) / 2) * 0.52  # em torno de -Z
         cx = math.sin(angle) * 0.335
         cz = -0.56 + math.cos(angle) * 0.365
         # Quad vertical tangente: largura ao longo da tangente.
         tx, tz = math.cos(angle), -math.sin(angle)
-        hw, hh = 0.11, 0.09
-        y = 1.38
+        hw, hh = 0.12, 0.11
+        y = 1.36
         points = [(cx - tx * hw, y - hh, cz - tz * hw),
                   (cx - tx * hw, y + hh, cz - tz * hw),
                   (cx + tx * hw, y + hh, cz + tz * hw),
                   (cx + tx * hw, y - hh, cz + tz * hw)]
         b.quad(points, band_color, "capacete-padrao")
-    # Faixa(s) no topo: posição/quantidade variam com o piloto.
+    # Faixa central larga descendo as costas (assinatura do menu).
+    stripes = 2 if index in (4, 7) else 1
+    offsets = (-0.105, 0.105) if stripes == 2 else (0.0,)
+    stripe_w = 0.115 if stripes == 2 else 0.19
+    segments = ((1.22, 0.20), (1.42, 0.20), (1.61, 0.18)) \
+        if lod == 0 else ((1.27, 0.30), (1.57, 0.26))
+    for x in offsets:
+        for cy, height in segments:
+            dy = cy - 1.42
+            rz = 0.3675 * math.sqrt(max(0.05, 1.0 - (dy / 0.357) ** 2))
+            _quad_rear(b, x, cy, -0.56 - rz - 0.016, stripe_w, height,
+                       band_color, "capacete-padrao")
+    # A faixa continua pelo topo, na mesma largura.
     if lod < 2:
-        stripes = 2 if index in (4, 7) else 1
-        for i in range(stripes):
-            x = (i - (stripes - 1) / 2) * 0.2
-            if index == 6:
-                x = 0.14
-            b.box((x, 1.765, -0.56), (0.15, 0.06, 0.58),
+        for x in offsets:
+            b.box((x, 1.765, -0.56), (stripe_w, 0.06, 0.58),
                   band_color, "capacete-padrao")
 
 
@@ -3253,9 +3269,11 @@ class Renderer3D:
                 font = self._font(pygame, font_size)
                 if font is None:
                     continue
-                pos = kart.get("position")
-                text_label = (f"{pos}º {kart['name']}" if pos
-                              else kart["name"])[:20]
+                # v16: plaquinha so com o nome. O ordinal ja esta
+                # no painel de classificacao e o numero do kart na
+                # placa traseira — tres numeros por oponente era
+                # duplicacao (e ordinal x numero se confundiam).
+                text_label = str(kart["name"])[:20]
                 label_key = (text_label, font_size)
                 label = self._font_cache.get(label_key)
                 if label is None:

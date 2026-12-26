@@ -73,5 +73,37 @@ class GameV16Test(unittest.TestCase):
         self.assertNotIn("cy = 250", source)
 
 
+class KartIdentityV16Test(unittest.TestCase):
+    def test_helmet_stripe_like_menu_all_lods(self):
+        # Faixa central larga descendo as costas do capacete,
+        # como no hero do menu — nao bola branca com bandinha.
+        for color_index in range(9):
+            for lod in range(3):
+                mesh = render3d.build_kart_mesh(
+                    color_index=color_index, lod=lod)
+                rear = [mesh.vertices[i] for face in mesh.faces
+                        if face.material == "capacete-padrao"
+                        for i in face.indices
+                        if mesh.vertices[i][2] < -0.85]
+                self.assertTrue(rear, (color_index, lod))
+                ys = [v[1] for v in rear]
+                xs = [v[0] for v in rear]
+                self.assertGreaterEqual(max(ys) - min(ys), 0.4,
+                                        (color_index, lod))
+                self.assertGreaterEqual(max(xs) - min(xs), 0.15,
+                                        (color_index, lod))
+
+    def test_no_duplicated_numbers(self):
+        # Numero de placa unico por piloto; plaquinha sem ordinal
+        # (ordinal so no painel de classificacao do HUD).
+        numbers = [p["number"] for p in art.PILOT_IDENTITIES
+                   if p["number"] is not None]
+        self.assertEqual(len(numbers), len(set(numbers)))
+        import inspect
+        source = inspect.getsource(
+            render3d.Renderer3D._draw_overlays)
+        self.assertNotIn("º {kart", source)
+
+
 if __name__ == "__main__":
     unittest.main()
