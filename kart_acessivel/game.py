@@ -5892,7 +5892,10 @@ class Game:
         reverse = view["speed"] < -0.5
         kmh = int(round(abs(view["speed"]) * 3.6))
         scale = float(getattr(self, "ui_scale", 1.0) or 1.0)
-        bar_h = int(96 * scale)
+        # v14 hierarquia: posicao e velocidade sao o primario;
+        # volta/tempo secundarios, sem rotulos redundantes
+        # (TEMPO, nome da pista) competindo na mesma faixa.
+        bar_h = int(84 * scale)
         bar = pygame.Surface((width, bar_h), pygame.SRCALPHA)
         bar.fill((0, 0, 0, 255) if self._hc() else (8, 10, 28, 248))
         self.screen.blit(bar, (0, 0))
@@ -5915,19 +5918,15 @@ class Game:
         self._draw_text(f"Volta {lap}/{total_laps}", 10, self.font_medium,
                         (255, 255, 255), x=lap_x)
         last_lap = lap >= total_laps and view["race_state"] == "racing"
-        self._draw_text("ÚLTIMA VOLTA!" if last_lap else
-                        self._fit_text(str(view["track"].name),
-                                       self.font_tiny, 230),
-                        bar_h - 40, self.font_tiny,
-                        (255, 150, 110) if last_lap else (205, 218, 240),
-                        x=lap_x)
+        if last_lap:
+            self._draw_text("ÚLTIMA VOLTA!", bar_h - 36, self.font_tiny,
+                            (255, 150, 110), x=lap_x)
         # Tempo no centro.
         minutes, seconds = divmod(int(view["time"]), 60)
         tenths = int((view["time"] - int(view["time"])) * 10)
-        self._text_center(f"{minutes}:{seconds:02d}.{tenths}", 12,
-                          self.font_big, (255, 255, 255), shadow=False)
-        self._text_center("TEMPO", bar_h - 38, self.font_tiny,
-                          (205, 218, 240), shadow=False)
+        self._text_center(f"{minutes}:{seconds:02d}.{tenths}", 22,
+                          self.font_medium, (205, 218, 240),
+                          shadow=False)
         # Velocidade à direita, com barrinha e selo de ré.
         speed_text = f"{kmh}"
         surface = pos_font.render(speed_text, True, (255, 255, 255))
@@ -5956,17 +5955,20 @@ class Game:
                               (255, 255, 255), x=seal[0] + seal_w // 2,
                               shadow=False)
         # Barra de progresso da corrida (minimapa linear) com os karts.
-        bar_x, bar_y, bar_w = 26, bar_h + 14, width - 52
-        self._panel((bar_x - 8, bar_y - 6, bar_w + 16, 34), alpha=248,
-                    radius=14, border=None)
-        pygame.draw.rect(self.screen, (45, 50, 70), (bar_x, bar_y, bar_w, 14),
-                         border_radius=7)
+        # Progresso colado na faixa superior (v14): sem painel
+        # proprio roubando uma fileira inteira da cena.
+        bar_x, bar_y, bar_w = 26, bar_h + 8, width - 52
+        pygame.draw.rect(self.screen, (10, 14, 36),
+                         (bar_x - 6, bar_y - 5, bar_w + 12, 20),
+                         border_radius=10)
+        pygame.draw.rect(self.screen, (45, 50, 70), (bar_x, bar_y, bar_w, 10),
+                         border_radius=5)
         for lap_index in range(1, total_laps):
             x = bar_x + bar_w * lap_index / total_laps
             pygame.draw.line(self.screen, (200, 205, 220), (x, bar_y - 3),
-                             (x, bar_y + 17), 2)
+                             (x, bar_y + 12), 2)
         pygame.draw.rect(self.screen, (245, 245, 245),
-                         (bar_x + bar_w - 4, bar_y - 3, 4, 20))
+                         (bar_x + bar_w - 4, bar_y - 2, 4, 14))
         total_distance = max(1.0, view["total_distance"])
         # Marcadores presos dentro da barra (v13): na largada o
         # ponto do jogador vazava pela borda esquerda do painel.
@@ -5978,16 +5980,16 @@ class Game:
             ratio = max(0.0, min(1.0, opponent["distance"] / total_distance))
             color = KART_COLORS[opponent["color_index"] % len(KART_COLORS)]
             pygame.draw.circle(self.screen, color,
-                               (_bar_px(ratio), bar_y + 7), 7)
+                               (_bar_px(ratio), bar_y + 5), 6)
             pygame.draw.circle(self.screen, (15, 15, 22),
-                               (_bar_px(ratio), bar_y + 7), 7, 2)
+                               (_bar_px(ratio), bar_y + 5), 6, 2)
         ratio = max(0.0, min(1.0, view["distance"] / total_distance))
         px = _bar_px(ratio)
         pygame.draw.polygon(self.screen, (255, 220, 70), [
-            (px, bar_y - 8), (px - 8, bar_y - 20), (px + 8, bar_y - 20)])
-        pygame.draw.circle(self.screen, KART_COLORS[0], (px, bar_y + 7), 10)
-        pygame.draw.circle(self.screen, (255, 255, 255), (px, bar_y + 7),
-                           10, 3)
+            (px, bar_y - 6), (px - 7, bar_y - 16), (px + 7, bar_y - 16)])
+        pygame.draw.circle(self.screen, KART_COLORS[0], (px, bar_y + 5), 8)
+        pygame.draw.circle(self.screen, (255, 255, 255), (px, bar_y + 5),
+                           8, 3)
         # Classificação ao vivo: posições da fonte única (B3), painel
         # opaco e escalável com a interface (B4/B6).
         standings = [(position or total_karts, "Você", 0, True)]
@@ -5996,16 +5998,23 @@ class Game:
                               opponent["name"], opponent["color_index"],
                               False))
         standings.sort(key=lambda entry: entry[0])
-        panel_y = bar_y + 34
+        # v14: so a janela em volta do jogador (quem esta a
+        # frente, voce, quem vem atras) — a tabela inteira de 8
+        # linhas tapava a pista e repetia a posicao gigante.
+        player_idx = next((i for i, e in enumerate(standings)
+                           if e[3]), 0)
+        start = max(0, min(player_idx - 1, len(standings) - 4))
+        standings = standings[start:start + 4]
+        panel_y = bar_y + 26
         panel_w = int(204 * scale)
         row_h = self.font_tiny.get_height() + 7
-        panel_h = 42 + row_h * min(len(standings), 8)
+        panel_h = 42 + row_h * len(standings)
         self._panel((16, panel_y, panel_w, panel_h), alpha=248, radius=16,
                     border=None)
-        self._draw_text("CLASSIFICAÇÃO", panel_y + 8, self.font_tiny,
+        self._draw_text("POSIÇÕES", panel_y + 8, self.font_tiny,
                         (255, 220, 120), x=30)
         y = panel_y + 42
-        for pos, name, color_index, is_player in standings[:8]:
+        for pos, name, color_index, is_player in standings:
             if is_player:
                 # Linha do jogador com fundo próprio (v13): achar-se
                 # na classificação sem depender só da cor do texto.
@@ -6028,7 +6037,7 @@ class Game:
         # Item: nome e TURBO/ESCUDO dentro do painel, nunca sobre a
         # grama (B5).
         item_w = int(148 * scale)
-        item_h = int(132 * scale) + 56  # folga p/ linha de status (v13)
+        item_h = int(178 * scale)  # compacto v14, status incluso
         item_x = width - 16 - item_w
         self._panel((item_x, panel_y, item_w, item_h), alpha=248,
                     radius=18,
@@ -6036,7 +6045,7 @@ class Game:
         item_cx = item_x + item_w // 2
         self._text_center("ITEM", panel_y + 8, self.font_tiny,
                           (255, 220, 120), x=item_cx, shadow=False)
-        icon_size = int(62 * scale)
+        icon_size = int(52 * scale)
         self._draw_item_icon(view.get("item"), item_cx,
                              panel_y + 44 + icon_size // 2, icon_size)
         item_label_y = panel_y + 50 + icon_size
@@ -6059,7 +6068,7 @@ class Game:
         elif view.get("item"):
             status, status_color = "Espaço: usar", (255, 235, 150)
         else:
-            status, status_color = "caixas na pista", (160, 178, 205)
+            status, status_color = "pegue na caixa", (160, 178, 205)
         self._text_center(
             self._fit_text(status, self.font_tiny, item_w - 16),
             item_label_y + 36, self.font_tiny, status_color,
