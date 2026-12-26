@@ -600,7 +600,7 @@ def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True,
         # trás, o pneu era um bloco preto sem leitura; a faixa no
         # acento do piloto (dourada no jogador) quebra o bloco e
         # separa a roda do asfalto sem depender só de luminância.
-        b.cylinder((0, 0, 0), radius * 1.012, width * 0.30, accent,
+        b.cylinder((0, 0, 0), radius * 1.012, width * 0.14, accent,
                    "pneu-faixa", axis=(1, 0, 0), segments=segments,
                    phase=phase, caps=False)
     if lod >= 2:
@@ -695,15 +695,17 @@ def _number_plate(b, number, outline, lod):
     """Placa traseira branca com contorno e número legível de trás."""
     # Contorno maior ATRÁS da placa (z maior = para dentro do kart);
     # a placa branca e os dígitos ficam à frente dela (z menor).
-    b.box((0, 0.74, -1.315), (0.52, 0.42, 0.04), outline, "contorno")
-    b.box((0, 0.74, -1.345), (0.44, 0.34, 0.04), _WHITE, "placa-numero")
+    # v14: placa discreta (0,32x0,26) — a branca gigante com "1"
+    # competia com a posicao do HUD e lia como o kart inteiro.
+    b.box((0, 0.74, -1.315), (0.38, 0.32, 0.04), outline, "contorno")
+    b.box((0, 0.74, -1.345), (0.32, 0.26, 0.04), _WHITE, "placa-numero")
     text = str(number)
     if len(text) == 1:
-        _digit_quads(b, text, 0.0, 0.74, -1.372, 0.2, 0.27, (16, 18, 28))
+        _digit_quads(b, text, 0.0, 0.74, -1.372, 0.14, 0.19, (16, 18, 28))
     else:
-        _digit_quads(b, text[0], -0.11, 0.74, -1.372, 0.16, 0.25,
+        _digit_quads(b, text[0], -0.08, 0.74, -1.372, 0.11, 0.18,
                      (16, 18, 28))
-        _digit_quads(b, text[1], 0.11, 0.74, -1.372, 0.16, 0.25,
+        _digit_quads(b, text[1], 0.08, 0.74, -1.372, 0.11, 0.18,
                      (16, 18, 28))
 
 
@@ -888,7 +890,7 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         b.box((0, 0.44, -0.08), (1.64, 0.4, 1.25), body, "carroceria")
         b.tapered_box((0, 0.58, -1.05), (1.02, 0.5), (0.86, 0.42), 0.48,
                       body, "carroceria")
-        b.box((0, 1.18, -1.22), (1.5, 0.08, 0.44), wing, "aerofolio",
+        b.box((0, 1.22, -1.22), (1.12, 0.07, 0.4), wing, "aerofolio",
               pitch=math.radians(-10))
         b.box((0, 0.96, -0.5), (0.56, 0.66, 0.36), suit, "macacao",
               pitch=math.radians(10))
@@ -916,11 +918,26 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         # Cockpit, banco e motor.
         b.box((0, 0.52, -0.38), (0.88, 0.44, 1.05), (16, 20, 44),
               "cockpit")
-        b.box((0, 0.82, -0.8), (0.74, 0.8, 0.16), _DARK, "banco",
+        # Banco mais baixo/estreito que os ombros (v14): o piloto
+        # aparece de tras, nao some atras de uma caixa.
+        b.box((0, 0.72, -0.8), (0.6, 0.6, 0.16), _DARK, "banco",
+              pitch=math.radians(14))
+        b.box((0, 1.0, -0.88), (0.34, 0.16, 0.1), _DARK, "apoio-cabeca",
               pitch=math.radians(14))
         b.tapered_box((0, 0.58, -1.05), (1.02, 0.5), (0.86, 0.42), 0.48,
                       body, "carroceria")
         _number_plate(b, number, outline, lod)
+        # Traseira com leitura mecanica (v14): grade do motor,
+        # lanterna e difusor, em vez de face plana da carroceria.
+        b.box((0, 0.52, -1.3), (0.78, 0.3, 0.04), (18, 22, 36),
+              "grade-motor")
+        b.box((0, 0.92, -1.3), (0.62, 0.07, 0.04), (235, 45, 55),
+              "lanterna")
+        for fin_x in (-0.3, -0.1, 0.1, 0.3):
+            b.box((fin_x, 0.3, -1.32), (0.05, 0.22, 0.18), _DARK,
+                  "difusor")
+        b.cylinder((0, 0.42, -0.84), 0.05, 1.6, _METAL, "eixo-traseiro",
+                   axis=(1, 0, 0), segments=6)
         for side in (-1, 1):  # escapamentos
             b.cylinder((side * 0.3, 0.46, -1.34), 0.075, 0.3, _METAL,
                        "escapamento", axis=(0, 0, 1),
@@ -929,20 +946,24 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         for side in (-1, 1):
             b.box((side * 0.4, 0.92, -1.2), (0.08, 0.42, 0.1),
                   _DARK, "suporte-aerofolio")
-            b.box((side * 0.74, 1.1, -1.22), (0.06, 0.36, 0.52),
-                  accent, "aerofolio-ponta")
-        b.box((0, 1.18, -1.22), (1.5, 0.08, 0.44), wing, "aerofolio",
+            # Ponta carbono com filete fino (v14): a ponta dourada
+            # alta virava moldura de caixa em volta do kart.
+            b.box((side * 0.57, 1.14, -1.22), (0.06, 0.26, 0.5),
+                  wing, "aerofolio-ponta")
+            b.box((side * 0.57, 1.26, -1.22), (0.07, 0.04, 0.5),
+                  accent, "aerofolio-filete")
+        b.box((0, 1.22, -1.22), (1.12, 0.07, 0.4), wing, "aerofolio",
               pitch=math.radians(-10))
         # Filete do acento na borda traseira do aerofólio: a asa
         # carbono ganha leitura de peça, não de placa solta.
-        b.box((0, 1.20, -1.42), (1.5, 0.05, 0.07), accent,
+        b.box((0, 1.24, -1.42), (1.12, 0.03, 0.07), accent,
               "aerofolio-filete", pitch=math.radians(-10))
 
         # Piloto: pernas, tronco, braços, capacete.
         for side in (-1, 1):
             b.box((side * 0.22, 0.56, 0.28), (0.2, 0.18, 0.85),
                   _shade(suit, 0.7), "macacao", pitch=math.radians(-6))
-            b.box((side * 0.36, 0.98, -0.14), (0.16, 0.16, 0.66),
+            b.box((side * 0.38, 0.98, -0.14), (0.19, 0.19, 0.66),
                   suit, "macacao", pitch=math.radians(-24),
                   yaw=math.radians(-side * 14))
             if lod == 0:
@@ -950,6 +971,9 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
                              "luva")
         b.tapered_box((0, 0.96, -0.5), (0.6, 0.38), (0.52, 0.34), 0.66,
                       suit, "macacao", pitch=math.radians(10))
+        # Ombros largos acima do banco (anatomia de tras, v14).
+        b.box((0, 1.22, -0.58), (0.78, 0.2, 0.3), suit, "macacao",
+              pitch=math.radians(10))
         b.box((0, 1.02, -0.28), (0.4, 0.44, 0.05), accent, "faixa",
               pitch=math.radians(10))
         # Faixa vertical nas costas (o que a câmera atrás vê):
@@ -3131,13 +3155,15 @@ class Renderer3D:
         # Câmera atrás e acima do kart, mirando à frente e para a
         # curva. A altura acompanha o terreno lateral: fora da pista
         # a câmera não enterra na encosta nem perde o kart de vista.
-        cam_frame = centerline.frame_at(-6.1)
-        cam_lateral = lateral_m * 0.78
+        cam_frame = centerline.frame_at(-6.9)  # v14: recua p/ anatomia
+        # Camera 3/4 traseira (v14, como o hero): deslocada do
+        # eixo do kart, revela lateral, braco e roda dianteira.
+        cam_lateral = lateral_m * 0.78 + 0.85
         cam_ground = _terrain_height(theme_obj, cam_frame.distance,
                                      cam_lateral)
         player_ground = _terrain_height(theme_obj, player["distance"],
                                         lateral_m)
-        cam_height = 2.85 + max(0.0, cam_ground,
+        cam_height = 3.2 + max(0.0, cam_ground,
                                 player_ground - 0.25)
         camera_pos = cam_frame.point(cam_lateral, cam_height)
         target_frame = centerline.frame_at(16.0)

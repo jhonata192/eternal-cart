@@ -6068,7 +6068,7 @@ class Game:
         elif view.get("item"):
             status, status_color = "Espaço: usar", (255, 235, 150)
         else:
-            status, status_color = "pegue na caixa", (160, 178, 205)
+            status, status_color = "nas caixas", (160, 178, 205)
         self._text_center(
             self._fit_text(status, self.font_tiny, item_w - 16),
             item_label_y + 36, self.font_tiny, status_color,
