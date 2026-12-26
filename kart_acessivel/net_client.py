@@ -59,6 +59,7 @@ import math
 import socket
 import threading
 import time
+import uuid
 from collections import deque
 
 __all__ = ["NetError", "NetClient", "DEFAULT_PORT", "PROTOCOL_VERSION"]
@@ -90,6 +91,19 @@ _MAX_QUEUE_MESSAGES = 600
 # Reconexão automática após queda (não após close()/leave proposital):
 # tenta com espera crescente até perto do fim da graça do servidor.
 _RECONNECT_MAX_SECONDS = 25.0
+# Espera do ``resumed`` por tentativa. Se ele atrasar mais que isto,
+# a tentativa é abandonada e a retentativa (mesmo resume_id + token
+# antigo) retoma de forma idempotente no servidor.
+_RESUME_WAIT_SECONDS = 3.0
+# Margem além da graça quando o servidor antigo não informa a janela
+# total: cobre diferença de detecção (watchdog 10 s x silêncio do
+# servidor), backoff (até 5 s) e uma tentativa inteira (~6 s).
+_RECONNECT_MARGIN_SECONDS = 15.0
+# Teto absoluto do orçamento: graça/janela inf ou absurda de um
+# servidor quebrado nunca vira retentativa infinita.
+_MAX_RECONNECT_BUDGET_SECONDS = 3600.0
+# Tempo máximo do abandono de vaga no close() durante a retomada.
+_ABANDON_TIMEOUT_SECONDS = 1.5
 # Ping de medição de latência durante a corrida (estados chegam a
 # 20 Hz, então o ping de ociosidade nunca dispararia sozinho).
 _LATENCY_PING_SECONDS = 2.0
@@ -194,6 +208,15 @@ class NetClient:
         # prematuro com a vaga ainda guardada no servidor.
         self._reconnect_grace: float | None = None
         self._grace_known = False
+        # Janela total (detecção do servidor + graça) informada pelo
+        # servidor: é o orçamento de retentativas. A graça sozinha
+        # começa quando o servidor percebe a queda, depois de o
+        # cliente perceber — orçamento = graça+2 desistia antes.
+        self._reconnect_window: float | None = None
+        # Nonce do episódio de reconexão atual: vai em toda
+        # retentativa de resume e no abandon_resume do close(), para
+        # o servidor reconhecer a retentativa idempotente.
+        self._resume_episode_id: str | None = None
 
         self._socket: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -253,6 +276,8 @@ class NetClient:
         self._disconnect_notified = False
         self._reconnect_grace = None
         self._grace_known = False
+        self._reconnect_window = None
+        self._resume_episode_id = None
         self.server_version = None
         self.resume_token = None
         self.latency_ms = None
@@ -330,15 +355,26 @@ class NetClient:
         # Saída proposital avisa o servidor ("leave") para liberar a
         # vaga na hora; só queda sem aviso entra no período de graça
         # de reconexão. Sem isso, fechar o jogo seguraria a sala.
-        # Se um envio está travado ou já estamos reconectando, o
-        # leave só travaria o fechamento: derruba o socket e a vaga
-        # expira pela graça no servidor.
+        leave_sent = False
         if (self.connected and self.room_code and not self.reconnecting
                 and not self._send_lock.locked()):
             try:
                 self._send({"type": "leave"})
+                leave_sent = True
             except NetError:
                 pass
+        # Sem leave (reconectando, envio travado, já caído com a vaga
+        # em graça): a vaga continua segurada no servidor pelo resto
+        # da graça — inclusive se o resume já foi processado e o
+        # token rodou. O abandono autenticado por token+resume_id,
+        # numa conexão nova e depois de a receptora parar, libera a
+        # vaga na hora e impede um resume em voo de ressuscitá-la.
+        abandon = None
+        if (not leave_sent and self._host and self.room_code
+                and self.player_id and self.resume_token):
+            abandon = (self._host, self._port, self.room_code,
+                       self.player_id, self.resume_token,
+                       self._resume_episode_id)
         self.connected = False
         self.reconnecting = False
         sock, self._socket = self._socket, None
@@ -355,8 +391,57 @@ class NetClient:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
         self._thread = None
+        if abandon is not None:
+            self._send_abandon(*abandon)
+        # Sessão encerrada de propósito: token/episódio não servem
+        # mais (um close() repetido não abandona vaga alheia).
+        self.resume_token = None
+        self._resume_episode_id = None
         with self._condition:
             self._condition.notify_all()
+
+    @staticmethod
+    def _send_abandon(host: str, port: int, code: str, player_id,
+                      token: str, resume_id: str | None) -> None:
+        """``abandon_resume`` best-effort com prazo curto (close())."""
+        deadline = time.monotonic() + _ABANDON_TIMEOUT_SECONDS
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(max(0.1, deadline - time.monotonic()))
+            sock.connect((host, port))
+            message = {"type": "abandon_resume", "code": code,
+                       "player_id": player_id, "resume_token": token,
+                       "version": PROTOCOL_VERSION}
+            if resume_id:
+                message["resume_id"] = resume_id
+            sock.sendall((json.dumps(message, ensure_ascii=False)
+                          + "\n").encode("utf-8"))
+            # Espera a confirmação para a vaga já estar liberada
+            # quando o close() voltar (servidor antigo responde
+            # error de tipo desconhecido: também encerra a espera).
+            buffer = b""
+            while time.monotonic() < deadline:
+                sock.settimeout(max(0.1, deadline - time.monotonic()))
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buffer += chunk
+                while b"\n" in buffer:
+                    line, buffer = buffer.split(b"\n", 1)
+                    try:
+                        reply = json.loads(line.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        continue
+                    if isinstance(reply, dict) and reply.get(
+                            "type") in ("left", "error"):
+                        return
+        except OSError:
+            pass  # servidor fora: a vaga expira pela graça, como antes
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def __enter__(self) -> "NetClient":
         """Permite usar o cliente com ``with`` (fecha ao sair do bloco)."""
@@ -477,6 +562,7 @@ class NetClient:
             except NetError:
                 pass  # a queda será avisada pela thread receptora
         self.resume_token = None
+        self._resume_episode_id = None
         self._reset_room_state()
 
     # ------------------------------------------------------------------
@@ -712,24 +798,37 @@ class NetClient:
         self.connected = False
         self.reconnecting = True
         self._enqueue({"type": "reconnecting"})
-        # Prazo segue a graça do servidor (+ folga p/ a detecção dele
-        # ser posterior à nossa); servidor antigo sem o campo mantém
-        # o teto histórico. Recusa explícita do servidor encerra antes.
-        if self._grace_known and self._reconnect_grace:
-            budget = self._reconnect_grace + 2.0
-        else:
-            budget = _RECONNECT_MAX_SECONDS
-        deadline = time.monotonic() + budget
+        # Episódio novo: o mesmo resume_id vai em todas as
+        # retentativas, para o servidor reconhecer a retentativa
+        # idempotente quando um ``resumed`` atrasar/se perder e o
+        # token já tiver rodado (sem isto, resume_expired definitivo
+        # com a vaga ainda guardada).
+        self._resume_episode_id = uuid.uuid4().hex
+        # Orçamento segue a janela do servidor (detecção + graça),
+        # não só a graça: ela começa quando o servidor percebe a
+        # queda, depois de nós. Recusa explícita encerra antes.
+        deadline = time.monotonic() + self._reconnect_budget()
         delay = 0.5
+        final_attempt_done = False
         try:
-            while (not self._closing and generation == self._generation
-                   and time.monotonic() < deadline):
-                # Espera interrompível: close() acorda na hora e a
-                # geração nova impede ressuscitar a sessão fechada.
-                if self._close_event.wait(delay):
-                    return None
-                if self._closing or generation != self._generation:
-                    return None
+            while (not self._closing
+                   and generation == self._generation):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if final_attempt_done:
+                        break
+                    # Última tentativa bem no fim da janela: o
+                    # backoff não pode dormir além do prazo e pular
+                    # a chance de pousar antes de a graça expirar.
+                    final_attempt_done = True
+                else:
+                    # Espera interrompível e limitada ao prazo:
+                    # close() acorda na hora e a geração nova impede
+                    # ressuscitar a sessão fechada.
+                    if self._close_event.wait(min(delay, remaining)):
+                        return None
+                    if self._closing or generation != self._generation:
+                        return None
                 delay = min(delay * 2, 5.0)
                 sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 sock.settimeout(3.0)
@@ -748,9 +847,11 @@ class NetClient:
                     self._send({"type": "resume", "code": self.room_code,
                                 "player_id": self.player_id,
                                 "resume_token": self.resume_token,
+                                "resume_id": self._resume_episode_id,
                                 "version": PROTOCOL_VERSION})
                     buffer = b""
-                    wait_until = time.monotonic() + 3.0
+                    wait_until = (time.monotonic()
+                                  + _RESUME_WAIT_SECONDS)
                     while (self._resume_result is None
                            and time.monotonic() < wait_until
                            and not self._closing
@@ -920,15 +1021,47 @@ class NetClient:
         self.snapshot = snapshot
         self._apply_track_fields(snapshot)
 
+    @staticmethod
+    def _finite_positive(raw) -> float | None:
+        """Float finito > 0 com teto; inf/NaN/lixo viram None."""
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        value = float(raw)
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return min(value, _MAX_RECONNECT_BUDGET_SECONDS)
+
     def _apply_grace(self, message: dict) -> None:
-        """Guarda a graça de reconexão informada pelo servidor."""
-        if "reconnect_grace" not in message:
-            return  # servidor antigo: mantém o comportamento histórico
-        grace = message.get("reconnect_grace")
-        self._grace_known = True
-        self._reconnect_grace = (
-            float(grace) if isinstance(grace, (int, float))
-            and not isinstance(grace, bool) and grace > 0 else None)
+        """Guarda a graça/janela de reconexão informadas pelo servidor.
+
+        Graça inf/NaN de servidor quebrado vira "sem graça" (nunca
+        orçamento infinito); janela inválida é ignorada.
+        """
+        if "reconnect_grace" in message:
+            self._grace_known = True
+            self._reconnect_grace = self._finite_positive(
+                message.get("reconnect_grace"))
+        if "reconnect_window" in message:
+            self._reconnect_window = self._finite_positive(
+                message.get("reconnect_window"))
+
+    def _reconnect_budget(self) -> float:
+        """Quanto tempo tentar retomar antes de anunciar a queda.
+
+        A graça do servidor só começa quando ELE percebe a queda
+        (silêncio de corrida/idle), depois de o cliente perceber:
+        orçamento = graça+2 acabava antes de a graça terminar.
+        Com a janela total informada (detecção + graça), tenta até
+        ela acabar (+ margem p/ a última tentativa pousar); sem
+        ela, graça + margem de detecção/backoff/tentativa.
+        """
+        if self._reconnect_window:
+            budget = self._reconnect_window + 5.0
+        elif self._grace_known and self._reconnect_grace:
+            budget = self._reconnect_grace + _RECONNECT_MARGIN_SECONDS
+        else:
+            budget = _RECONNECT_MAX_SECONDS
+        return min(budget, _MAX_RECONNECT_BUDGET_SECONDS)
 
     def _update_state(self, message: dict) -> None:
         """Atualiza os atributos públicos a partir de uma mensagem."""

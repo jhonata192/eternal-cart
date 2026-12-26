@@ -164,7 +164,11 @@ o jogador pode criar ou entrar em outra sala em seguida. Saída proposital
 
 ```json
 {"type": "resume", "code": "ABCD", "player_id": "1a2b3c4d",
- "resume_token": "...", "version": 1}
+ "resume_token": "...", "resume_id": "<nonce do episódio>",
+ "version": 1}
+{"type": "abandon_resume", "code": "ABCD", "player_id": "1a2b3c4d",
+ "resume_token": "...", "resume_id": "<nonce do episódio>",
+ "version": 1}
 ```
 
 Se a conexão **cair sem aviso** (queda de rede, Wi-Fi, processo morto),
@@ -175,7 +179,20 @@ durante a queda. Para retomar, o cliente reconecta e envia `resume` com
 o `resume_token` recebido em `room_created`/`joined` (só o dono recebe;
 o servidor guarda apenas o hash). A resposta é `resumed` com a sala, o
 estado e — se a corrida estiver rolando — o snapshot atual, além de um
-**token novo** (o usado não serve de novo). Se a corrida **terminou**
+**token novo**. A retomada é **idempotente**: cada episódio de
+reconexão tem um `resume_id` (nonce do cliente, igual em todas as
+retentativas); se o `resumed` atrasar/se perder depois de o token já
+ter rodado, a retentativa com o token anterior + o mesmo `resume_id`
+retoma de novo dentro da janela — token anterior sem o `resume_id`
+(replay) é recusado com `resume_expired`. `room_created`/`joined`/
+`resumed` trazem `reconnect_grace` e `reconnect_window` (detecção do
+servidor + graça, sempre finitos): o orçamento de retentativas do
+cliente segue a janela, porque a graça só começa quando o servidor
+percebe a queda, depois de o cliente perceber. Fechar de propósito
+durante a retomada (`NetClient.close()`) envia `abandon_resume`
+(token atual, ou anterior + `resume_id`) numa conexão nova: a vaga é
+liberada na hora (resposta `left`), sem segurar a sala pelo resto da
+graça, e um `resume` em voo com esses tokens não a ressuscita. Se a corrida **terminou**
 enquanto o jogador estava em graça, o `resumed` traz `state: "finished"`,
 o snapshot final e `results`/`dnf` da classificação (o `NetClient`
 reemite isso como `race_finished` na fila, para o jogo mostrar o

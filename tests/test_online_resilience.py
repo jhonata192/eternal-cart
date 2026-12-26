@@ -726,5 +726,189 @@ class ResilienceTest(unittest.TestCase):
             self.assertFalse(server_side.input["brake"])
 
 
+    # -- rodada 2: resume idempotente / orçamento / close / stop ----
+
+    def _delay_first_resumed(self, delay=4.0):
+        """Atrasa só o 1º ``resumed`` do servidor (resposta perdida)."""
+        original = server_module._Client.send
+        state = {"delayed": False}
+        def send(client_self, message):
+            if (message.get("type") == "resumed"
+                    and not state["delayed"]):
+                state["delayed"] = True
+                timer = threading.Timer(
+                    delay, original, args=(client_self, message))
+                timer.daemon = True
+                timer.start()
+                return True
+            return original(client_self, message)
+        server_module._Client.send = send
+        self.addCleanup(setattr, server_module._Client, "send", original)
+        return state
+
+    def test_delayed_resumed_retry_with_old_token_reconnects(self):
+        # Bloqueante: o servidor processa o resume e RODA o token, mas
+        # o ``resumed`` demora >3 s (espera da tentativa). O cliente
+        # desiste da tentativa e retenta com o token ANTIGO: sem
+        # idempotência a retentativa recebia resume_expired e o
+        # jogador caía para o menu com a vaga ainda guardada.
+        self._delay_first_resumed(4.0)
+        host, guest, _code = self.make_room()
+        guest_id = guest.player_id
+        old_token = guest.resume_token
+        host.poll(); guest.poll()
+        self.drop_connection(guest)
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(guest.poll()), host.poll(),
+                     any(m.get("type") == "reconnected"
+                         for m in messages))[2],
+            timeout=15.0)
+        self.assertTrue(ok, messages)
+        types = [m.get("type") for m in messages]
+        self.assertNotIn("disconnected", types)
+        self.assertEqual(guest.player_id, guest_id)
+        self.assertTrue(guest.connected)
+        self.assertNotEqual(guest.resume_token, old_token)
+
+    def test_old_token_retry_needs_same_resume_id(self):
+        # A retentativa idempotente exige o mesmo resume_id do
+        # episódio: token antigo sozinho (vazado/replay) não retoma.
+        host, guest, code = self.make_room()
+        guest_id, token = guest.player_id, guest.resume_token
+        guest.resume_token = None
+        self.drop_connection(guest)
+        time.sleep(0.3)
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "resume_id": "episodio-1", "version": 1})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        # Replay do token antigo sem o resume_id: recusado.
+        replay = self.connect()
+        replay._send({"type": "resume", "code": code,
+                      "player_id": guest_id, "resume_token": token,
+                      "version": 1})
+        reply = replay.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "error", reply)
+        self.assertEqual(reply.get("code"), "resume_expired")
+        # Replay com resume_id errado: recusado também.
+        replay2 = self.connect()
+        replay2._send({"type": "resume", "code": code,
+                       "player_id": guest_id, "resume_token": token,
+                       "resume_id": "episodio-2", "version": 1})
+        reply = replay2.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "error", reply)
+        # Retentativa legítima (mesmo token antigo + mesmo episódio,
+        # como quando o resumed se perdeu): retoma de novo.
+        retry = self.connect()
+        retry._send({"type": "resume", "code": code,
+                     "player_id": guest_id, "resume_token": token,
+                     "resume_id": "episodio-1", "version": 1})
+        reply = retry.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "resumed", reply)
+        self.assertEqual(retry.player_id, guest_id)
+
+    def test_client_budget_covers_server_grace_window(self):
+        # Grave: o orçamento do cliente começava na detecção dele e
+        # acabava (graça+2) antes de a graça do servidor terminar
+        # (a graça só começa quando o SERVIDOR percebe a queda, o
+        # que pode ser bem depois). O servidor informa a janela
+        # total (detecção + graça) e o cliente tenta até lá.
+        host, guest, _code = self.make_room()
+        self.assertIsNotNone(guest._reconnect_window)
+        self.assertGreater(guest._reconnect_window,
+                           guest._reconnect_grace + 2.0)
+        self.assertGreaterEqual(guest._reconnect_budget(),
+                                guest._reconnect_window)
+        # Sem janela informada (servidor antigo), a margem cobre
+        # backoff + tentativa + diferença de detecção, não só 2 s.
+        legacy = NetClient()
+        legacy._grace_known = True
+        legacy._reconnect_grace = 30.0
+        self.assertGreaterEqual(legacy._reconnect_budget(), 30.0 + 10.0)
+        # Graça absurda/infinita nunca vira orçamento infinito.
+        legacy._reconnect_window = float("inf")
+        self.assertLess(legacy._reconnect_budget(), 10000.0)
+
+    def test_close_during_resume_attempt_frees_slot(self):
+        # Grave: close() durante a retomada (resumed atrasado, token
+        # já rodado no servidor) segurava a vaga pelo resto da
+        # graça: o anfitrião não migrava e a sala ficava travada.
+        self._delay_first_resumed(5.0)
+        host, guest, _code = self.make_room()
+        host.poll(); guest.poll()
+        self.drop_connection(host)
+        messages = []
+        ok = wait_until(
+            lambda: (messages.extend(host.poll()), guest.poll(),
+                     any(m.get("type") == "reconnecting"
+                         for m in messages))[2],
+            timeout=5.0)
+        self.assertTrue(ok, messages)
+        time.sleep(1.5)  # tentativa de resume já chegou ao servidor
+        started = time.monotonic()
+        host.close()
+        self.assertLess(time.monotonic() - started, 4.0)
+        self.clients.remove(host)
+        ok = wait_until(lambda: guest.is_host, timeout=4.0,
+                        tick=guest.poll)
+        self.assertTrue(ok, "close na retomada libera a vaga na hora")
+        names = [p["name"] for p in guest.room["players"]]
+        self.assertEqual(names, ["Bruno"])
+
+    def test_abandon_resume_then_resume_is_rejected(self):
+        # abandon_resume com token válido libera a vaga e o mesmo
+        # token não ressuscita a vaga depois (resume em voo).
+        host, guest, code = self.make_room()
+        guest_id, token = guest.player_id, guest.resume_token
+        guest.resume_token = None
+        self.drop_connection(guest)
+        time.sleep(0.3)
+        bye = self.connect()
+        bye._send({"type": "abandon_resume", "code": code,
+                   "player_id": guest_id, "resume_token": token,
+                   "version": 1})
+        reply = bye.wait_for(["left", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "left", reply)
+        ok = wait_until(
+            lambda: [p["name"] for p in host.room["players"]] == ["Ana"],
+            timeout=3.0, tick=host.poll)
+        self.assertTrue(ok, host.room)
+        back = self.connect()
+        back._send({"type": "resume", "code": code,
+                    "player_id": guest_id, "resume_token": token,
+                    "version": 1})
+        reply = back.wait_for(["resumed", "error"], timeout=3.0)
+        self.assertEqual(reply["type"], "error", reply)
+        self.assertEqual(reply.get("code"), "resume_expired")
+
+    def test_stop_with_accept_placeholder_socket(self):
+        # Grave: stop() com o socket placeholder do accept ainda em
+        # _clients chamava close(force=True) num socket cru -> crash.
+        placeholder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        with self.server._lock:
+            self.server._clients.add(placeholder)
+        self.server.stop()  # não pode levantar
+        self.assertEqual(placeholder.fileno(), -1)
+
+    def test_infinite_grace_is_rejected(self):
+        # Grave: graça inf/NaN virava Timer/orçamento infinito e
+        # JSON inválido (Infinity). Vira "sem graça", finito.
+        for bad in (float("inf"), float("-inf"), float("nan")):
+            server = KartServer(host=HOST, port=0, reconnect_grace=bad)
+            self.assertIsNone(server.reconnect_grace)
+            self.assertIsNone(server.reconnect_window)
+        huge = KartServer(host=HOST, port=0, reconnect_grace=10 ** 9)
+        self.assertLessEqual(huge.reconnect_grace, 3600.0)
+        client = NetClient()
+        client._apply_grace({"reconnect_grace": float("inf"),
+                             "reconnect_window": float("inf")})
+        self.assertTrue(client._grace_known)
+        self.assertIsNone(client._reconnect_grace)
+        self.assertIsNone(client._reconnect_window)
+
+
 if __name__ == "__main__":
     unittest.main()

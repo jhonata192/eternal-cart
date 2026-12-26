@@ -26,6 +26,10 @@ Cliente -> servidor:
                                              input novo por 2 s o comando
                                              volta ao neutro)
     {"type":"leave"}
+    {"type":"resume","code":...,"player_id":...,"resume_token":...,
+     "resume_id":<nonce do episódio>,"version":1}  (retomada idempotente)
+    {"type":"abandon_resume",...idem...}  (close() durante a retomada:
+     libera a vaga na hora; resposta {"type":"left"})
     {"type":"ping"}
 
 Servidor -> cliente:
@@ -134,6 +138,10 @@ MAX_INPUTS_PER_SECOND = 60    # inputs/s por jogador (jogo envia a 20 Hz;
 DEFAULT_RECONNECT_GRACE = 30.0  # s que a vaga/kart ficam guardados após
                                 # uma queda (não após saída proposital),
                                 # para reconectar com o token de retomada.
+MAX_RECONNECT_GRACE = 3600.0    # teto da graça: inf/gigante viraria
+                                # Timer/orçamento infinito no cliente.
+MAX_RECONNECT_WINDOW = 3600.0   # teto da janela total (detecção+graça)
+                                # informada ao cliente p/ o orçamento.
 JOIN_FAILURE_LIMIT = 5       # códigos errados por conexão na janela...
 JOIN_IP_FAILURE_LIMIT = 20   # ...e por IP (somando as conexões dele)...
 JOIN_FAILURE_WINDOW = 60.0   # ...nesta janela, em segundos; depois, espera.
@@ -170,6 +178,51 @@ _NEUTRAL_INPUT = {
     "brake": False,
     "use_item": False,
 }
+
+
+def _finite_positive(raw: object, cap: float | None = None) -> float | None:
+    """Float finito > 0 (com teto opcional); inf/NaN/lixo viram None.
+
+    Sem isto, ``reconnect_grace=inf`` passava no ``> 0``, ia para o
+    JSON como ``Infinity`` (inválido) e virava Timer/orçamento
+    infinito dos dois lados.
+    """
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value <= 0:
+        return None
+    return min(value, cap) if cap is not None else value
+
+
+def _clean_resume_id(raw: object) -> str | None:
+    """``resume_id`` do episódio de reconexão (nonce do cliente)."""
+    if isinstance(raw, str) and 0 < len(raw) <= 64:
+        return raw
+    return None
+
+
+def _token_match(player: "_Client", digest: str,
+                 resume_id: str | None) -> str | None:
+    """``"current"``/``"prev"`` se o token prova posse da vaga.
+
+    O token anterior só vale junto do ``resume_id`` do episódio que
+    o rodou e dentro da janela: é a retentativa idempotente de um
+    ``resumed`` perdido, não um segundo token permanente.
+    """
+    if player.resume_token_hash is not None and hmac.compare_digest(
+            digest, player.resume_token_hash):
+        return "current"
+    if (resume_id is not None
+            and player.prev_resume_id is not None
+            and hmac.compare_digest(resume_id, player.prev_resume_id)
+            and player.prev_resume_token_hash is not None
+            and hmac.compare_digest(digest,
+                                    player.prev_resume_token_hash)
+            and time.monotonic() < player.prev_resume_until):
+        return "prev"
+    return None
 
 
 def _clean_name(raw: object) -> str:
@@ -316,6 +369,8 @@ class _Client:
                  "flush_closing", "_outbox", "_out_cond", "_closed",
                  "_sender_thread", "_last_rate_error_at",
                  "_closed_window_ticks", "connected", "resume_token_hash",
+                 "prev_resume_token_hash", "prev_resume_id",
+                 "prev_resume_until",
                  "last_input_seq", "input_times", "offline_since",
                  "resume_timer", "cut_by_server")
 
@@ -343,6 +398,13 @@ class _Client:
         self._closed_window_ticks = 0  # ticks seguidos com janela fechada
         self.connected = True       # False = caiu, vaga em período de graça
         self.resume_token_hash: str | None = None  # só o hash do token
+        # Retomada idempotente: hash do token ANTERIOR + resume_id do
+        # episódio que o rodou. Se o ``resumed`` se perder/atrasar, a
+        # retentativa com o token antigo + mesmo resume_id retoma de
+        # novo; token antigo sozinho (replay) continua recusado.
+        self.prev_resume_token_hash: str | None = None
+        self.prev_resume_id: str | None = None
+        self.prev_resume_until: float = 0.0
         self.last_input_seq: int | None = None     # anti-replay de input
         self.input_times: deque[float] = deque()   # limite de inputs/s
         self.offline_since: float | None = None
@@ -599,26 +661,24 @@ class KartServer:
                  ) -> None:
         self.host = host
         self.port = int(port)
-        self.dnf_timeout = (float(dnf_timeout)
-                            if dnf_timeout and float(dnf_timeout) > 0
-                            else None)
-        self.input_timeout = (float(input_timeout)
-                              if input_timeout and float(input_timeout) > 0
-                              else None)
-        self.idle_timeout = (float(idle_timeout)
-                             if idle_timeout and float(idle_timeout) > 0
-                             else None)
-        self.send_timeout = max(0.1, float(send_timeout))
+        # Prazos sempre finitos: inf/NaN desligam o prazo opcional
+        # (None) em vez de virar Timer/orçamento infinito ou JSON
+        # inválido (``Infinity``) para o cliente.
+        self.dnf_timeout = _finite_positive(dnf_timeout)
+        self.input_timeout = _finite_positive(input_timeout)
+        self.idle_timeout = _finite_positive(idle_timeout)
+        self.send_timeout = max(
+            0.1, _finite_positive(send_timeout) or DEFAULT_SEND_TIMEOUT)
         self.max_connections = max(1, int(max_connections))
         self.max_rooms = max(1, int(max_rooms))
         self.max_messages_per_second = max(1, int(max_messages_per_second))
         self.join_failure_limit = max(1, int(join_failure_limit))
         self.join_ip_failure_limit = max(1, int(join_ip_failure_limit))
         self.join_failure_window = max(
-            0.1, float(join_failure_window or JOIN_FAILURE_WINDOW))
-        self.reconnect_grace = (float(reconnect_grace)
-                                if reconnect_grace
-                                and float(reconnect_grace) > 0 else None)
+            0.1, _finite_positive(join_failure_window)
+            or JOIN_FAILURE_WINDOW)
+        self.reconnect_grace = _finite_positive(
+            reconnect_grace, cap=MAX_RECONNECT_GRACE)
         self._listen_sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
         self._stopping = threading.Event()
@@ -626,7 +686,28 @@ class KartServer:
         self._rooms: dict[str, _Room] = {}
         self._clients: set[_Client] = set()
         self._join_failures_by_ip: dict[str, deque[float]] = {}
+        # Vagas abandonadas de propósito (abandon_resume): hashes dos
+        # tokens + prazo. Um resume em voo que chegue depois do
+        # abandono não ressuscita a vaga liberada pelo close().
+        self._abandoned: dict[tuple[str, str],
+                              tuple[set[str], float]] = {}
         self._rng = random.SystemRandom()
+
+    @property
+    def reconnect_window(self) -> float | None:
+        """Janela total em que retomar ainda pode dar certo (s).
+
+        A graça só começa quando o SERVIDOR percebe a queda, o que
+        pode ser bem depois de o cliente perceber (silêncio de
+        corrida/idle). O cliente usa esta janela (detecção + graça)
+        como orçamento de retentativas; com graça+2 ele desistia
+        antes de a graça do servidor sequer terminar.
+        """
+        if self.reconnect_grace is None:
+            return None
+        detection = max(RACE_SILENCE_TIMEOUT, self.idle_timeout or 0.0)
+        return min(self.reconnect_grace + detection,
+                   MAX_RECONNECT_WINDOW)
 
     # -- ciclo de vida -----------------------------------------------------
 
@@ -669,11 +750,21 @@ class KartServer:
             except OSError:
                 pass
             self._listen_sock = None
+        current = threading.current_thread()
+        # Espera o accept sair ANTES do retrato de clientes: senão
+        # uma conexão aceita no meio do stop escapava do fechamento
+        # (ou entrava em _clients depois da limpeza).
+        if (self._accept_thread is not None
+                and self._accept_thread is not current):
+            self._accept_thread.join(timeout=2.0)
+        self._accept_thread = None
         with self._lock:
             clients = list(self._clients)
+            self._clients.clear()
             rooms = list(self._rooms.values())
             self._rooms.clear()
             self._join_failures_by_ip.clear()
+            self._abandoned.clear()
         for room in rooms:
             with room.lock:
                 room.closed = True
@@ -682,13 +773,24 @@ class KartServer:
                         player.resume_timer.cancel()
                         player.resume_timer = None
         for client in clients:
-            client.close(force=True)
-        current = threading.current_thread()
-        threads = [self._accept_thread] + [r.tick_thread for r in rooms]
-        for thread in threads:
+            if isinstance(client, socket.socket):
+                # Placeholder do accept (vaga reservada, _Client
+                # ainda não criado): socket cru não tem
+                # close(force=...) -- era o crash do stop().
+                try:
+                    client.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    client.close()
+                except OSError:
+                    pass
+            else:
+                client.close(force=True)
+        for room in rooms:
+            thread = room.tick_thread
             if thread is not None and thread is not current:
                 thread.join(timeout=2.0)
-        self._accept_thread = None
         log.info("Servidor de kart encerrado.")
 
     def serve_forever(self) -> None:
@@ -721,12 +823,21 @@ class KartServer:
             except OSError:
                 break  # socket fechado pelo stop()
             with self._lock:
+                # stop() no meio do accept: não reserva nem serve
+                # conexão nova depois do encerramento.
+                stopping = self._stopping.is_set()
                 full = len(self._clients) >= self.max_connections
-                if not full:
+                if not full and not stopping:
                     # Reserva a vaga já sob o lock: conferir e só
                     # adicionar depois deixava uma rajada de conexões
                     # passar do limite.
                     self._clients.add(sock)  # placeholder, trocado abaixo
+            if stopping:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                break
             if full:
                 # Recusa com explicação, sem criar thread nem sala.
                 try:
@@ -855,7 +966,8 @@ class KartServer:
         # Handshake de versão: quem informa a versão precisa estar na
         # mesma do servidor; quem não informa é cliente antigo da mesma
         # versão 1 e continua aceito.
-        if message["type"] in ("create_room", "join_room", "resume") \
+        if message["type"] in ("create_room", "join_room", "resume",
+                               "abandon_resume") \
                 and "version" in message \
                 and not _version_ok(message.get("version")):
             client.send_and_close(
@@ -872,6 +984,7 @@ class KartServer:
             "leave": self._on_leave,
             "ping": self._on_ping,
             "resume": self._on_resume,
+            "abandon_resume": self._on_abandon_resume,
         }.get(message["type"])
         if handler is None:
             client.send_error(f"Tipo de mensagem desconhecido: "
@@ -994,6 +1107,7 @@ class KartServer:
                      "player_id": client.player_id, "is_host": True,
                      "name": client.name, "resume_token": token,
                      "reconnect_grace": self.reconnect_grace,
+                     "reconnect_window": self.reconnect_window,
                      "version": PROTOCOL_VERSION, "room": info})
         self._broadcast_room(room)
 
@@ -1109,6 +1223,7 @@ class KartServer:
                      "player_id": client.player_id, "is_host": is_host,
                      "name": client.name, "resume_token": token,
                      "reconnect_grace": self.reconnect_grace,
+                     "reconnect_window": self.reconnect_window,
                      "version": PROTOCOL_VERSION, "room": info})
         self._broadcast_room(room)
 
@@ -1665,6 +1780,9 @@ class KartServer:
         client.player_id = None
         client.ready = False
         client.resume_token_hash = None
+        client.prev_resume_token_hash = None
+        client.prev_resume_id = None
+        client.prev_resume_until = 0.0
         client.last_input_seq = None
         client.input = dict(_NEUTRAL_INPUT)
         if delete_room:
@@ -1685,8 +1803,13 @@ class KartServer:
         reconectou antes de o servidor perceber a queda) — o token é
         a prova de posse da vaga, e a conexão antiga é derrubada. O
         token roda a cada retomada, então um token vazado/usado não
-        serve de novo. Falhas contam no mesmo limite anti-força-bruta
-        do join.
+        serve de novo — com uma exceção idempotente: se o ``resumed``
+        se perder/atrasar (o cliente desiste da tentativa após 3 s e
+        retenta com o token antigo), a retentativa com o token
+        anterior + o mesmo ``resume_id`` do episódio retoma de novo
+        dentro da janela. Token anterior sem o ``resume_id`` (replay)
+        continua recusado. Falhas contam no mesmo limite
+        anti-força-bruta do join.
         """
         if client.room is not None:
             client.send_error("Você já está em uma sala.")
@@ -1695,65 +1818,82 @@ class KartServer:
         code = code_raw.strip().upper() if isinstance(code_raw, str) else ""
         player_id = message.get("player_id")
         token_raw = message.get("resume_token")
+        resume_id = _clean_resume_id(message.get("resume_id"))
         with self._lock:
             room = self._rooms.get(code)
         old = None
+        matched_prev = False
         if room is not None and isinstance(player_id, str) \
                 and isinstance(token_raw, str) and token_raw:
             digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
-            with room.lock:
-                for player in room.players:
-                    if (player.player_id == player_id
-                            and player.resume_token_hash is not None
-                            and hmac.compare_digest(
-                                digest, player.resume_token_hash)):
-                        old = player
-                        break
-                if old is not None:
-                    if old.resume_timer is not None:
-                        old.resume_timer.cancel()
-                        old.resume_timer = None
-                    # A nova conexão assume a vaga no mesmo lugar da
-                    # lista; o kart na corrida nem percebe (mesmo id).
-                    client.player_id = old.player_id
-                    client.name = old.name
-                    client.ready = old.ready
-                    # Sessão nova autenticada pelo token: zera o
-                    # anti-replay, senão um cliente reiniciado (seq
-                    # recomeçando do 1) teria os inputs ignorados até
-                    # passar do seq antigo -- kart neutro por minutos.
-                    client.last_input_seq = None
-                    client.input = dict(_NEUTRAL_INPUT)
-                    client.last_input_at = time.monotonic()
-                    client.room = room
-                    room.players[room.players.index(old)] = client
-                    # Conexão antiga perde a vaga na hora: o
-                    # _disconnect dela vira no-op (guarda de
-                    # pertinência em _remove_from_room) e ela é
-                    # derrubada fora do lock, logo abaixo.
-                    old.room = None
-                    old.connected = False
-                    new_token = self._issue_resume_token(client)
-                    info = room.info()
-                    is_host = client.player_id == room.host_id
-                    snapshot = None
-                    results = None
-                    dnf_list: list[str] = []
-                    if room.state == "finished":
-                        # Corrida terminou enquanto ele estava em
-                        # graça: entrega snapshot final + resultados,
-                        # senão o cliente retoma sem saber o fim.
-                        snapshot = room.last_snapshot
-                        results = room.last_results
-                        dnf_list = list(room.last_dnf)
-                    elif room.state == "racing" and room.race is not None:
-                        try:
-                            snapshot = self._enrich_snapshot(
-                                room, room.race.snapshot())
-                        except Exception:
-                            log.exception("Snapshot da retomada falhou")
-                            snapshot = None
-                    state = room.state
+            if self._is_abandoned(code, player_id, digest):
+                room = None  # vaga liberada de propósito: não ressuscita
+            else:
+                with room.lock:
+                    for player in room.players:
+                        if player.player_id != player_id:
+                            continue
+                        kind = _token_match(player, digest, resume_id)
+                        if kind is not None:
+                            old = player
+                            matched_prev = kind == "prev"
+                            break
+                    if old is not None:
+                        if old.resume_timer is not None:
+                            old.resume_timer.cancel()
+                            old.resume_timer = None
+                        # A nova conexão assume a vaga no mesmo lugar da
+                        # lista; o kart na corrida nem percebe (mesmo id).
+                        client.player_id = old.player_id
+                        client.name = old.name
+                        client.ready = old.ready
+                        # Sessão nova autenticada pelo token: zera o
+                        # anti-replay, senão um cliente reiniciado (seq
+                        # recomeçando do 1) teria os inputs ignorados até
+                        # passar do seq antigo -- kart neutro por minutos.
+                        client.last_input_seq = None
+                        client.input = dict(_NEUTRAL_INPUT)
+                        client.last_input_at = time.monotonic()
+                        client.room = room
+                        room.players[room.players.index(old)] = client
+                        # Conexão antiga perde a vaga na hora: o
+                        # _disconnect dela vira no-op (guarda de
+                        # pertinência em _remove_from_room) e ela é
+                        # derrubada fora do lock, logo abaixo.
+                        old.room = None
+                        old.connected = False
+                        new_token = self._issue_resume_token(client)
+                        # Idempotência: o token apresentado vira o
+                        # "anterior" deste episódio. Se este resumed
+                        # se perder, a retentativa (mesmo token +
+                        # mesmo resume_id) retoma; na retentativa o
+                        # prazo original é mantido, não renovado.
+                        client.prev_resume_token_hash = digest
+                        client.prev_resume_id = resume_id
+                        client.prev_resume_until = (
+                            old.prev_resume_until if matched_prev else
+                            time.monotonic()
+                            + (self.reconnect_window or 60.0))
+                        info = room.info()
+                        is_host = client.player_id == room.host_id
+                        snapshot = None
+                        results = None
+                        dnf_list: list[str] = []
+                        if room.state == "finished":
+                            # Corrida terminou enquanto ele estava em
+                            # graça: entrega snapshot final + resultados,
+                            # senão o cliente retoma sem saber o fim.
+                            snapshot = room.last_snapshot
+                            results = room.last_results
+                            dnf_list = list(room.last_dnf)
+                        elif room.state == "racing" and room.race is not None:
+                            try:
+                                snapshot = self._enrich_snapshot(
+                                    room, room.race.snapshot())
+                            except Exception:
+                                log.exception("Snapshot da retomada falhou")
+                                snapshot = None
+                        state = room.state
         if old is not None:
             old.close(force=True)  # derruba a conexão substituída
             with self._lock:
@@ -1782,10 +1922,86 @@ class KartServer:
                      "player_id": client.player_id, "is_host": is_host,
                      "name": client.name, "resume_token": new_token,
                      "reconnect_grace": self.reconnect_grace,
+                     "reconnect_window": self.reconnect_window,
                      "version": PROTOCOL_VERSION, "room": info,
                      "state": state, "snapshot": snapshot,
                      "results": results, "dnf": dnf_list})
         self._broadcast_room(room)
+
+    def _is_abandoned(self, code: str, player_id: str,
+                      digest: str) -> bool:
+        """True se esta vaga/token foi abandonada de propósito."""
+        now = time.monotonic()
+        with self._lock:
+            for key in [k for k, (_h, until) in self._abandoned.items()
+                        if until <= now]:
+                del self._abandoned[key]
+            entry = self._abandoned.get((code, player_id))
+            return entry is not None and digest in entry[0]
+
+    def _on_abandon_resume(self, client: _Client, message: dict) -> None:
+        """Libera a vaga de propósito a partir de outra conexão.
+
+        É o ``close()`` durante a retomada: a conexão original caiu
+        (vaga em graça) ou o ``resumed`` atrasou (token já rodado) e
+        um ``leave`` comum não alcança a vaga — sem isto ela ficava
+        segurada pelo resto da graça, travando sala/anfitrião.
+        Exige o token atual, ou o anterior + ``resume_id`` do
+        episódio (mesma prova do resume). Responde ``left``.
+        """
+        if client.room is not None:
+            self._remove_from_room(client)
+            client.send({"type": "left"})
+            return
+        code_raw = message.get("code")
+        code = code_raw.strip().upper() if isinstance(code_raw, str) else ""
+        player_id = message.get("player_id")
+        token_raw = message.get("resume_token")
+        resume_id = _clean_resume_id(message.get("resume_id"))
+        with self._lock:
+            room = self._rooms.get(code)
+        slot = None
+        hashes: set[str] = set()
+        if room is not None and isinstance(player_id, str) \
+                and isinstance(token_raw, str) and token_raw:
+            digest = hashlib.sha256(token_raw.encode("utf-8")).hexdigest()
+            with room.lock:
+                for player in room.players:
+                    if player.player_id != player_id:
+                        continue
+                    if _token_match(player, digest, resume_id) is not None:
+                        slot = player
+                        hashes = {h for h in (
+                            player.resume_token_hash,
+                            player.prev_resume_token_hash) if h}
+                    break
+        if slot is None:
+            wait = self._join_lockout_wait(client)
+            if wait > 0:
+                client.send_error(
+                    "Muitas tentativas inválidas. "
+                    f"Aguarde {math.ceil(wait)} segundos e tente "
+                    "de novo.", code="rate_limited")
+                return
+            self._record_join_failure(client)
+            client.send_error(
+                "Não foi possível liberar sua vaga: código/token "
+                "não conferem.", code="resume_expired")
+            return
+        # Tombstone antes de remover: resume em voo com qualquer um
+        # dos tokens (atual/anterior) não ressuscita a vaga.
+        with self._lock:
+            self._abandoned[(code, player_id)] = (
+                hashes, time.monotonic()
+                + (self.reconnect_window or 60.0))
+        self._remove_from_room(slot)
+        slot.close(force=True)
+        with self._lock:
+            self._clients.discard(slot)
+        client.join_failures.clear()
+        log.info("%s liberou a vaga na sala %s (close na retomada)",
+                 slot.name, code)
+        client.send({"type": "left", "code": code})
 
     def _expire_resume(self, room: _Room, client: _Client) -> None:
         """Graça acabou sem reconexão: remove de verdade (e migra host)."""
