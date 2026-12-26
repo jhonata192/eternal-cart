@@ -152,7 +152,7 @@ indicado nas tabelas.
 | `opponent_pass_2.ogg` | oponente passando (variante 2) | Freesound "Indoor Go-Kart", qubodup, CC0 — https://freesound.org/s/189629/ | recorte de passagem de kart (61,75-63,05 s) + masterização |
 | `offroad.ogg` | fora da pista (terra/cascalho) | Freesound "Car driving at fast speed on dirt road", felix.blume, CC0 — https://freesound.org/s/685233/ | recorte + crossfade circular no arquivo e emenda fechada no PCM em jogo (emenda < 0,01 FS) + masterização RMS -19,1 dB/centroide ~2,1 kHz casados |
 | `skid.ogg` | derrapagem (pneu cantando) | OpenGameArt, audible-edge (Tom Haigh) via qubodup, **CC-BY 3.0** (acima) | recorte + crossfade circular no arquivo e emenda fechada no PCM em jogo (emenda < 0,01 FS; antes clique de até 0,149 FS a cada volta) + masterização RMS -19,7 dB |
-| `engine_kart_loop.ogg` | camada de presença do motor (kart real) | Freesound "Go Kart Racing", qubodup, CC0 — https://freesound.org/s/189622/ | recorte 8,0-10,4 s, passa-altas, centroide ~923 Hz, RMS -17,6 dB no arquivo; em jogo ganho 0,70 põe a camada a -3,6 dB RMS relativos à base (medido: sem ganho as duas empatavam em ~-17,5 dB) |
+| `engine_kart_loop.ogg` | camada de presença do motor (kart real) | Freesound "Go Kart Racing", qubodup, CC0 — https://freesound.org/s/189622/ | recorte 8,0-10,4 s, passa-altas, centroide ~923 Hz, RMS -17,6 dB no arquivo; em jogo ganho 0,24 (revisão do juiz 7,8/6,8: a camada era dominante, com swell de loop ~0,67 Hz; envelope do composto achatado e camada recuada a tempero de presença) |
 | `engine_idle_loop.ogg` | motor, banda de lenta (combustão ~108 Hz) | Freesound "Muscle_Idle.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535038/ | preview HQ público, aparo de padding, passa-altas 35 Hz, loop com crossfade circular, RMS -16,0 dB/pico -8,6 dBFS |
 | `engine_mid_loop.ogg` | motor, banda média (combustão ~180 Hz) | Freesound "Revving.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535041/ | idem, RMS -16,0 dB/pico -7,3 dBFS |
 | `engine_high_loop.ogg` | motor, banda alta (harmônicos 400/600 Hz) | Freesound "Revving_2.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535040/ | idem, RMS -16,0 dB/pico -7,6 dBFS |
@@ -175,8 +175,10 @@ OpenGameArt, **CC0** (página e `INFO.txt` do pacote verificados em
 (120 Hz nos temas de corrida — energia abaixo de 120 Hz caiu de
 ~75% para ~30%, sem competir com o motor real; 55 Hz em
 abertura/resultado) e reencode em Ogg Vorbis. Em tempo de execução:
-ganho por contexto (`MUSIC_GAIN`: abertura ~-20,1 dB RMS, menu
-~-24,0 dB, corrida ~-28,9 dB, resultado ~-22,0 dB), máquina de
+ganho por contexto (`MUSIC_GAIN`, hierarquia medida em LUFS no
+canal após o juiz 7,8/6,8 medir corrida a -21,8 LUFS sobre o
+motor a ~-28: corrida 0,27, ~-28 LUFS, ~7 LU abaixo do motor
+normalizado), máquina de
 estados (resultado/pausa não são sobrescritos pelo menu; tema fixo
 por corrida) e ducking forte sob a voz.
 
@@ -210,18 +212,27 @@ nunca acelera, com assobio de kart por cima.
 - **Corpo grave:** `engine_real_loop.ogg` (qubodup, CC-BY 3.0,
   crédito obrigatório acima), passa-baixas 900 Hz, peso 0,55 na
   lenta caindo a 0,25 no giro alto. **Presença:** kart real
-  `engine_kart_loop.ogg` (qubodup, CC0), ganho 0,70, reamostrado na
+  `engine_kart_loop.ogg` (qubodup, CC0), ganho 0,24, reamostrado na
   escala da rotação.
 - **Em jogo:** combustão alvo 100 Hz (lenta) -> 250 Hz (máxima) ->
   ~310 Hz (turbo); pesos trapezoidais cruzam as bandas (lenta até
-  ~120 Hz, média 120-300, alta acima de 190), cada banda
-  reamostrada só para alinhar a combustão à alvo. Composto de
-  1,6 s com crossfade circular; medido por simulação da mesma
-  cadeia: centroide sobe de ~1,9 kHz (lenta) a ~3,5 kHz (turbo),
-  RMS no canal ~-26,8 dB (lenta) a ~-23,3 dB (turbo), abaixo da
-  orientação. Carga derivada da aceleração: pé no fundo +~2 dB,
-  aliviando/freando -~3 dB (overrun). Kart de uma marcha só: sem
-  troca de marcha artificial.
+  ~120 Hz, média 120-300, alta acima de 190) com normalização
+  equal-power (peso/raiz da soma dos quadrados), cada banda
+  reamostrada com FIR anti-alias só para alinhar a combustão à
+  alvo. Composto de 1,6 s: envelope lento achatado (sem swell do
+  tile), estéreo decorrelacionado da própria gravação (sem mono
+  duplicado, soma mono compatível), RMS normalizado medido no
+  PCM (-14,5 dB; canal ~-20,5 dB RMS na máxima, acima da música
+  de corrida ~-28 LUFS e abaixo da orientação), crossfade
+  circular equal-power. Tom contínuo em passos de 0,01 com
+  reinício alinhado em fase e crossfade equal-power de 45 ms.
+  Carga derivada da aceleração muda o timbre (cruzamento de
+  bandas, shelf de presença, camada de kart, passa-baixas do
+  overrun) com o mesmo RMS alvo, mais +2,4/-4,7 dB no canal.
+  Kart de uma marcha só: sem troca de marcha artificial.
+  Regressão medida no PCM real em
+  `tests/test_audio_engine_studio.py` (RMS/LUFS/f0/centroide/
+  envelope/correlação/alias).
 - **Ré:** lenta real a 0,90-1,32x (combustão ~97-143 Hz) com o bip
   duplo próprio `reverse_beep.ogg` a cada 0,85 s.
 
