@@ -678,7 +678,7 @@ def _quad_side(b, side, x, cy, cz, height, length, color, material):
 
 def _digit_quads(b, digit, cx, cy, z, width, height, color):
     """Um dígito de sete segmentos em quads planos (1 face/segmento)."""
-    t = width * 0.30
+    t = width * 0.21
     layout = {
         "a": (0, height / 2 - t / 2, width, t),
         "g": (0, 0, width, t),
