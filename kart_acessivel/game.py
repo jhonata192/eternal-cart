@@ -1160,6 +1160,9 @@ class Game:
         self._result_rows = []   # (posição, nome, tempo, é_jogador, estimado)
         self._result_position = None
         self._menu_scroll = 0    # janela rolável das listas longas (B1)
+        # Identidade visual fixa (v15): id/nome -> color_index, nunca
+        # muda com posicao ou ordem do snapshot online.
+        self._stable_color_by_key = {}
         self._seen_lap = None
         self._last_lap_banner_until = 0.0
         self._steer_visual = 0.0
@@ -4573,6 +4576,29 @@ class Game:
             entry["position"] = index
         return player_entry["position"]
 
+    def _stable_color_index(self, key, name=None):
+        """Cor fixa do piloto (v15): tabela por nome, senao memoria.
+
+        Offline, Luna e sempre vermelha, Theo laranja etc. Online,
+        a primeira vez que um id aparece ele ganha a menor cor livre
+        e guarda para sempre na sessao — snapshot reordenado por
+        posicao ou alguem saindo nao troca a cor de ninguem.
+        """
+        if _art_mod is not None and hasattr(_art_mod, "pilot_identity"):
+            identity = _art_mod.pilot_identity(name)
+            if identity is not None and identity["color_index"]:
+                return identity["color_index"]
+        cache = getattr(self, "_stable_color_by_key", None)
+        if cache is None:
+            cache = self._stable_color_by_key = {}
+        key = str(key or name or "piloto")
+        if key not in cache:
+            used = set(cache.values())
+            cache[key] = next(
+                (i for i in range(1, len(KART_COLORS)) if i not in used),
+                1 + len(cache) % max(1, len(KART_COLORS) - 1))
+        return cache[key]
+
     def _race_view(self):
         """Estado da corrida num formato só, para desenhar e posicionar sons.
 
@@ -4620,9 +4646,12 @@ class Game:
                     "estimated": bool(_get(player, "estimated", False)
                                       or _get(player, "estimated_finish",
                                               False)),
-                    # Jogador é sempre o ciano (0); oponentes pegam as
-                    # cores seguintes em sequência, sem buraco.
-                    "color_index": len(opponents) + 1,
+                    # Cor fixa por id/nome (v15), nunca pela ordem
+                    # do snapshot (que muda com a posicao).
+                    "color_index": self._stable_color_index(
+                        _get(player, "id") or _get(player, "player_id")
+                        or _get(player, "name"),
+                        _get(player, "name")),
                 })
             me_entry = {
                 "distance": float(_get(me, "distance", 0.0) or 0.0),
@@ -4691,7 +4720,9 @@ class Game:
                 "estimated": bool(
                     getattr(opponent, "estimated_finish", False)
                     or getattr(opponent, "estimated", False)),
-                "color_index": index + 1,
+                "color_index": self._stable_color_index(
+                    getattr(opponent, "name", index),
+                    getattr(opponent, "name", None)),
             })
         # Fonte única de posição (B3): jogador e oponentes ranqueados
         # juntos. Na contagem todos estão em distância 0 e o desempate
@@ -7125,15 +7156,15 @@ class Game:
         my_id = str(getattr(self.net, "player_id", "")) if self.net else ""
         # Cor do jogador é sempre o ciano; os demais pegam as outras
         # cores em sequência. Colunas alinhadas: kart, nome, estado.
-        other_color = 1
         entry_colors = []
         for entry in entries:
             if entry.get("id") == my_id:
                 entry_colors.append(KART_COLORS[0])
             else:
-                entry_colors.append(
-                    KART_COLORS[other_color % len(KART_COLORS)])
-                other_color += 1
+                entry_colors.append(KART_COLORS[
+                    self._stable_color_index(
+                        entry.get("id") or entry.get("display"),
+                        entry.get("display")) % len(KART_COLORS)])
         row_h = 44
         for index in range(8):
             column, row = divmod(index, 4)

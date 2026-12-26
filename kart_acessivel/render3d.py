@@ -636,7 +636,7 @@ def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True,
 #: jogador, perto e longe. O modelo detalhado de models3d.py (LOD2 com
 #: 5536 triângulos) NÃO entra no runtime; número/padrão/capacete foram
 #: portados para cá em geometria barata (quads de decalque).
-KART_LOD_FACE_BUDGETS = (600, 350, 120)
+KART_LOD_FACE_BUDGETS = (600, 350, 124)  # v15: +identidade no longe
 
 _SEGMENTS_7 = {
     "0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd",
@@ -694,20 +694,36 @@ def _digit_quads(b, digit, cx, cy, z, width, height, color):
 
 
 def _number_plate(b, number, outline, lod):
-    """Placa traseira branca com contorno e número legível de trás."""
-    # Contorno maior ATRÁS da placa (z maior = para dentro do kart);
-    # a placa branca e os dígitos ficam à frente dela (z menor).
-    # v14: placa discreta (0,32x0,26) — a branca gigante com "1"
-    # competia com a posicao do HUD e lia como o kart inteiro.
-    b.box((0, 0.74, -1.315), (0.38, 0.32, 0.04), outline, "contorno")
-    b.box((0, 0.74, -1.345), (0.32, 0.26, 0.04), _WHITE, "placa-numero")
+    """Placa traseira: numero do oponente ou estrela do jogador.
+
+    v15: o jogador nao carrega "1" (lia como posicao no HUD);
+    placa marinho com estrela dourada emissiva. Oponente ganha
+    placa branca um pouco maior, numero legivel a distancia.
+    """
+    if number is None:  # jogador: estrela
+        b.box((0, 0.74, -1.315), (0.42, 0.36, 0.04), _GOLD, "contorno")
+        b.box((0, 0.74, -1.345), (0.36, 0.30, 0.04), (10, 16, 42),
+              "placa-estrela")
+        points = []
+        for step in range(10):
+            radius = 0.115 if step % 2 == 0 else 0.052
+            angle = math.pi / 2 + step * math.pi / 5
+            points.append((radius * math.cos(angle),
+                           0.74 + radius * math.sin(angle), -1.372))
+        # Uma face so (n-gon plano): estrela legivel sem estourar
+        # o orcamento de faces do LOD longe.
+        b.prism(points, [(tuple(reversed(range(10))), _GOLD,
+                          "placa-estrela")])
+        return
+    b.box((0, 0.74, -1.315), (0.44, 0.37, 0.04), outline, "contorno")
+    b.box((0, 0.74, -1.345), (0.38, 0.31, 0.04), _WHITE, "placa-numero")
     text = str(number)
     if len(text) == 1:
-        _digit_quads(b, text, 0.0, 0.74, -1.372, 0.14, 0.19, (16, 18, 28))
+        _digit_quads(b, text, 0.0, 0.74, -1.372, 0.17, 0.23, (16, 18, 28))
     else:
-        _digit_quads(b, text[0], -0.08, 0.74, -1.372, 0.11, 0.18,
+        _digit_quads(b, text[0], -0.09, 0.74, -1.372, 0.13, 0.21,
                      (16, 18, 28))
-        _digit_quads(b, text[1], 0.08, 0.74, -1.372, 0.11, 0.18,
+        _digit_quads(b, text[1], 0.09, 0.74, -1.372, 0.13, 0.21,
                      (16, 18, 28))
 
 
@@ -804,7 +820,7 @@ def _paint_pattern(b, color_index, lod):
                  cz=0.72 + i * 0.14, length=0.42)
         sides(0.46, 0.2, white, cz=-0.35, length=0.3)
         sides(0.46, 0.2, white, cz=0.18, length=0.3)
-    limit = (99, 6, 3)[lod]
+    limit = (99, 6, 2)[lod]
     for decal in decals[:limit]:
         decal()
 
@@ -875,12 +891,16 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         band = _WHITE
     else:
         helmet = _WHITE
-        band = _shade(body, 0.72)
-    suit = _blend(body, (16, 20, 40), 0.62)
+        band = body
+    # v15 anti-blob: macacao e banda saturados na cor do piloto,
+    # asa com faixa da cor e lanterna emissiva — de tras e longe
+    # leem piloto+capacete+asa+placa, nao um bloco escuro.
+    suit = _blend(body, (16, 20, 40), 0.42)
     wing = (20, 24, 38)  # aerofólio carbono, não placa da cor do kart
     outline = tuple(outline[:3]) if outline else (16, 18, 28)
-    if number is None:
+    if number is None and color_index % len(_kart_colors()) != 0:
         number = color_index % 10 + 1
+    # color_index 0 = jogador: number fica None -> placa estrela.
     b = _Builder("kart")
 
     if lod == 2:
@@ -894,11 +914,13 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
                       body, "carroceria")
         b.box((0, 1.22, -1.22), (1.12, 0.07, 0.4), wing, "aerofolio",
               pitch=math.radians(-10))
+        _quad_top(b, 0, 1.265, -1.22, 1.12, 0.2, body, "neon")
         b.box((0, 0.96, -0.5), (0.56, 0.66, 0.36), suit, "macacao",
               pitch=math.radians(10))
+        _quad_rear(b, 0, 1.2, -0.72, 0.76, 0.2, suit, "macacao")
+        _quad_rear(b, 0, 0.94, -1.31, 0.66, 0.09, body, "lanterna")
         b.sphere((0, 1.42, -0.56), 0.35, helmet, "capacete",
                  segments=6, rings=3, scale=(0.94, 1.02, 1.05))
-        _quad_rear(b, 0, 1.46, -0.2, 0.42, 0.18, (14, 22, 40), "viseira")
         _number_plate(b, number, outline, lod)
         _paint_pattern(b, color_index, lod)
         _helmet_pattern(b, color_index, outline, lod, band_color=band)
@@ -935,7 +957,7 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         if lod == 0:  # detalhe mecanico so no jogador (orcamento)
             b.box((0, 0.52, -1.3), (0.78, 0.3, 0.04), (18, 22, 36),
                   "grade-motor")
-            b.box((0, 0.92, -1.3), (0.62, 0.07, 0.04), (235, 45, 55),
+            b.box((0, 0.92, -1.3), (0.66, 0.09, 0.04), body,
                   "lanterna")
             for fin_x in (-0.3, -0.1, 0.1, 0.3):
                 b.box((fin_x, 0.3, -1.32), (0.05, 0.22, 0.18), _DARK,
@@ -961,8 +983,8 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
               pitch=math.radians(-10))
         # Filete do acento na borda traseira do aerofólio: a asa
         # carbono ganha leitura de peça, não de placa solta.
-        b.box((0, 1.24, -1.42), (1.12, 0.03, 0.07), accent,
-              "aerofolio-filete", pitch=math.radians(-10))
+        b.box((0, 1.24, -1.42), (1.12, 0.05, 0.07), body,
+              "neon", pitch=math.radians(-10))
 
         # Piloto: pernas, tronco, braços, capacete.
         for side in (-1, 1):
@@ -976,10 +998,15 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
                              "luva")
         b.tapered_box((0, 0.96, -0.5), (0.6, 0.38), (0.52, 0.34), 0.66,
                       suit, "macacao", pitch=math.radians(10))
-        # Ombros largos acima do banco (anatomia de tras, v14).
+        # Ombros largos acima do banco (anatomia de tras, v14/v15:
+        # tambem no LOD1, o oponente perto nao e blob).
         if lod == 0:
             b.box((0, 1.22, -0.58), (0.78, 0.2, 0.3), suit, "macacao",
                   pitch=math.radians(10))
+        else:  # quad: ombros legiveis sem estourar o LOD1
+            _quad_rear(b, 0, 1.22, -0.74, 0.78, 0.2, suit, "macacao")
+        if lod == 1:
+            _quad_rear(b, 0, 0.94, -1.31, 0.66, 0.09, body, "lanterna")
         b.box((0, 1.02, -0.28), (0.4, 0.44, 0.05), accent, "faixa",
               pitch=math.radians(10))
         # Faixa vertical nas costas (o que a câmera atrás vê):
@@ -1914,7 +1941,7 @@ def _theme_light(theme):
     mood = str(theme.get("mood", "")).lower()
     if mood == "serra" or "serra" in name or "neblina" in name:
         return {"sun_dir": _norm((-0.72, 0.42, 0.42)),
-                "ambient": 0.52, "diffuse": 0.46,
+                "ambient": 0.43, "diffuse": 0.44,
                 "tint": (0.92, 0.88, 1.06),
                 "fog_start": 60.0, "fog_max": 0.78,
                 "fog_color": theme.get("fog", (66, 54, 98)),
@@ -1941,7 +1968,7 @@ _EMISSIVE_MATERIALS = frozenset(
     ("placa-numero", "numero", "placa", "seta", "filete",
      "quadriculado", "quadriculado-claro", "capacete", "lanterna",
      "pneu-faixa", "capacete-padrao", "luminaria", "feixe",
-     "neon", "fruta", "lampada"))
+     "neon", "fruta", "lampada", "placa-estrela"))
 
 
 class _FaceBatch:
@@ -2984,7 +3011,7 @@ class Renderer3D:
             lod = 2
         colors = kart_colors or _kart_colors()
         color_index = kart["color_index"] % len(colors)
-        accent = _GOLD if color_index == 0 else _WHITE
+        accent = _GOLD if color_index == 0 else colors[color_index]
         # Alto contraste: contorno amarelo vivo em todos os karts.
         outline = (255, 230, 0) if high_contrast else None
         speed = kart["speed"]
@@ -3519,7 +3546,8 @@ class Renderer3D:
                 return
             self._frames_since_change = 0
             if self._auto_scale < 1.0:
-                self._auto_scale = min(1.0, self._auto_scale * 1.2)
+                climb = 1.5 if ema < 7.0 else 1.2
+                self._auto_scale = min(1.0, self._auto_scale * climb)
             elif self._auto_level < len(AUTO_LEVELS) - 1:
                 self._set_auto_level(self._auto_level + 1)
 

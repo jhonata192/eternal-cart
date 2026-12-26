@@ -479,8 +479,12 @@ class TestJudgeRegressions(unittest.TestCase):
                 self.assertLessEqual(kart.polygon_count, budget,
                                      (lod, index))
                 materials = {face.material for face in kart.faces}
-                self.assertIn("numero", materials)
-                self.assertIn("placa-numero", materials)
+                if index == 0:  # jogador: estrela, nunca "1" (v15)
+                    self.assertIn("placa-estrela", materials)
+                    self.assertNotIn("numero", materials)
+                else:
+                    self.assertIn("numero", materials)
+                    self.assertIn("placa-numero", materials)
                 self.assertIn("padrao", materials)
                 self.assertIn("capacete-padrao", materials)
                 self.assertIn("contorno", materials)
@@ -519,11 +523,12 @@ class TestJudgeRegressions(unittest.TestCase):
         vale = render3d._theme_light(TRACK_THEMES[0])
         serra = render3d._theme_light(TRACK_THEMES[1])
         farol = render3d._theme_light(TRACK_THEMES[2])
-        self.assertFalse(vale["night"])
+        # v15: noite de corrida nas tres, como o menu.
+        self.assertTrue(vale["night"])
         self.assertTrue(serra["night"])
+        self.assertTrue(farol["night"])
         self.assertLess(serra["ambient"], vale["ambient"] - 0.1)
         self.assertLess(serra["fog_max"], 0.8)  # névoa não vira lava
-        self.assertGreater(farol["tint"][0], farol["tint"][2])
 
     def test_auto_adapts_below_low_with_dynamic_scale(self):
         renderer = render3d.Renderer3D()

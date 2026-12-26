@@ -68,13 +68,14 @@ class FirstScreenV14Test(unittest.TestCase):
 
 class KartHudV14Test(unittest.TestCase):
     def test_number_plate_discreet(self):
-        mesh = render3d.build_kart_mesh(lod=0)
+        # Oponente (jogador v15 tem placa-estrela, sem numero).
+        mesh = render3d.build_kart_mesh(color_index=1, lod=0)
         plate = [f for f in mesh.faces if f.material == "placa-numero"]
         self.assertTrue(plate)
         xs = [mesh.vertices[i][0] for f in plate for i in f.indices]
         ys = [mesh.vertices[i][1] for f in plate for i in f.indices]
-        self.assertLessEqual(max(xs) - min(xs), 0.34)
-        self.assertLessEqual(max(ys) - min(ys), 0.28)
+        self.assertLessEqual(max(xs) - min(xs), 0.40)
+        self.assertLessEqual(max(ys) - min(ys), 0.33)
 
     def test_identity_materials_emissive(self):
         for material in ("capacete", "lanterna", "pneu-faixa"):

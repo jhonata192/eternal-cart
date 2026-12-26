@@ -66,6 +66,8 @@ __all__ = [
     "KART_COLORS",
     "KART_COLOR_NAMES",
     "KART_PATTERNS",
+    "PILOT_IDENTITIES",
+    "pilot_identity",
     "TRACK_THEMES",
     "ITEM_NAMES",
     "LOGO_SLOGAN",
@@ -158,6 +160,33 @@ KART_PATTERNS = [
     "chamas",          # 9 chamas brancas na traseira
 ]
 
+#: Identidade fixa de cada piloto (v15): nome -> cor/numero/placa.
+#: A cor NUNCA muda com posicao, ordem do snapshot ou tela (menu,
+#: hero, corrida, lobby e classificacao mostram o mesmo piloto).
+#: O jogador nao tem numero: placa dourada com estrela, para o "1"
+#: nao ser lido como posicao no HUD.
+PILOT_IDENTITIES = (
+    {"name": "Você", "color_index": 0, "number": None, "plate": "estrela"},
+    {"name": "Luna", "color_index": 1, "number": 2, "plate": "numero"},
+    {"name": "Theo", "color_index": 2, "number": 3, "plate": "numero"},
+    {"name": "Mia", "color_index": 3, "number": 4, "plate": "numero"},
+    {"name": "Rafa", "color_index": 4, "number": 5, "plate": "numero"},
+    {"name": "Ivy", "color_index": 5, "number": 6, "plate": "numero"},
+    {"name": "Nico", "color_index": 6, "number": 7, "plate": "numero"},
+    {"name": "Bia", "color_index": 7, "number": 8, "plate": "numero"},
+    {"name": "Otto", "color_index": 8, "number": 9, "plate": "numero"},
+)
+
+
+def pilot_identity(name):
+    """Identidade fixa pelo nome (sem acento/caixa), ou None."""
+    key = str(name or "").strip().lower()
+    for identity in PILOT_IDENTITIES:
+        if identity["name"].lower() == key:
+            return identity
+    return None
+
+
 #: Itens do jogo, nos nomes internos usados pela lógica da corrida.
 ITEM_NAMES = ("turbo", "escudo", "oleo")
 
@@ -206,7 +235,7 @@ TRACK_THEMES = [
         "mountain": (40, 36, 76), "hill": (24, 50, 54),
         "grass": ((28, 68, 56), (21, 56, 46)),
         "dirt": ((82, 72, 66), (68, 60, 56)),
-        "asphalt": ((44, 44, 60), (35, 35, 50)),
+        "asphalt": ((36, 36, 50), (29, 29, 42)),
         "rumble": ((214, 64, 64), (232, 238, 244)),
         "accent": (255, 170, 90), "fog": (66, 54, 98),
         "edge_light": (255, 170, 90), "mood": "serra",
@@ -1139,8 +1168,8 @@ def draw_kart(surface, x, y, scale, color, name=None, tilt=0,
         pilot_index = KART_COLORS.index(color)
     if is_player is None:
         is_player = pilot_index == 0
-    if number is None and pilot_index is not None:
-        number = pilot_index + 1
+    if number is None and pilot_index:
+        number = pilot_index + 1  # jogador (0): estrela, sem numero
     dark = shade(color, 0.55)
     mid_dark = shade(color, 0.78)
     light = shade(color, 1.32)
@@ -1331,11 +1360,24 @@ def draw_kart(surface, x, y, scale, color, name=None, tilt=0,
     if is_player:
         pygame.draw.circle(temp, COLORS["gold"], pt(0, -48),
                            max(1.0, 19 * s), max(1, int(4 * s)))
-    if number is not None and scale >= 0.34:
-        font = get_font(max(12, int(38 * min(scale, 1.2) * ss)), bold=True)
-        label = font.render(str(number), True, ink)
-        temp.blit(label, (cx - label.get_width() / 2,
-                          ground - 48 * s - label.get_height() / 2))
+    if scale >= 0.34 and (number is not None or is_player):
+        # Placa traseira: numero do oponente ou estrela dourada do
+        # jogador sobre marinho (v15, nunca "1" confundindo posicao).
+        if is_player:
+            circle(0, -48, 18, COLORS["navy"], outline_w=3)
+            star = []
+            for step in range(10):
+                radius = 13.5 if step % 2 == 0 else 6.0
+                angle = -math.pi / 2 + step * math.pi / 5
+                star.append((radius * math.cos(angle),
+                             -48 + radius * math.sin(angle)))
+            poly(star, COLORS["gold"], outline_w=2)
+        else:
+            font = get_font(max(12, int(38 * min(scale, 1.2) * ss)),
+                            bold=True)
+            label = font.render(str(number), True, ink)
+            temp.blit(label, (cx - label.get_width() / 2,
+                              ground - 48 * s - label.get_height() / 2))
 
     # --- assento bucket: casco alto atrás do tronco, apoios laterais
     # de cabeça/ombro e almofada interna. É o assento que separa o
