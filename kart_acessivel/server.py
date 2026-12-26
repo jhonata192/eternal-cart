@@ -397,8 +397,13 @@ class _Client:
                     return
                 try:
                     self.sock.sendall(item)
+                except (socket.timeout, TimeoutError):
+                    # Não lê os estados (caminho do Windows, sem
+                    # TCP_INFO): corte por lentidão, sem graça.
+                    self.cut_by_server = True
+                    return
                 except OSError:
-                    return  # timeout/queda: corta só este cliente.
+                    return  # queda: corta só este cliente.
         finally:
             with self._out_cond:
                 self._closed = True
