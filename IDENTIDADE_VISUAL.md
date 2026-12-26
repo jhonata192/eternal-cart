@@ -20,8 +20,10 @@ listas em texto puro, sem tabelas nem imagens.
 
 - Nome: Eternal Cart. "Eternal" é a corrida que nunca acaba, a vontade de
   correr mais uma volta; "Cart" é o kart, escrito com C de propósito.
-- Símbolo (v11): o KART inteiro, de perfil. Capacete branco com
-  faixa vermelha e viseira escura em cunha voltada para a frente
+- Símbolo (v12): o KART inteiro, de perfil. Capacete branco com
+  faixa vermelha e viseira escura em banda curva acompanhando a
+  curvatura do capacete, voltada para a frente (sem cunha
+  pontuda, que lia como mordida)
   (o capacete tem cerca de um terço da altura do símbolo),
   pescoço e gola visíveis entre o capacete e o ombro, tronco
   inclinado para a frente em macacão vermelho — cor distinta do
@@ -224,7 +226,7 @@ ultrapassagens e posições pelo nome.
   Por isso os tamanhos desta identidade são declarados em pixels
   REAIS de caixa-alta medidos no desenho de 1024 por 720, com o
   nominal entre parênteses.   reais de caixa-alta medidos no desenho de 1024 por 720, com o
-  Sistema da tela inicial (v11), medido na
+  Sistema da tela inicial (v12), medido na
   fonte renderizada (caixa-alta / altura-x): pergunta 28/21
   (58 bold), título dos cartões 32/24 (64 bold), descrição 27/20
   (54 regular), etiqueta 26/19 (52 regular), selo SELECIONADO 22
@@ -389,88 +391,103 @@ se move sozinho, devagar, atrás do logo.
   e chegada ganham a faixa quadriculada de `draw_checkered_strip`.
 - Resultados: painel com a classificação em texto grande, o kart do
   jogador em destaque com `draw_kart` e a posição final falada por voz.
-- Tela inicial (v11), descrição conferida item a item no print de
-  1024 por 720: cena hero noturna em perspectiva estilizada (as
-  bordas retas da pista, prolongadas, se encontram acima do
-  horizonte; não é ponto de fuga único no horizonte), sem
-  estrelas, morros, árvores, arquibancada, pilha de pneus nem
-  filetes neon, e opaca (alfa 255 em todos os pixels). A direção
-  da corrida é para longe da câmera. Grade desencontrada com a
-  profundidade real: o kart 1, vermelho e pole position, está
-  longe e pequeno, rodas em y 388, perto da linha; o kart 2,
-  amarelo, está atrás dele, à esquerda, rodas em y 414; o kart 3,
-  azul e protagonista, é o último dos três, grande em primeiro
-  plano à direita, rodas em y 430. Topos dos capacetes
-  escalonados (y 318, 304 e 278) e silhuetas sem sobreposição.
-  Vagas pintadas com a borda dianteira à frente do topo das
-  rodas dianteiras (140 vezes a escala à frente do chão): nos
-  karts 1 e 2 os segmentos dianteiros aparecem dos dois lados do
-  banco; no kart 3 a borda dianteira (y 324) fica atrás do banco
-  e o que se vê é laterais (em parte atrás das rodas dianteiras)
-  e traseira. A borda dianteira da vaga do kart 1 fica em y 339,
-  17 pixels abaixo da linha de chegada quadriculada (y 308 a 322,
-  só dentro do asfalto), e a traseira da vaga do kart 3 termina
-  em y 442, inteira acima da prateleira da interface (y 448).
-  Zebra de segmentos alternados vermelho fosco e branco fora do
-  asfalto e tracejado das faixas. Pórtico em treliça aberta sobre
-  a linha, pés em y 324 com bases inteiras além da borda externa
-  da zebra dos dois lados (x 539 a 585 e 857 a 903; a esquerda
-  parcialmente atrás do capacete do kart 2 e a direita com a
-  borda esquerda atrás do banco do kart 3) e painel central de
-  luzes: três acesas (disco cheio com núcleo claro) e duas
-  apagadas (anel vazado), distinguíveis sem depender só da cor.
-  Cerca no horizonte à direita, do poste do pórtico até a borda.
-  Uma fonte de luz só: o refletor à direita, com a base recuada
-  em y 386 inteira fora da zebra, cone em gradiente descendo das
-  luminárias até a poça quente no asfalto entre os karts 2 e 3
-  (luminância medida no print: cone cerca de 107 contra 65 do
-  céu ao lado; poça cerca de 73 contra 42 do asfalto fora dela),
-  capacetes ovais de 72 por 64 com o lado esquerdo em gradiente
-  mais escuro que o direito (195 contra 253 no kart 3), borda
+- Tela inicial (v12), descrição conferida item a item no print de
+  1024 por 720 e só afirmando o que os testes medem em pixel:
+  cena hero noturna em perspectiva estilizada (as bordas retas da
+  pista, prolongadas, se encontram acima do horizonte; não é
+  ponto de fuga único no horizonte), sem estrelas, morros,
+  árvores, arquibancada, pilha de pneus nem filetes neon, e
+  opaca (alfa 255 em todos os pixels). A direção da corrida é
+  para longe da câmera. Grade desencontrada com a profundidade
+  real: o kart 1, vermelho e pole position, está longe e
+  pequeno, centro x 685, rodas em y 388, perto da linha; o
+  kart 2, amarelo, está atrás dele, à esquerda, centro x 572,
+  rodas em y 414; o kart 3, azul e protagonista, é o último dos
+  três, grande em primeiro plano à direita, centro x 815, rodas
+  em y 430. Topos dos capacetes escalonados (y 318, 304 e 278).
+  Câmera 3/4 traseira leve, a mesma nos três karts: vê-se o lado
+  esquerdo de cada um — uma roda dianteira com cubo metálico
+  visível acima do pneu traseiro esquerdo (pixel metálico medido
+  no render final dos três), o bico em cunha entre a roda e o
+  banco e o arco esquerdo do volante espiando à esquerda do
+  banco, com a luva esquerda sobre ele; a roda dianteira direita
+  e a viseira ficam ocultas atrás do banco, do motor e do pneu
+  traseiro e não são desenhadas. A bitola dianteira projetada é
+  menor que a traseira, e a dianteira visível passa atrás do
+  pneu traseiro esquerdo abaixo do topo dele (oclusão declarada).
+  Eixo e braço de suspensão aparecem no vão entre o banco e a
+  roda dianteira. Motor recolhido à direita do banco, bloco
+  aletado com escapamento de boca pequena (diâmetro de 14
+  unidades) acima do pneu traseiro, sem sobrepor caixa de roda
+  nenhuma e com suporte curto até o motor, sem poste pela face
+  do pneu. Piloto sentado: banco com encosto e abas visíveis dos
+  dois lados do tronco, pescoço curto e gola entre o capacete e
+  os ombros, costas em macacão de cor distinta da carroceria
+  (azul-marinho nos karts 1 e 3, roxo no 2) sem faixa branca
+  central, braços convergindo para a frente — esquerdo até a
+  luva sobre o aro, direito com a luva parcialmente oculta atrás
+  do tronco — e luvas sem anel ou círculo interno. Capacetes
+  ovais de 72 por 64 em gradiente contínuo de muitos degraus
+  (pelo menos 8 degraus de luminância no terço esquerdo do
+  kart 3, nenhum platô maior que 4 pixels fora da faixa, medido
+  em teste), escuro à esquerda e claro à direita, brilho
+  mascarado dentro da elipse e borda quente à direita. Vagas
+  pintadas com a borda dianteira à frente do topo das rodas
+  dianteiras (140 vezes a escala à frente do chão): nos karts 1
+  e 2 os segmentos dianteiros aparecem dos dois lados do banco;
+  no kart 3 a borda dianteira (y 324) fica atrás do banco e o
+  que se vê é laterais e traseira. A borda dianteira da vaga do
+  kart 1 fica em y 339, 17 pixels abaixo da linha de chegada
+  quadriculada (y 308 a 322, só dentro do asfalto), e a traseira
+  da vaga do kart 3 termina em y 442, inteira acima da
+  prateleira da interface (y 448). Zebra de segmentos alternados
+  vermelho fosco e branco fora do asfalto e tracejado das
+  faixas. Pórtico em treliça aberta sobre a linha, pés em y 324
+  com bases de concreto claro inteiras além da borda externa da
+  zebra dos dois lados (x 513 a 559 e 883 a 929), fração visível
+  de cada base medida por render diferencial com meta de pelo
+  menos 70 por cento da caixa, poste contínuo até o pé e painel
+  central de luzes: três acesas (disco cheio com núcleo claro) e
+  duas apagadas (anel vazado), distinguíveis sem depender só da
+  cor. Cerca no horizonte à direita, do poste do pórtico até a
+  borda. Uma fonte de luz só: o refletor à direita, com a base
+  recuada em y 386 inteira fora da zebra, cone em gradiente
+  descendo das luminárias e pousando na poça quente no asfalto
+  entre os karts 2 e 3 (mediana da região visível com R menos B
+  positivo e luminância bem acima do asfalto fora dela, medido
+  em teste por mediana de região, nunca ponto único), borda
   quente à direita e sombra projetada para a esquerda, além do
   contato sob os pneus; o kart mais longe é o mais escuro.
-  Piloto sentado: banco com encosto e abas iguais visíveis dos
-  dois lados do tronco, faixa de pescoço e gola entre o capacete
-  e os ombros, costas em macacão de cor distinta da carroceria
-  (azul-marinho nos karts 1 e 3, roxo no 2), braços dobrados com
-  luvas brancas com polegar na altura do peito, ao lado do tronco
-  — sem volante nem viseira à vista, porque de costas eles ficam
-  ocultos. Motor de um lado só, à direita do banco, bloco
-  aletado recolhido com escapamento de boca voltada para a câmera
-  fora da silhueta do pneu e suporte visível até o para-choque.
-  Rodas dianteiras menores, mais altas na tela e FORA da
-  silhueta dos pneus traseiros, com flanco, cubo, sulcos, base e
-  sombra de contato visíveis além do pneu traseiro; eixo e
-  braços de suspensão aparecem dos dois lados do banco até os
-  cubos, e o bico não aparece de costas (fica atrás do
-  banco/painel). A dianteira direita só perde o canto superior
-  interno atrás da boca do escapamento. Pneus traseiros com
-  volume: ombro afunilado, banda em gradiente, parede externa e
-  sulcos até o contato (cerca de 17 por cento dos pixels do pneu
-  do kart 3 abaixo de luminância 25, contra 51 por cento na
-  v10). Placa de número montada por hastes no para-choque.
-  Coluna esquerda: logo, pergunta e nota secundária de estado
-  sempre presente (com voz detectada, confirma; sem voz
-  sintetizada, orienta para o leitor de tela — os dois estados
-  conferidos em prints separados, com diferença medida na região
-  da nota), painel de 432 por 108 com borda direita em x 468, sem
-  invadir a pista, ícone de informação (não alerta), contexto
-  menor e solução em negrito. No menu principal o painel de
-  opções cobre o kart 2 inteiro, sem fatiar kart nenhum; os
-  karts 1 e 3 ficam visíveis à direita. Cartões SIM/NÃO de
-  geometria fixa (460 por 144, x 36 e 528, y 492) nos dois
-  estados, ícones na mesma base óptica; o não focado tem fundo e
-  textos próprios mais claros, sem véu por cima. Foco: um anel
-  dourado grosso único, selo SELECIONADO inteiro acima do cartão
-  e do anel (selo em y 440 a 476, anel a partir de y 482, folga
-  de 6 pixels) e cartão focado mais claro com contraste alto
-  medido (descrição focada 11,1 para 1). Rodapé em grade
-  uniforme: margens de 36 dos dois lados e vãos iguais de 94
-  entre os três comandos, medidos na geometria, setas dentro da
-  cápsula. Prints de validação sempre identificados pelo estado:
-  os dois focos em tamanho cheio, o estado sem voz, cinza e
-  50/25 por cento com o SIM focado, mais folha do símbolo em
-  320/192/128/64/32/16 e ícone em 128/64/48/32/16.
+  Pneus traseiros com volume: ombro afunilado, banda em
+  gradiente, parede externa com um contorno só e sulcos até o
+  contato (cerca de 17 por cento dos pixels do pneu do kart 3
+  abaixo de luminância 25). Placa de número montada por hastes
+  no para-choque. Coluna esquerda: logo, pergunta e nota
+  secundária de estado sempre presente (com voz detectada,
+  confirma; sem voz sintetizada, orienta para o leitor de tela —
+  os dois estados conferidos em prints separados, com diferença
+  medida na região da nota), painel de 432 por 108 com borda
+  direita em x 468, sem invadir a pista, ícone de informação
+  (não alerta), contexto menor e solução em negrito. No menu
+  principal o painel de opções tem 470 de largura e termina em
+  x 518: não engole mais o kart 2 nem o poste esquerdo do
+  pórtico — capacete, banco e roda dianteira do kart 2 e os
+  karts 1 e 3 ficam visíveis à direita do painel; só a vaga
+  pintada do kart 2 e a borda esquerda da base do pórtico
+  passam atrás dele. Cartões SIM/NÃO de geometria fixa (460 por
+  144, x 36 e 528, y 492) nos dois estados, ícones na mesma base
+  óptica; o não focado tem fundo e textos próprios mais claros,
+  sem véu por cima. Foco: um anel dourado grosso único, selo
+  SELECIONADO inteiro acima do cartão e do anel (selo em y 440 a
+  476, anel a partir de y 482, folga de 6 pixels) e cartão
+  focado mais claro com contraste alto medido (descrição focada
+  11,1 para 1). Rodapé em grade uniforme: margens de 36 dos dois
+  lados e vãos iguais de 94 entre os três comandos, medidos na
+  geometria, setas dentro da cápsula. Prints de validação sempre
+  identificados pelo estado: os dois focos em tamanho cheio, o
+  estado sem voz, cinza e 50/25 por cento com o SIM focado, mais
+  folha do símbolo em 320/192/128/64/32/16 e ícone em
+  128/64/48/32/16.
 ## 9. Guia de integração para o desenvolvedor do cliente
 
 Importe uma vez, no cliente:

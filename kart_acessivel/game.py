@@ -1179,8 +1179,10 @@ class Game:
         self._was_in_curve = False
         self._offroad_beep_last = 0.0
         self._was_offroad = False
-        self._oil_warn_last = 0.0
-        self._oil_warn_key = None
+        # Acumulador do passo fixo da simulação offline (1/60):
+        # a calibração do gameplay vale nesse dt; o dt variável
+        # do quadro (até 0,05) não entra mais direto no race.update.
+        self._race_accumulator = 0.0
         # Derrapagem (skid.ogg): último disparo, força do evento slide
         # e até quando repetir sem estado de slide no snapshot online.
         self._skid_last = 0.0
@@ -2079,9 +2081,10 @@ class Game:
         ``opponent_pass``: no máximo um whoosh por intervalo global, só
         do oponente mais próximo (passagem ao lado tem prioridade, mas
         também respeita um intervalo mínimo). Motores posicionais: só
-        os 3 oponentes mais próximos. Caixa de item: ping com o lado da
-        caixa mais perto da sua lateral, ritmo pela proximidade. Óleo
-        no caminho à frente é avisado por voz uma vez por poça.
+        os 3 oponentes mais próximos. Caixa de item: ping na
+        lateral real da próxima caixa (cue_state), ritmo pela
+        proximidade. Óleo à frente é avisado só pelo evento
+        oil_ahead da simulação, nunca por polling aqui.
         """
         if self.state not in (ST_RACE, ST_ONLINE_RACE):
             return
@@ -2183,13 +2186,19 @@ class Game:
             self._engine_keys_on = active
 
         # --- ping da caixa de item, com lado e ritmo por proximidade ---
-        if not view.get("item") and view.get("race_state") == "racing":
-            next_box = (int(view["distance"] // 400.0) + 1) * 400.0
-            ahead = next_box - view["distance"]
+        # A caixa real vem do cue_state da simulação
+        # (next_item_box: índice, distância à frente e lateral da
+        # caixa de verdade). A conta antiga (caixa a cada 400 m,
+        # lateral -0,55/0/0,55) mentia na maioria das aproximações.
+        # Sem cue, silêncio: nunca inventar caixa.
+        cue = self._cue_state(view)
+        box = cue.get("next_item_box") if cue else None
+        if box and not view.get("item") \
+                and view.get("race_state") == "racing":
+            ahead = float(box.get("distance") or 0.0)
             if 0 < ahead <= 90.0:
-                box_lateral = min((-0.55, 0.0, 0.55),
-                                  key=lambda lat: abs(lat - view["lateral"]))
-                rel_lateral = box_lateral - view["lateral"]
+                rel_lateral = float(box.get("lateral") or 0.0) \
+                    - view["lateral"]
                 interval = 0.55 if ahead <= 25 else \
                     0.9 if ahead <= 55 else 1.4
                 if now - self._item_near_last >= interval:
@@ -2198,36 +2207,20 @@ class Game:
                         "item_near", ahead, rel_lateral,
                         volume=0.95 if ahead <= 25 else 0.75,
                         rel_velocity=view.get("speed") or 0.0,
-                        object_id=f"item_box:{next_box:.0f}")
+                        object_id=f"item_box:{box.get('index')}")
                 if ahead <= 30.0 and abs(rel_lateral) > 0.35 \
-                        and self._item_near_box != next_box:
-                    self._item_near_box = next_box
+                        and self._item_near_box != box.get("index"):
+                    self._item_near_box = box.get("index")
                     side_word = "esquerda" if rel_lateral < 0 else "direita"
                     self.speak_throttled(
                         "item_side",
                         f"Caixa de item à {side_word}!", 5.0,
                         priority="low")
 
-        # --- óleo no caminho à frente: aviso único por poça ---
-        if view.get("race_state") == "racing":
-            for pool in view.get("pools") or []:
-                ahead = pool["distance"] - view["distance"]
-                rel_lateral = pool["lateral"] - view["lateral"]
-                if 8.0 < ahead <= 55.0 and abs(rel_lateral) < 0.45:
-                    key = round(pool["distance"])
-                    if key != self._oil_warn_key \
-                            and now - self._oil_warn_last >= 5.0:
-                        self._oil_warn_key = key
-                        self._oil_warn_last = now
-                        if rel_lateral < -0.15:
-                            where = "à esquerda"
-                        elif rel_lateral > 0.15:
-                            where = "à direita"
-                        else:
-                            where = "bem à frente"
-                        self.speak(f"Óleo {where}, cuidado!",
-                                   priority="normal", key="oil_ahead")
-                    break
+        # Óleo à frente: fonte única é o evento oil_ahead da
+        # simulação (handler em _handle_race_event). O polling de
+        # pools que existia aqui avisava a mesma poça uma segunda
+        # vez, com outra frase: removido (v12).
 
     def _engine_start(self):
         if not self._engine_on:
@@ -3225,6 +3218,7 @@ class Game:
         self._music("race")  # trilha de corrida (ducking sob a voz)
         self._last_position = getattr(self.race, "position", None)
         self._use_item_pressed = False
+        self._race_accumulator = 0.0
         self._reset_race_audio_state()
         self._countdown_value = 3
         self._result_lines = []
@@ -3240,6 +3234,7 @@ class Game:
         self._set_menu(ST_PAUSE, pause_menu())
 
     def _resume_race(self):
+        self._race_accumulator = 0.0
         self.state = ST_RACE
         self._music("race")
         self._engine_start()
@@ -3272,10 +3267,27 @@ class Game:
             self._music("menu")
         if self.state == ST_RACE and self.race is not None:
             steer, accelerate, brake, use_item = self._read_driving_input()
-            try:
-                events = self.race.update(dt, steer, accelerate, brake, use_item) or []
-            except Exception:
-                events = []
+            # Passo fixo 1/60 com acumulador: a simulação é
+            # calibrada nesse dt (re-julgamento gameplay), então o
+            # dt variável do quadro só alimenta o acumulador.
+            # Teto de 5 passos por quadro evita espiral da morte
+            # após engasgo; o excedente é descartado. Online não
+            # passa por aqui (servidor manda) e o render segue no
+            # ritmo do quadro.
+            step = 1.0 / 60.0
+            self._race_accumulator = min(
+                getattr(self, "_race_accumulator", 0.0) + dt,
+                5 * step)
+            events = []
+            while self._race_accumulator >= step:
+                self._race_accumulator -= step
+                try:
+                    events.extend(self.race.update(
+                        step, steer, accelerate, brake,
+                        use_item) or [])
+                except Exception:
+                    pass
+                use_item = False  # item é consumido no 1o passo
             for event in events:
                 self._handle_race_event(event)
             player = getattr(self.race, "player", None)
@@ -4055,6 +4067,7 @@ class Game:
         for player in players:
             if isinstance(player, str):
                 pid, name, ready, is_host = player, player, False, False
+                connected = True
             else:
                 pid = _get(player, "id")
                 if pid is None:
@@ -4063,12 +4076,14 @@ class Game:
                 ready = bool(_get(player, "ready", False))
                 is_host = bool(_get(player, "is_host", False)
                                or _get(player, "host", False))
+                connected = _get(player, "connected", True) is not False
             pid = str(pid if pid is not None else name)
             seen_names[name] = seen_names.get(name, 0) + 1
             display = name if seen_names[name] == 1 \
                 else f"{name} ({seen_names[name]})"
             new_state[pid] = {"id": pid, "name": name, "display": display,
-                              "ready": ready, "is_host": is_host}
+                              "ready": ready, "is_host": is_host,
+                              "connected": connected}
         if not new_state:
             return
         old_state = self._lobby_state
@@ -4131,6 +4146,14 @@ class Game:
                     self.speak(f"{entry['display']} entrou na sala. "
                                f"Agora são {len(new_state)} jogadores.",
                                priority="normal", key="lobby")
+            elif entry.get("connected", True) != old_state[pid].get(
+                    "connected", True) and pid != my_id:
+                self.speak(
+                    f"{entry['display']} "
+                    + ("reconectou." if entry.get("connected", True)
+                       else "caiu da conexão; a vaga fica guardada "
+                            "por alguns segundos para reconectar."),
+                    priority="normal", key="lobby")
             elif entry["ready"] != old_state[pid]["ready"] \
                     and not entry["is_host"]:
                 if pid == my_id:
@@ -4267,8 +4290,23 @@ class Game:
             results = message.get("results") or message.get("ranking") or \
                 getattr(self.net, "results", None)
             self._finish_online(results)
+        elif mtype == "reconnecting":
+            # Queda com vaga guardada no servidor: avisa e espera a
+            # retomada automática, sem sair da corrida/sala.
+            self.play("error")
+            self.speak("Conexão caiu. Tentando reconectar e retomar "
+                       "sua vaga...", priority="urgent")
+        elif mtype == "reconnected":
+            self.play("lap")
+            latency = message.get("latency_ms")
+            extra = (f" Latência de {round(latency)} milissegundos."
+                     if isinstance(latency, (int, float)) else "")
+            self.speak("Reconectado! Você voltou para a sala." + extra,
+                       priority="urgent")
         elif mtype in ("disconnected", "closed", "kicked"):
-            self._leave_online_to_menu("A conexão com o servidor foi encerrada.")
+            self._leave_online_to_menu(
+                "A conexão com o servidor foi encerrada e não foi "
+                "possível reconectar.")
 
     def _start_online_race(self):
         if self.state == ST_ONLINE_RACE:
@@ -6602,11 +6640,13 @@ class Game:
             self._draw_notice()
             return
         desc_font = self._font(28, bold=False)
-        # 575: o painel cobre o kart 2 inteiro da cena hero (até
-        # x 623; o escapamento dele termina em ~621) sem fatiar o
-        # kart 1, cuja roda dianteira esquerda começa em x 623 —
-        # só o canto da vaga pintada do kart 2 aparece (v11).
-        panel_w = 760 if self.state == ST_SETTINGS else 575
+        # 470 (v12): o painel termina em x 518 e não engole mais
+        # o kart 2 nem o poste esquerdo do pórtico (x 527-545,
+        # base 513-559): capacete, banco e roda dianteira do
+        # kart 2 (centro 572) e os karts 1 e 3 ficam visíveis à
+        # direita do painel. Só a vaga pintada do kart 2 e a
+        # borda esquerda da base do pórtico passam atrás dele.
+        panel_w = 760 if self.state == ST_SETTINGS else 470
         panel_x = 512 - panel_w // 2 if self.state == ST_SETTINGS else 48
         desc_lines = self._wrap_lines(str(description), desc_font,
                                       panel_w - 44)[:2] \

@@ -40,66 +40,58 @@ class HeroOcclusionV11Test(unittest.TestCase):
     def tearDownClass(cls):
         pygame.quit()
 
-    def test_front_wheels_outside_rear_silhouette_with_hubs(self):
-        # Kart 3: centro x 815, chão y 430, escala 0,76. Cubos
-        # dianteiros em x 725/905, y 364 — além dos pneus
-        # traseiros (terminam em x 747/883). Cubo metálico claro,
-        # não caixa preta nem cubo sobre o motor.
-        for hub_x in (727, 907):
-            self.assertGreater(_lum(self.hero.get_at((hub_x, 364))), 70,
-                               f"cubo dianteiro x={hub_x}")
-        # Corpo da roda esquerda visível acima da base (y 342-386)
-        # e sombra de contato sob a base, mais escura que o asfalto
-        # ao lado.
-        self.assertLess(_lum(self.hero.get_at((725, 390))),
-                        _lum(self.hero.get_at((690, 390))))
+    def test_front_wheel_hub_metal_in_3_4_camera(self):
+        # v12: câmera 3/4 traseira — uma dianteira visível à
+        # esquerda, cubo metálico acima do pneu traseiro esquerdo
+        # nos três karts (detalhe e bitola em test_design_v12).
+        for hx, hy in ((651, 353), (518, 359), (741, 354)):
+            px = self.hero.get_at((hx, hy))[:3]
+            self.assertGreater(px[2], px[0] + 15, f"cubo {(hx, hy)}")
+            self.assertGreater(_lum(px), 100, f"cubo {(hx, hy)}")
 
     def test_slot_front_edge_segments_outside_silhouette(self):
-        # Borda dianteira à frente do topo das rodas (140*escala):
-        # kart 1 em y 339, kart 2 em y 337. Amostra os SEGMENTOS
-        # fora da silhueta, dos dois lados do banco — nunca o
-        # centro do kart.
-        for y, xs in ((339, (640, 643, 697, 700)),
-                      (337, (512, 514, 589, 591))):
+        # Borda dianteira à frente do topo das rodas: kart 1 em
+        # y 339, kart 2 em y 337, segmentos fora da silhueta dos
+        # dois lados do banco (centros 685/572 na v12).
+        for y, xs in ((339, (652, 656, 714, 718)),
+                      (337, (522, 526, 618, 622))):
             bright = sum(1 for x in xs
                          if _lum(self.hero.get_at((x, y))) > 130)
             self.assertGreaterEqual(bright, 3, f"vaga y={y}")
-        # Kart 3: dianteira atrás do banco (não afirmada); traseira
-        # inteira visível em y 442, acima da prateleira (448).
-        rear = sum(1 for x in range(720, 915, 8)
+        # Kart 3: traseira inteira visível em y 442, acima da
+        # prateleira (448).
+        rear = sum(1 for x in range(730, 905, 8)
                    if _lum(self.hero.get_at((x, 442))) > 130)
         self.assertGreater(rear, 15)
 
     def test_gantry_and_floodlight_bases_outside_kerb(self):
-        # Geometria: bases do pórtico x 539-585/857-903 além da
-        # borda externa da zebra em y 324; base do refletor
-        # x 951-985 além da zebra em y 386.
+        # Geometria v12: bases do pórtico x 513-559/883-929 além
+        # da borda externa da zebra em y 324; base do refletor
+        # x 951-985 além da zebra em y 386. Fração visível das
+        # bases é medida por render diferencial em test_design_v12
+        # (amostrar cor aqui provava intenção, não visibilidade).
         center, half, _ = art._hero_track_at(324, 1.0, 1.0)
-        self.assertLess(585, center - half * 1.09)
-        self.assertGreater(857, center + half * 1.09)
+        self.assertLess(559, center - half * 1.09)
+        self.assertGreater(883, center + half * 1.09)
         center, half, _ = art._hero_track_at(386, 1.0, 1.0)
         self.assertGreater(951, center + half * 1.09)
-        # E as bases estão desenhadas lá (cor da base, não zebra).
-        for x, y in ((576, 320), (885, 320), (968, 382)):
-            self.assertLess(_lum(self.hero.get_at((x, y))), 90,
-                            f"base em {(x, y)}")
 
     def test_rear_tires_have_volume_not_flat_black(self):
         # v10: 51% dos pixels do pneu com luminância < 25.
-        for x0, x1 in ((726, 764), (866, 904)):
+        for x0, x1 in ((734, 772), (856, 894)):
             px = [_lum(self.hero.get_at((x, y)))
-                  for y in range(360, 430) for x in range(x0, x1)]
+                  for y in range(365, 430) for x in range(x0, x1)]
             dark = sum(1 for v in px if v < 25) / len(px)
             self.assertLess(dark, 0.30, f"pneu {x0}: {dark:.0%} escuros")
 
     def test_helmet_gradient_not_hard_terminator(self):
-        # Luminância cresce da esquerda para o centro (antes da
-        # faixa), sem salto de terminador duro.
-        values = [_lum(self.hero.get_at((x, 295)))
+        # Gradiente contínuo: luminância cresce da esquerda para
+        # a faixa central sem salto de terminador duro (degraus e
+        # platôs medidos em test_design_v12).
+        values = [_lum(self.hero.get_at((x, 302)))
                   for x in (792, 798, 804)]
         self.assertLessEqual(values[0], values[1] + 5)
         self.assertLessEqual(values[1], values[2] + 5)
-        self.assertLess(values[2] - values[0], 40)
         self.assertLess(values[0],
                         _lum(self.hero.get_at((832, 290))) - 30)
 

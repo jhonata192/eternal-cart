@@ -63,17 +63,17 @@ class DesignV10Test(unittest.TestCase):
                     return y
             return None
         tops = {
-            "kart1": stripe_top(670, lambda c: c.r > 150 and c.g < 110),
+            "kart1": stripe_top(685, lambda c: c.r > 150 and c.g < 110),
             "kart2": stripe_top(
-                552, lambda c: c.r > 180 and c.g > 140 and c.b < 110),
+                572, lambda c: c.r > 180 and c.g > 140 and c.b < 110),
             "kart3": stripe_top(815, lambda c: c.b > 150 and c.r < 110),
         }
         self.assertLess(tops["kart3"], tops["kart2"])
         self.assertLess(tops["kart2"], tops["kart1"])
         # Placa do kart 1 (vermelho) acima da do 2 (amarelo), acima
         # da do 3 (azul): quem está na frente está mais alto na tela.
-        plate1 = self.hero.get_at((670, 362))
-        plate2 = self.hero.get_at((552, 373))
+        plate1 = self.hero.get_at((685, 362))
+        plate2 = self.hero.get_at((572, 373))
         plate3 = self.hero.get_at((815, 373))
         self.assertGreater(plate1.r, plate1.b)   # faixa vermelha
         self.assertGreater(plate2.r, 150)        # faixa amarela
@@ -83,9 +83,9 @@ class DesignV10Test(unittest.TestCase):
     def test_grid_slot_front_margin_from_finish_line(self):
         # Linha de chegada em y 308-322; borda dianteira da vaga do
         # kart 1 em y 339 (17 px de margem). Amostra o SEGMENTO fora
-        # da silhueta (x 642), nunca o centro do kart (v11: o teste
-        # antigo amostrou a faixa das costas do piloto).
-        self.assertGreater(_lum(self.hero.get_at((642, 339))), 130)
+        # da silhueta (x 652, centro do kart 1 em 685 na v12), nunca
+        # o centro do kart.
+        self.assertGreater(_lum(self.hero.get_at((652, 339))), 130)
         # Traseira da vaga do kart 3 inteira acima da prateleira.
         self.assertGreater(_lum(self.hero.get_at((815, 442))), 150)
 
