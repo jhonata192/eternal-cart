@@ -109,8 +109,10 @@ class TrackIdentityV16Test(unittest.TestCase):
     def test_serra_fog_is_stronger_than_other_tracks(self):
         serra = render3d._theme_light(art.TRACK_THEMES[1])
         vale = render3d._theme_light(art.TRACK_THEMES[0])
-        self.assertLess(serra["fog_start"], vale["fog_start"])
-        self.assertGreater(serra["fog_max"], vale["fog_max"])
+        self.assertLess(serra["fog_start"], vale["fog_start"] - 20)
+        # Teto de 0,8: neblina nao pode virar parede (acessibilidade).
+        self.assertGreaterEqual(serra["fog_max"], 0.78)
+        self.assertLess(serra["fog_max"], 0.8)
 
     def test_lighthouse_and_fog_banks_in_sky(self):
         import inspect

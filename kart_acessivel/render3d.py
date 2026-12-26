@@ -1977,7 +1977,7 @@ def _theme_light(theme):
                 "tint": (0.92, 0.88, 1.06),
                 # v16: neblina de verdade — comeca mais perto e
                 # fecha mais; na v15 a Serra lia como noite limpa.
-                "fog_start": 42.0, "fog_max": 0.86,
+                "fog_start": 42.0, "fog_max": 0.79,
                 "fog_color": theme.get("fog", (66, 54, 98)),
                 "night": True}
     if mood == "farol" or theme.get("sea"):
