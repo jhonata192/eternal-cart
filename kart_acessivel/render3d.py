@@ -34,7 +34,8 @@ Substitui o pseudo-3D de faixas projetadas por geometria 3D de verdade:
   chamador, como hoje.
 
 Limitações honestas: é um rasterizador de CPU com faces chapadas (sem
-texturas, sem z-buffer, sem antialiasing nas arestas 3D). Interpenetrações
+texturas, sem z-buffer; antialiasing por superamostragem SSAA da
+cena inteira nas qualidades medium/high, v15). Interpenetrações
 raras podem ordenar errado pelo painter's algorithm. Não é OpenGL: foi a
 escolha para não adicionar dependência (PyOpenGL) nem quebrar o
 empacotamento Windows/Linux e o modo headless dos testes.
@@ -146,26 +147,26 @@ _FALLBACK_THEME = {  # v15: mesma noite de corrida do menu/hero
 #: (~3/4 das faces do high na grade cheia): oponente além de 15 m já
 #: entra no LOD longe (identidade preservada) e estrada/cenário/caixas
 #: simplificam mais cedo — antes ele processava ~95% das faces do high.
-QUALITY_LEVELS = {
+QUALITY_LEVELS = {  # ssaa v15: superamostragem+antialiasing
     # Degrau abaixo do low: o auto não fica preso no piso quando nem o
     # low sustenta o quadro (máquina fraca / grade cheia).
     "minimo": {"draw_distance": 115.0, "step": 7.5,
                "scenery_spacing": 72.0, "kart_detail": 10.0,
                "max_scenery": 5, "label_distance": 40.0, "label_max": 3,
-               "render_scale": 0.42, "scenery_detail": 18.0,
+               "render_scale": 0.42, "ssaa": 1.0, "scenery_detail": 18.0,
                "box_detail": 35.0},
     "low": {"draw_distance": 145.0, "step": 5.8, "scenery_spacing": 56.0,
             "kart_detail": 14.0, "max_scenery": 8, "label_distance": 55.0,
-            "label_max": 3, "render_scale": 0.55, "scenery_detail": 26.0,
+            "label_max": 3, "render_scale": 0.55, "ssaa": 1.0, "scenery_detail": 26.0,
             "box_detail": 50.0},
     "medium": {"draw_distance": 205.0, "step": 4.2,
                "scenery_spacing": 46.0, "kart_detail": 15.0,
                "max_scenery": 12, "label_distance": 65.0, "label_max": 4,
-               "render_scale": 0.75, "scenery_detail": 26.0,
+               "render_scale": 0.75, "ssaa": 1.34, "scenery_detail": 26.0,
                "box_detail": 60.0},
     "high": {"draw_distance": 320.0, "step": 2.8, "scenery_spacing": 32.0,
              "kart_detail": 42.0, "max_scenery": 26,
-             "label_distance": 85.0, "label_max": 4, "render_scale": 1.0,
+             "label_distance": 85.0, "label_max": 4, "render_scale": 1.0, "ssaa": 1.6,
              "scenery_detail": 38.0, "box_detail": 95.0},
 }
 #: Escada do modo automático, do mais leve ao mais pesado.
@@ -3329,12 +3330,16 @@ class Renderer3D:
         # Qualidade baixa/média desenha a cena numa superfície menor e
         # amplia (o HUD do chamador continua em resolução cheia, por
         # cima). É o corte mais barato no preenchimento de polígonos.
-        render_scale = quality_cfg.get("render_scale", 1.0)
+        render_scale = quality_cfg.get("render_scale", 1.0) \
+            * quality_cfg.get("ssaa", 1.0)
         if requested == "auto":
             # Escala dinâmica: mesmo no degrau mínimo, a resolução
             # interna continua descendo se o quadro não sustenta.
             render_scale *= self._auto_scale
-        if render_scale < 0.999 and size[0] >= 640:
+        # Teto do buffer SSAA: tela grande nao paga 1,6x de 4K.
+        if size[0] * render_scale > 2048:
+            render_scale = 2048.0 / size[0]
+        if abs(render_scale - 1.0) > 0.01 and size[0] >= 480:
             buffer_size = (max(320, int(size[0] * render_scale)),
                            max(240, int(size[1] * render_scale)))
             draw_surface = self._buffer_cache.get(buffer_size)
@@ -3403,7 +3408,10 @@ class Renderer3D:
             high_contrast=high_contrast, quality_name=resolved))
         polygons = batch.draw(pygame, draw_surface)
         if draw_surface is not screen:
-            pygame.transform.scale(draw_surface, size, screen)
+            # smoothscale nos dois sentidos: SSAA desce com
+            # antialiasing de verdade; upscale do low nao vira
+            # bloco de pixels (era transform.scale, vizinho).
+            pygame.transform.smoothscale(draw_surface, size, screen)
         overlay_info = self._draw_overlays(
             pygame, screen, camera, placed_karts, item_centers,
             quality_cfg, show_names, now, reduce_motion)
@@ -3449,9 +3457,11 @@ class Renderer3D:
         return stats
 
     def _auto_effective_scale(self):
-        """Resolução interna efetiva: escala do nível x escala dinâmica."""
+        """Resolução interna efetiva: escala x SSAA x escala dinâmica."""
         level = AUTO_LEVELS[self._auto_level]
-        return QUALITY_LEVELS[level]["render_scale"] * self._auto_scale
+        cfg = QUALITY_LEVELS[level]
+        return cfg["render_scale"] * cfg.get("ssaa", 1.0) \
+            * self._auto_scale
 
     def _set_auto_level(self, new_level):
         """Troca de degrau PRESERVANDO a resolução efetiva.
@@ -3464,9 +3474,9 @@ class Renderer3D:
         """
         effective = self._auto_effective_scale()
         self._auto_level = max(0, min(len(AUTO_LEVELS) - 1, new_level))
-        level_scale = QUALITY_LEVELS[
-            AUTO_LEVELS[self._auto_level]]["render_scale"]
-        self._auto_scale = _clamp(effective / level_scale, 0.45, 1.0)
+        cfg = QUALITY_LEVELS[AUTO_LEVELS[self._auto_level]]
+        level_scale = cfg["render_scale"] * cfg.get("ssaa", 1.0)
+        self._auto_scale = _clamp(effective / level_scale, 0.35, 1.0)
 
     def _adapt(self, frame_ms):
         """Qualidade automática rápida, com histerese e escala dinâmica.
