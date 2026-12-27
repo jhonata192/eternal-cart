@@ -127,10 +127,10 @@ class V22LabelsHudTest(unittest.TestCase):
 
     def test_hud_minors(self):
         hud = inspect.getsource(gm.Game._draw_hud)
-        self.assertIn('pct = f"{int(player_ratio * 100)}%"', hud)
-        self.assertIn("tag = % do percurso", hud)
-        self.assertIn("Zona turbo com X", hud)  # hachura distinta
-        self.assertIn("fora da lista: ", hud)   # nao regrediu
+        # Etapa 4C: sem percentual/tag; hachura em X fica.
+        self.assertNotIn("tag = % do percurso", hud)
+        self.assertIn("zona turbo em X", hud)
+        self.assertNotIn("fora da lista", hud)
         mini = inspect.getsource(gm.Game._draw_menu_track_cards)
         self.assertIn("y - 11, pill_w, 22", mini)  # SALVA na borda
 

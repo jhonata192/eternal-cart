@@ -4688,10 +4688,16 @@ class Renderer3D:
             label_max = min(4, quality.get("label_max", 4))
             placed_rects = []
             zx, zy = width / 1024.0, height / 720.0
-            hud_zones = [pygame.Rect(0, 0, width, 150 * zy),
-                         pygame.Rect(0, 150 * zy, 344 * zx, 192 * zy),  # v25 painel medido
-                         pygame.Rect(width - 280 * zx, 150 * zy,
-                                     280 * zx, 140 * zy)]
+            # Etapa 4C: zonas do HUD limpo (chip posicao, item,
+            # classificacao e velocimetro nos cantos).
+            hud_zones = [pygame.Rect(0, 0, 296 * zx, 124 * zy),
+                         pygame.Rect(width - 284 * zx, 0,
+                                     284 * zx, 124 * zy),
+                         pygame.Rect(0, height - 144 * zy,
+                                     268 * zx, 144 * zy),
+                         pygame.Rect(width - 332 * zx,
+                                     height - 128 * zy,
+                                     332 * zx, 128 * zy)]
             for placed in candidates:
                 if len(placed_rects) >= label_max:
                     break

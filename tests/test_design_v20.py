@@ -61,8 +61,8 @@ class V20Test(unittest.TestCase):
     def test_no_occlusions(self):
         hud = inspect.getsource(gm.Game._draw_hud)
         # Painel baixo (cabecalho 72) nao cobre o kart ao lado.
-        self.assertIn("header_h = 58", hud)  # v21
-        self.assertIn("panel_w = max(int(272 * scale),", hud)  # v25 medido
+        self.assertIn("_hud_rects", hud)  # Etapa 4C sem cabecalho
+        self.assertIn("standings", hud)  # Etapa 4C compacta
         overlays = inspect.getsource(render3d.Renderer3D._draw_overlays)
         self.assertNotIn("halo_r", overlays)  # v22 sem disco 2D
         boxes = inspect.getsource(render3d.Renderer3D._add_item_boxes)
@@ -76,7 +76,8 @@ class V20Test(unittest.TestCase):
 
     def test_standings_unambiguous(self):
         hud = inspect.getsource(gm.Game._draw_hud)
-        self.assertIn('"fora da lista: " + " · ".join(notes)', hud)
+        # Etapa 4C: posicao grande + janela de 3, sem nota.
+        self.assertIn("window = standings[start:start + 3]", hud)
 
     def test_progress_markers_big_and_spread(self):
         xs = gm.Game._progress_marker_xs([0.0] * 7, 150, 724)
@@ -87,7 +88,7 @@ class V20Test(unittest.TestCase):
         self.assertGreaterEqual(xs[1] - xs[0], 16)
         self.assertLessEqual(max(xs), 150 + 724 - 10)
         hud = inspect.getsource(gm.Game._draw_hud)
-        self.assertIn("(bar_x, bar_y, bar_w, 16)", hud)
+        self.assertIn("_progress_marker_xs", hud)  # trilho 4C
         self.assertIn("_progress_marker_xs", hud)
 
     def test_menu_icon_and_mini_cards(self):

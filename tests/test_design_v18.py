@@ -20,7 +20,7 @@ class V18(unittest.TestCase):
         self.assertNotIn("halo_r",ov)  # v22: sem disco 2D do "?"
     def test_ranking_roomier_and_choice_quiet(self):
         hud=inspect.getsource(gm.Game._draw_hud)
-        self.assertIn("panel_w = max(int(272 * scale),",hud)  # v25 medido
+        self.assertIn("_hud_rects",hud)  # Etapa 4C classificacao compacta
         cards=inspect.getsource(gm.Game._draw_choice_cards)
         self.assertNotIn("_text_center(\"Setas para focar\"",cards)
         for state in (gm.ST_TRACK, gm.ST_DIFFICULTY):

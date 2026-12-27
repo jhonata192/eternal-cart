@@ -96,9 +96,10 @@ class V25FarolSerraTest(unittest.TestCase):
 class V25PanelTest(unittest.TestCase):
     def test_classification_panel_measured_with_margin(self):
         hud = inspect.getsource(gm.Game._draw_hud)
-        self.assertIn("panel_w = max(int(272 * scale),", hud)
-        self.assertIn("12 + max(_head_w, _fora_w) + 16", hud)
-        self.assertIn("fora da lista: ", hud)
+        # Etapa 4C: classificacao compacta de 3 linhas, sem
+        # cabecalho medido nem nota de recorte.
+        self.assertIn("window = standings[start:start + 3]", hud)
+        self.assertNotIn("fora da lista", hud)
 
 
 class V25RessalvasTest(unittest.TestCase):

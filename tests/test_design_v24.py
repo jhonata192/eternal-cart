@@ -127,9 +127,9 @@ class V24LabelsHudTest(unittest.TestCase):
         self.assertIn("alpha_floor=176", hud)
         panel = inspect.getsource(art.draw_hud_panel)
         self.assertIn("max(168, min(255, int(alpha)))", panel)
-        self.assertIn("fora da lista: ", hud)
-        self.assertIn("tag = % do percurso", hud)
-        self.assertIn("Zona turbo com X", hud)
+        self.assertNotIn("fora da lista", hud)  # Etapa 4C
+        self.assertNotIn("tag = % do percurso", hud)
+        self.assertIn("zona turbo em X", hud)
 
 
 if __name__ == "__main__":

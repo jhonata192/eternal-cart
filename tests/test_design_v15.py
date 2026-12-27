@@ -122,12 +122,12 @@ class GameV15Test(unittest.TestCase):
     def test_empty_item_chip_is_compact(self):
         # Superado na v16 (juiz 6,3: HUD redundante): sem item nao
         # ha chip nenhum e o progresso perdeu rotulo/percentual.
-        # O que fica da v15 e o rotulo VELOCIDADE do velocimetro.
+        # Etapa 4C: nem o rotulo VELOCIDADE fica (numero+km/h).
         import inspect
         source = inspect.getsource(self.gm.Game._draw_hud)
         self.assertNotIn("chip_h", source)
         self.assertNotIn("PROGRESSO DA CORRIDA", source)
-        self.assertIn("VELOCIDADE", source)
+        self.assertNotIn("\"VELOCIDADE\"", source)
 
 
 if __name__ == "__main__":

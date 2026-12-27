@@ -139,3 +139,43 @@ class TestEtapa4BCenario(unittest.TestCase):
                     len(stats["scenery"]), 7, track.name)
         finally:
             pygame.quit()
+
+
+class TestEtapa4CHud(unittest.TestCase):
+    def test_hud_coverage_is_limited(self):
+        # Meta do juiz de design (secao 9.5): HUD ocupa area
+        # limitada. Antes ~29% da tela; agora <14% com item e
+        # <11% sem item, em 1024x720.
+        if pygame is None:
+            self.skipTest("pygame nao instalado")
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        from kart_acessivel import game as gm
+        game = gm.Game(smoke=True)
+        try:
+            game.speak = lambda *a, **k: None
+            total = 1024 * 720
+            for has_item, limit in ((True, 0.14), (False, 0.11)):
+                rects = game._hud_rects(has_item)
+                area = sum(w * h for _x, _y, w, h in rects.values())
+                self.assertLess(area / total, limit, has_item)
+                for x, y, w, h in rects.values():
+                    self.assertGreaterEqual(x, 0)
+                    self.assertGreaterEqual(y, 0)
+                    self.assertLessEqual(x + w, 1024)
+                    self.assertLessEqual(y + h, 720)
+        finally:
+            game._shutdown()
+
+    def test_hud_has_no_polluting_labels(self):
+        import inspect
+        from kart_acessivel import game as gm
+        hud = inspect.getsource(gm.Game._draw_hud)
+        for gone in ('"LARGADA"', '"CHEGADA"', '"CLASSIFICAÇÃO"',
+                     '"VELOCIDADE"', '"POSIÇÃO"', '"TEMPO"',
+                     "tag = % do percurso", "fora da lista"):
+            self.assertNotIn(gone, hud)
+        # O que muda decisao continua, grande e rotulado onde
+        # o numero sozinho nao se explica.
+        for kept in ('"VOLTA {lap}/{total_laps}"', '"ITEM"',
+                     '"km/h"', '"ESCUDO ATIVO"', '"TURBO ATIVO"'):
+            self.assertIn(kept, hud)

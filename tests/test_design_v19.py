@@ -51,15 +51,15 @@ class V19Test(unittest.TestCase):
 
     def test_item_action_never_truncates(self):
         hud = inspect.getsource(gm.Game._draw_hud)
-        self.assertIn('item_w = int(252 * scale)', hud)  # v21
-        self.assertIn('_draw_keycap(text_x, status_y - 6, "Espaço"',
-                      hud)
+        self.assertIn('int(244 * scale)', inspect.getsource(gm.Game._hud_rects))  # Etapa 4C
+        self.assertIn('_draw_keycap(text_x, status_y - 6,', hud)
+        self.assertIn('"Espaço"', hud)
         self.assertNotIn('_fit_text(status', hud)
         # Tecla + "usar" cabem na coluna de texto do painel.
         font = self.game._font(27)
         key_w = max(34, font.size("Espaço")[0] + 20)
         usar_w = self.game._font(25).size("usar")[0]
-        self.assertLessEqual(92 + key_w + 10 + usar_w, 264 - 12)
+        self.assertLessEqual(88 + key_w + 10 + usar_w, 244 - 12)
 
     def test_states_one_vocabulary(self):
         cards = inspect.getsource(gm.Game._draw_choice_cards)
@@ -75,9 +75,9 @@ class V19Test(unittest.TestCase):
 
     def test_hud_every_number_labelled(self):
         hud = inspect.getsource(gm.Game._draw_hud)
-        for label in ('"POSIÇÃO"', '"VOLTA"', '"TEMPO"',
-                      '"VELOCIDADE"', '"CLASSIFICAÇÃO"',
-                      '% do percurso', '"volta {lap_index + 1}"'):
+        # Etapa 4C: so rotulo onde o numero nao se explica.
+        for label in ('"VOLTA {lap}/{total_laps}"', '"ITEM"',
+                      '"km/h"'):
             self.assertIn(label, hud)
         self.assertEqual(gm.Game._turbo_zone_state(0)[1],
                          "zona turbo: 151+")

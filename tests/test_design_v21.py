@@ -76,13 +76,13 @@ class V21HudMenuTest(unittest.TestCase):
     def test_progress_no_fill_percent_by_diamond(self):
         hud = inspect.getsource(gm.Game._draw_hud)
         self.assertNotIn("int(bar_w * player_ratio)", hud)
-        self.assertIn("tag_x = px + 16", hud)
-        self.assertIn("% do percurso", hud)
+        self.assertNotIn("tag_x", hud)  # Etapa 4C sem tag %
+        self.assertNotIn("% do percurso", hud)
         # Cinza: hachuras opostas + chip numerado na classificacao.
-        self.assertIn("hachura diagonal", hud)
-        self.assertIn("chip = ", hud)
-        self.assertIn("header_h = 58", hud)
-        self.assertIn("fora da lista: ", hud)  # nao regrediu
+        self.assertIn("Hachuras:", hud)
+        self.assertIn("chip_text = ", hud)
+        self.assertNotIn("header_h", hud)  # Etapa 4C
+        self.assertNotIn("fora da lista", hud)  # Etapa 4C
 
     def test_labels_include_beside_opponent(self):
         overlays = inspect.getsource(render3d.Renderer3D._draw_overlays)

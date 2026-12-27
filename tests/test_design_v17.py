@@ -210,9 +210,9 @@ class GameV17Test(unittest.TestCase):
 
     def test_hud_progress_ranking_item(self):
         source = inspect.getsource(self.gm.Game._draw_hud)
-        self.assertIn("CHEGADA", source)
+        self.assertNotIn("\"CHEGADA\"", source)  # Etapa 4C trilho fino
         self.assertIn("de {total_karts}", source)
-        self.assertIn("int(252 * scale)", source)  # v21
+        self.assertIn("int(244 * scale)", inspect.getsource(self.gm.Game._hud_rects))  # Etapa 4C
         self.assertNotIn("int(178 * scale)", source)
 
     def test_nameplate_rule_ahead_near_max3(self):
@@ -236,8 +236,8 @@ class GameV17Test(unittest.TestCase):
 
     def test_hud_no_residues(self):
         hud = inspect.getsource(self.gm.Game._draw_hud)
-        self.assertIn('"LARGADA"', hud)
-        self.assertIn('"CHEGADA"', hud)
+        self.assertNotIn('"LARGADA"', hud)  # Etapa 4C
+        self.assertNotIn('"CHEGADA"', hud)
         banners = inspect.getsource(self.gm.Game._draw_race_banners)
         self.assertIn("CURVA", banners)
         self.assertNotIn("ground_y = cy + 108", banners)

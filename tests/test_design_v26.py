@@ -190,7 +190,7 @@ class V26RessalvasTest(unittest.TestCase):
         self.assertGreater(geom["steering_rx"], geom["seat_half"])
         self.assertEqual(geom["steering_center"], (0, -98))
         hud = inspect.getsource(gm.Game._draw_hud)
-        self.assertIn("panel_w - 28", hud)  # barra com respiro
+        self.assertIn("panel[2] - 16", hud)  # barra com respiro (4C)
 
 
 if __name__ == "__main__":

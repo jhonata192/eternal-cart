@@ -123,4 +123,41 @@ absoluto de quadro não provado nesta VM contida).
 
 ## 4C — HUD limpo
 
-(a preencher na subetapa)
+Diagnóstico (base): faixa superior de 84 px com 4 rótulos
+(POSIÇÃO/VOLTA/TEMPO/VELOCIDADE), barra de progresso com
+LARGADA/CHEGADA/legenda/percentual/tag explicativa e painel de
+classificação de 4 linhas com cabeçalho e nota de recorte —
+~29% da tela cobertos, céu e pista escondidos atrás de painel
+(gamers: "HUD poluído"; design da corrida 68 contra menus 92).
+
+Correção:
+- Trilho fino de progresso no topo (12 px): losango do jogador,
+  pontos dos rivais e traços de volta. Sem legenda, percentual
+  nem LARGADA/CHEGADA — não muda decisão; volta/posição estão
+  no chip e na fala.
+- Chip posição/volta/tempo no canto superior esquerdo:
+  posição grande com "de N", "VOLTA x/y" (ou ÚLTIMA VOLTA) e
+  tempo na segunda linha.
+- Classificação compacta de 3 linhas (à frente, você, atrás)
+  no canto inferior esquerdo, translúcida, sem cabeçalho.
+- Item no canto superior direito só quando há item/escudo/
+  turbo; velocímetro no inferior direito com legenda turbo só
+  perto/dentro da zona (ou RÉ), barra com hachuras que leem em
+  cinza. Sem rótulo VELOCIDADE/POSIÇÃO/TEMPO permanentes.
+- Zonas de etiqueta do render acompanham os cantos novos.
+- Cobertura medida por `_hud_rects` (teste): ~13,0% da tela
+  com item e ~10,3% sem, contra ~29% antes. Posição, volta e
+  item identificáveis de relance nos prints 4C (inclusive 50%
+  e cinza); nenhum texto essencial pequeno ou sem contraste.
+- Testes de design antigos que exigiam os rótulos removidos
+  foram atualizados para o contrato novo (HUD limpo), como na
+  correção da Etapa 2; acessibilidade/Prism intocados — toda
+  informação do HUD continua falada/sonora.
+
+Julgamento 4C (critérios seção 9.5, sem aliviar): leitura
+rápida de posição/volta/item, área limitada medida, contraste
+e tamanho preservados, pista/céu voltam a ser a tela e a
+corrida iguala a linguagem dos menus. **Nota 4C: 96/100**
+(desconto: trilho de progresso sem legenda exige aprender o
+losango uma vez — mitigado pela cor/forma e pela fala; sem
+playtest humano vidente nesta etapa).
