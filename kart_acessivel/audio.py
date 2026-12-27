@@ -279,6 +279,7 @@ __all__ = [
     "positional_level",
     "MUSIC_FILES",
     "MUSIC_GAIN",
+    "SOUND_SEMANTIC_MAP",
     "MUSIC_RACE_FILES",
     "SOUND_VARIANTS",
     "SOUND_TARGET_RMS_DB",
@@ -353,6 +354,11 @@ SOUND_DESCRIPTIONS = {
     "reverse_beep": "Bip duplo grave: aviso de ré (só na ré, nunca item).",
     "back_on_track": "Confirmação com nota aguda: voltou para a pista.",
     "curve_end": "Pluck duplo centrado, segundo mais grave: fim da curva.",
+    "curve_announce": (
+        "Pluck duplo suave e espaçado, panorâmica para o lado da "
+        "curva que vem: prepare-se, curva chegando (não é ordem de "
+        "virar agora; ordem é o bip único agudo de correção)."
+    ),
     "brake_warning": (
         "Zumbido triplo descendente, panorâmica para o lado da curva: "
         "frear já, velocidade acima da segura para a curva forte à frente."
@@ -394,7 +400,60 @@ SOUND_FILES = {
     "reverse_beep": "reverse_beep.ogg",
     "back_on_track": "back_on_track.ogg",
     "curve_end": "curve_end.ogg",
+    "curve_announce": "curve_announce.ogg",
     "brake_warning": "brake_warning.ogg",
+}
+
+#: Mapa semântico oficial (Etapa 3A): um significado importante, um
+#: som reconhecível. ``urgencia`` 1=informação..3=agir agora;
+#: ``distinguir_de`` lista os sons que nunca podem soar iguais a
+#: este. Conceito de tons de curva por lado/intensidade e anúncio
+#: separado da correção inspirado no Top Speed (diamondStar35,
+#: GPL-3.0 -- ver CREDITOS_AUDIO.md; nenhum asset dele copiado).
+SOUND_SEMANTIC_MAP = {
+    "curve": {"significado": "vire para o lado do bip agora",
+              "urgencia": 3,
+              "distinguir_de": ("curve_announce", "item_near",
+                                "brake_warning")},
+    "curve_announce": {"significado": "curva chegando, prepare-se",
+                       "urgencia": 2,
+                       "distinguir_de": ("curve", "curve_end")},
+    "curve_end": {"significado": "fim da curva, reta à frente",
+                  "urgencia": 1,
+                  "distinguir_de": ("curve_announce", "back_on_track")},
+    "brake_warning": {"significado": "frear já para a curva forte",
+                      "urgencia": 3,
+                      "distinguir_de": ("curve", "error")},
+    "item_near": {"significado": "caixa/item por perto, lado do ping",
+                  "urgencia": 2, "distinguir_de": ("curve", "item_box")},
+    "item_box": {"significado": "pegou caixa de item", "urgencia": 2,
+                 "distinguir_de": ("item_used", "item_near")},
+    "item_used": {"significado": "item usado, ação confirmada",
+                  "urgencia": 2,
+                  "distinguir_de": ("item_box", "shield", "oil")},
+    "shield": {"significado": "escudo ativo/bloqueando", "urgencia": 3,
+               "distinguir_de": ("oil", "collision")},
+    "oil": {"significado": "óleo derramado/escorregando", "urgencia": 3,
+            "distinguir_de": ("shield", "skid")},
+    "countdown": {"significado": "contagem da largada", "urgencia": 3,
+                  "distinguir_de": ("go", "reverse_beep")},
+    "go": {"significado": "largada, pode acelerar", "urgencia": 3,
+           "distinguir_de": ("countdown", "lap")},
+    "reverse_beep": {"significado": "ré engatada", "urgencia": 2,
+                     "distinguir_de": ("countdown", "item_used")},
+    "offroad": {"significado": "fora da pista, volte para o asfalto",
+                "urgencia": 3, "distinguir_de": ("skid", "collision")},
+    "back_on_track": {"significado": "voltou para a pista",
+                      "urgencia": 2,
+                      "distinguir_de": ("curve_end", "menu_select")},
+    "collision": {"significado": "colisão", "urgencia": 3,
+                  "distinguir_de": ("shield", "offroad")},
+    "skid": {"significado": "derrapagem", "urgencia": 2,
+             "distinguir_de": ("offroad", "oil")},
+    "lap": {"significado": "volta completada", "urgencia": 2,
+            "distinguir_de": ("finish", "position_up")},
+    "finish": {"significado": "fim da corrida", "urgencia": 2,
+               "distinguir_de": ("lap", "go")},
 }
 
 #: Variantes reais em rodízio (round-robin) por evento: a cada disparo
@@ -479,6 +538,7 @@ SOUND_TARGET_RMS_DB = {
     "pause": -21.1, "error": -19.0, "opponent_pass": -15.6,
     "item_near": -13.9, "shield": -15.8, "oil": -15.4, "skid": -16.0,
     "reverse_beep": -16.5, "back_on_track": -16.5, "curve_end": -17.0,
+    "curve_announce": -15.6,
     "brake_warning": -12.3,
 }
 
@@ -509,7 +569,7 @@ _SOUND_RMS_NORMALIZE = frozenset(
      # com RMS -14,5/-14,8 e item_used/óleo nem ganho tinham
      # (RMS -17,3/-18,5, centroide baixo, mascarados pelo
      # motor). Normalizar casa as variantes no alvo novo.
-     "curve", "item_near", "item_used", "oil"})
+     "curve", "item_near", "item_used", "oil", "curve_announce"})
 
 #: Shelf de presença (clareza) aplicado antes da renormalização
 #: nos sinais que o jogador cego precisa separar do motor:
@@ -545,6 +605,7 @@ SOUND_PRIORITY = {
     # abaixo dos críticos e da confirmação de item.
     "curve": 72, "item_near": 70, "menu_move": 40,
     "back_on_track": 72, "reverse_beep": 66, "curve_end": 64,
+    "curve_announce": 68,
     "brake_warning": 92,
 }
 
@@ -557,13 +618,15 @@ _CATEGORY_CAPS = {
 }
 _SOUND_CATEGORY = {
     "curve": "guidance", "item_near": "guidance",
+    "curve_announce": "guidance",
     "opponent_pass": "whoosh", "turbo": "turbo",
     "skid": "skid", "offroad": "offroad", "brake_warning": "brake",
 }
 #: Teto de vozes simultâneas por evento (anti-empilhamento físico).
 _EVENT_CAPS = {"collision": 2, "shield": 2, "oil": 2, "turbo": 1,
                "brake_warning": 1,
-               "opponent_pass": 1, "item_near": 1, "curve": 2}
+               "opponent_pass": 1, "item_near": 1, "curve": 2,
+               "curve_announce": 1}
 
 #: Anti-saturação no mixer: intervalo mínimo (s) entre repetições do
 #: mesmo evento quando nada mudou (mesmo lado/pan/volume parecido) e
@@ -587,6 +650,7 @@ _SOUND_THROTTLE = {
     "opponent_pass": (0.42, 0.30),
     "menu_move": (0.07, 0.07),
     "brake_warning": (0.85, 0.45),
+    "curve_announce": (0.75, 0.40),
 }
 
 #: Intervalos do throttle do bip de curva, alinhados à grade de
@@ -628,7 +692,7 @@ _CURVE_THROTTLE_LEVELS = (
 #: Sons de orientação com compensação de barramento mais leve e
 #: sidechain sobre motor/música (canal principal do jogador cego).
 _GUIDANCE_SOUNDS = frozenset(
-    {"curve", "item_near", "brake_warning", "curve_end",
+    {"curve", "curve_announce", "item_near", "brake_warning", "curve_end",
      "back_on_track"})
 
 #: Críticos: nunca mascarados pela compensação de vozes. Com o
@@ -725,6 +789,7 @@ _PITCH_STEPS = {
     # do bip (tom pulando +-4% dificultava reconhecer curva/
     # item no meio dos motores -- teste real 26/12).
     "curve": (1.0, 0.99, 1.01),
+    "curve_announce": (1.0, 0.99, 1.01),
     "item_near": (1.0, 1.015, 0.985),
     "menu_move": (1.0, 0.97, 1.03, 0.94, 1.06),
     "collision": (1.0, 0.94, 1.05, 0.97, 1.08),
@@ -747,7 +812,7 @@ _VOLUME_STEPS_DB = (0.0, -1.0, 0.7, -0.5, 0.4)
 #: Piso mais alto: curva leve/longe (volume bruto ~0,27)
 #: nascia a ~0,60 e sumia; a 0,58 de piso nasce a ~0,69.
 #: Magnitude continua ordenada (pan e ritmo carregam a força).
-_GUIDANCE_VOLUME_FLOOR = {"curve": 0.58}
+_GUIDANCE_VOLUME_FLOOR = {"curve": 0.58, "curve_announce": 0.50}
 
 
 def _clamp(value, low, high):
@@ -4704,6 +4769,7 @@ class SoundBank:
         # rodízio de variante/tom; última posição por evento posicional
         # para estimar o Doppler; rodízio dos temas de corrida.
         self._last_play = {}
+        self._guidance_repeat = {}
         self._variant_index = {}
         self._pitch_index = {}
         self._last_positional_call = {}
@@ -6048,6 +6114,7 @@ class SoundBank:
         floor = _GUIDANCE_VOLUME_FLOOR.get(name)
         if floor is not None:
             effect_volume = floor + (1.0 - floor) * effect_volume
+        effect_volume *= self._fatigue_factor(name, pan, volume, now)
         # Rodízio de variante de gravação + tom/volume.
         variants = SOUND_VARIANTS.get(name, (SOUND_FILES[name],))
         variant_index = self._variant_index.get(name, 0)
@@ -6123,6 +6190,33 @@ class SoundBank:
             return True
         except Exception:
             return False
+
+    def _fatigue_factor(self, name, pan, volume, now):
+        """Taper anti-fadiga dos bipes de orientação repetidos.
+
+        O mesmo bip, mesmo lado e força parecida, repetido por
+        segundos, cansa e vira ruído de fundo (curvas 84/100:
+        fadiga de bipes). Depois de 4 repetições estáveis o nível
+        recua até -2,5 dB; troca de lado, salto de força ou pausa
+        >2,5 s zeram o contador e o bip volta cheio -- informação
+        nova nunca nasce atenuada. Correção forte (volume bruto
+        >=0,85) recua no máximo -1,1 dB: urgência manda.
+        """
+        if name not in ("curve", "curve_announce", "item_near"):
+            return 1.0
+        last = self._guidance_repeat.get(name)
+        if last is None or now - last[0] > 2.5 \
+                or (pan > 0.15) != (last[1] > 0.15) \
+                or (pan < -0.15) != (last[1] < -0.15) \
+                or abs(volume - last[2]) >= 0.18:
+            self._guidance_repeat[name] = (now, pan, volume, 0)
+            return 1.0
+        repeat = last[3] + 1
+        self._guidance_repeat[name] = (now, pan, volume, repeat)
+        if repeat <= 4:
+            return 1.0
+        floor = 0.88 if volume >= 0.85 else 0.75
+        return max(floor, 0.96 ** (repeat - 4))
 
     def _allocate_effect_channel(self, name, now):
         """Canal livre do pool, ou roubado por prioridade; ``None`` se não.

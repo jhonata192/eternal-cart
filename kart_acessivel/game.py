@@ -2010,7 +2010,11 @@ class Game:
             proximity = 1.0 if (ahead or 0) <= 20 else \
                 0.8 if (ahead or 0) <= 60 else 0.6
         pan = side * (0.25 + 0.70 * magnitude)
-        self.play("curve", pan=pan,
+        # Anúncio (prepare-se) e correção (vire agora) têm timbres
+        # distintos (Etapa 3A): pluck duplo suave espaçado contra
+        # bip único agudo fora da banda do motor.
+        self.play("curve_announce" if cue.get("guidance_announcing")
+                  else "curve", pan=pan,
                   volume=(0.45 + 0.55 * magnitude)
                   * max(0.0, min(1.0, float(proximity))))
 

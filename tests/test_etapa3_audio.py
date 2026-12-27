@@ -1,0 +1,129 @@
+"""Etapa 3 -- audio/sonoplastia (plano 27/12, secao 8).
+
+Medicoes no PCM real: mapa semantico completo, anuncio de curva
+com timbre distinto da correcao, bip de correcao fora da banda
+forte do motor, taper anti-fadiga sem atenuar informacao nova.
+"""
+
+import array
+import math
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(
+    0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+)
+
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+
+from kart_acessivel.audio import (  # noqa: E402
+    SOUND_DESCRIPTIONS,
+    SOUND_FILES,
+    SOUND_SEMANTIC_MAP,
+    SoundBank,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+AUDIO_DIR = ROOT / "assets" / "audio"
+SR = 44100
+
+
+def _centroid_and_bands(pcm):
+    samples = array.array("h")
+    samples.frombytes(pcm[:len(pcm) - (len(pcm) % 4)])
+    mono = [(samples[i] + samples[i + 1]) / 2.0
+            for i in range(0, len(samples), 2)]
+    # DFT grosseira por bandas (Goertzel em grade log) -- suficiente
+    # para centroide/banda sem numpy no CI.
+    total = 0.0
+    weighted = 0.0
+    bands = {"low": 0.0, "mid": 0.0, "high": 0.0}
+    freq = 80.0
+    while freq < 12000:
+        re = im = 0.0
+        step = 2 * math.pi * freq / SR
+        for n, value in enumerate(mono):
+            re += value * math.cos(step * n)
+            im -= value * math.sin(step * n)
+        power = re * re + im * im
+        total += power
+        weighted += freq * power
+        if freq < 800:
+            bands["low"] += power
+        elif freq < 2000:
+            bands["mid"] += power
+        else:
+            bands["high"] += power
+        freq *= 1.12
+    return weighted / total, {k: v / total for k, v in bands.items()}
+
+
+class Etapa3AAnuncioCorrecaoTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import pygame
+        cls.pygame = pygame
+        if not pygame.mixer.get_init():
+            pygame.mixer.init(44100, -16, 2, 512)
+        cls.bank = SoundBank(volume=1.0, audio_dir=str(AUDIO_DIR))
+
+    def test_mapa_semantico_completo_e_consistente(self):
+        for name, entry in SOUND_SEMANTIC_MAP.items():
+            self.assertIn(name, SOUND_FILES)
+            self.assertIn(name, SOUND_DESCRIPTIONS)
+            self.assertTrue(entry["significado"])
+            self.assertIn(entry["urgencia"], (1, 2, 3))
+            for other in entry["distinguir_de"]:
+                self.assertIn(other, SOUND_FILES)
+                self.assertNotEqual(
+                    SOUND_FILES[name], SOUND_FILES[other],
+                    f"{name} e {other} compartilham arquivo")
+        # Escudo e oleo: significados opostos, arquivos distintos.
+        self.assertIn("oil", SOUND_SEMANTIC_MAP["shield"]
+                      ["distinguir_de"])
+        self.assertIn("curve", SOUND_SEMANTIC_MAP["curve_announce"]
+                      ["distinguir_de"])
+
+    def test_anuncio_distinto_da_correcao(self):
+        announce = self.bank._effect_pcm("curve_announce")
+        correction = self.bank._effect_pcm("curve")
+        self.assertTrue(announce and correction)
+        # Envelope: anuncio duplo e mais longo; correcao curta.
+        self.assertGreater(len(announce), len(correction) * 1.8)
+        cent_a, bands_a = _centroid_and_bands(announce)
+        cent_c, bands_c = _centroid_and_bands(correction)
+        # Timbres separados: correcao bem mais brilhante que o
+        # anuncio suave (centroide e energia acima de 2 kHz).
+        self.assertGreater(cent_c, cent_a)
+        self.assertGreater(bands_c["high"], bands_a["high"] * 2)
+        # Correcao fora da banda forte do motor (<800 Hz): a maior
+        # parte da energia esta acima de 800 Hz.
+        self.assertLess(bands_c["low"], 0.20)
+        self.assertGreater(cent_c, 1600.0)
+
+    def test_fadiga_recua_repetido_mas_nao_informacao_nova(self):
+        with mock.patch.dict(sys.modules, {"pygame": None}):
+            bank = SoundBank(volume=1.0)
+        factor = 1.0
+        for i in range(14):
+            factor = bank._fatigue_factor(
+                "curve", 0.8, 0.7, 100.0 + i * 0.34)
+        # Repeticao estavel recua ate o piso de -2,5 dB.
+        self.assertLessEqual(factor, 0.80)
+        self.assertGreaterEqual(factor, 0.75)
+        # Troca de lado: bip cheio na hora.
+        self.assertEqual(
+            bank._fatigue_factor("curve", -0.8, 0.7, 105.0), 1.0)
+        # Correcao forte nunca recua abaixo de -1,1 dB.
+        for i in range(14):
+            factor = bank._fatigue_factor(
+                "curve", -0.9, 0.95, 110.0 + i * 0.34)
+        self.assertGreaterEqual(factor, 0.88)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -68,6 +68,22 @@ próprios: `reverse_beep`, `back_on_track`, `curve_end`).
   `skid.ogg` e do `engine_real_loop.ogg` são obrigatórios pela
   licença. `CREDITOS_SONS.md` é só um ponteiro para cá.
 
+## Inspiração Top Speed (GPL-3.0)
+
+A linguagem de tons de curva por lado/intensidade, o anúncio de
+curva separado da correção de trajetória e o mapa semântico de
+sons (Etapa 3, 27/12/2026) foram inspirados no **Top Speed**
+(diamondStar35/top_speed, https://github.com/diamondStar35/top_speed),
+distribuído sob **GPL-3.0**
+(https://www.gnu.org/licenses/gpl-3.0.html), com autorização de
+uso declarada por Jonathan. **Nenhum código ou asset de som do
+Top Speed foi copiado para o Eternal Cart nesta etapa** — os
+sons são as gravações CC0/CC-BY 3.0 abaixo, reprocessadas como
+documentado nas tabelas. Se assets/código do Top Speed forem
+incorporados no futuro, a atribuição e os termos da GPL-3.0
+(incluindo código-fonte correspondente) passam a valer para a
+obra derivada distribuída.
+
 ## Fontes
 
 ### Kenney (kenney.nl) — autor: Kenney Vleugels / Kenney, CC0
@@ -128,7 +144,7 @@ indicado nas tabelas.
 | `menu_back.ogg` | voltar no menu | Kenney Interface Sounds, `Audio/back_002.ogg`, CC0 | masterização |
 | `countdown.ogg` | contagem regressiva | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 | cauda com ecos do próprio bong (0,42 s), passa-altas 140 Hz + masterização |
 | `go.ogg` | largada | Kenney Digital Audio, `Audio/highUp.ogg`, CC0 | silêncio inicial aparado + masterização |
-| `curve.ogg` | bip de curva (pan = lado) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | reamostrado para 0,78x do tom (~975 Hz, distinto do ping de item) + masterização |
+| `curve.ogg` | bip de curva (pan = lado) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | Etapa 3A: tom elevado 1,55x sobre a masterização anterior (dominante ~1510 Hz, centroide ~2003 Hz, fora da banda forte do motor <800 Hz; 0,13 s) + passa-altas 900 Hz |
 | `item_box.ogg` | pegou caixa de item | Kenney Digital Audio, `Audio/powerUp9.ogg`, CC0 | silêncio inicial aparado + masterização |
 | `item_used.ogg` | item usado | Kenney Digital Audio, `Audio/phaserUp2.ogg`, CC0 | silêncio inicial aparado + masterização |
 | `item_near.ogg` | item por perto (posicional) | Kenney Interface Sounds, `Audio/glass_003.ogg`, CC0 | masterização |
@@ -160,6 +176,7 @@ indicado nas tabelas.
 | `reverse_beep.ogg` | aviso de ré (sinal único) | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 (família do bong, não o vidro do ping) | bong duplo grave (tom 0,72x, dois pulsos), RMS -16,5 dB |
 | `back_on_track.ogg` | voltou para a pista (sinal único) | pneu real (`skid_3.ogg`, CC-BY 3.0 acima) + Kenney `pluck_002.ogg`, CC0 | chirp de pneu no asfalto + pluck subindo (não reutiliza o som de confirmar do menu), RMS -16,5 dB |
 | `brake_warning.ogg` | aviso de freio (sinal único) | Kenney Interface Sounds, `Audio/error_004.ogg`, CC0 | zumbido triplo descendente (tons 0,85/0,80/0,75x) com EQ de harmônicos sobre a mesma gravação (shelf +8 dB acima de 750 Hz, pico em 1150 Hz, corte em 320 Hz, joelho suave): banda 800-2500 Hz de -26,2 para -19,8 dB e 800-1500 Hz de -29,7 para -22,6 dB, RMS -15,8 dB após o codec — família distinta de curva (pluck), ping (vidro) e ré (bong) |
+| `curve_announce.ogg` | anúncio de curva chegando (pluck duplo suave, pan = lado) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 (mesma gravação de `curve_end.ogg`) | Etapa 3A: tom 1,20x, passa-baixas 1800 Hz (centroide ~1129 Hz, 0,39 s) -- timbre distinto da correção única aguda |
 | `curve_end.ogg` | fim da curva (sinal único) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | pluck duplo centrado, segundo 0,8x do tom |
 | `curve_2/3`, `item_near_2/3`, `menu_*_2/3`, `skid_2/3`, `offroad_2/3` | variantes em rodízio | mesmas gravações dos arquivos-base acima | trechos/tons (±5%) da mesma gravação, onset/RMS/centroide casados (ΔRMS ≤ 0,3 dB e centroide ≤ 1,1x medidos após o codec); skid/offroad com crossfade circular + emenda fechada no PCM |
 
@@ -257,9 +274,10 @@ e8185fe78c18693f03949854fdb718cbb51b7e95c793d7a1f35a4999c239c0aa  collision.ogg
 33142756b4201613a6e5c42e467801038ebe47a2dc3dbc6934dcad37e54a0297  collision_2.ogg
 458f423f1dcf941483645512b72a374fdc04f271d5ae598eec37345eda298c8a  collision_3.ogg
 107f4bf0e7d814184f657260bf55884cc6f1e9be2c2e5cfe4bd7a10bf7b6c970  countdown.ogg
-d73dbb26fe4adea1fbcf533aafc00a110f9a0779dd7a671ca8d9c9908d6e7089  curve.ogg
-4bf44822ed604e75999b9e16cee4a071892ee3fbe6b731d752939d336e3cceb9  curve_2.ogg
-c810286a3feb2bf359885c21cd3b38bbab41f1d17de8d06fd586edf248057b08  curve_3.ogg
+51f5cd28d91e2b592b24c8fe1e4f80e1d9b1897d5a9e93a37390cf2d0d30cfa2  curve.ogg
+8a8707b06ffd5b4e61d6dac652e13a58cab7fc639087ce88cc6a30cf8db3f206  curve_2.ogg
+075eeeff654cd2b9d4793500526e883767fb557d1466ef9c3dc86bb308fad582  curve_3.ogg
+4b735a88ba8c961ecbc1b1c1ac78478215ce77dd04addc8668cccf60a75d36ac  curve_announce.ogg
 605ea8fe9d55baaa01878c8001a5ae9f2118ccd0e6fe45171d16f02e2397b8e6  curve_end.ogg
 21c6b8c4483fa3688fbd7289b4f210361369cfe1291dbc2ef9f4013bcd89ab0a  engine_high_loop.ogg
 ef6c3c9d31af4bd21cf53ee641647511fa370dcfa79938ca5127cf9bd6137b85  engine_idle_loop.ogg
