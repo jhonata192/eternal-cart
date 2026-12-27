@@ -155,20 +155,20 @@ QUALITY_LEVELS = {  # ssaa v15: superamostragem+antialiasing
     "minimo": {"draw_distance": 105.0, "step": 9.0,
                "scenery_spacing": 80.0, "kart_detail": 9.0,
                "max_scenery": 4, "label_distance": 48.0, "label_max": 4,
-               "render_scale": 0.42, "ssaa": 1.0, "scenery_detail": 16.0,
+               "render_scale": 0.48, "ssaa": 1.0, "scenery_detail": 16.0,
                "box_detail": 30.0},
-    "low": {"draw_distance": 145.0, "step": 5.8, "scenery_spacing": 56.0,
-            "kart_detail": 14.0, "max_scenery": 8, "label_distance": 48.0,
-            "label_max": 4, "render_scale": 0.55, "ssaa": 1.0, "scenery_detail": 26.0,
+    "low": {"draw_distance": 130.0, "step": 6.4, "scenery_spacing": 62.0,
+            "kart_detail": 14.0, "max_scenery": 7, "label_distance": 48.0,
+            "label_max": 4, "render_scale": 0.60, "ssaa": 1.0, "scenery_detail": 26.0,
             "box_detail": 50.0},
-    "medium": {"draw_distance": 205.0, "step": 4.2,
-               "scenery_spacing": 46.0, "kart_detail": 15.0,
-               "max_scenery": 12, "label_distance": 48.0, "label_max": 4,
-               "render_scale": 0.75, "ssaa": 1.34, "scenery_detail": 26.0,
+    "medium": {"draw_distance": 175.0, "step": 5.0,
+               "scenery_spacing": 52.0, "kart_detail": 15.0,
+               "max_scenery": 10, "label_distance": 48.0, "label_max": 4,
+               "render_scale": 0.80, "ssaa": 1.0, "scenery_detail": 26.0,
                "box_detail": 60.0},
-    "high": {"draw_distance": 320.0, "step": 2.8, "scenery_spacing": 32.0,
-             "kart_detail": 42.0, "max_scenery": 26,
-             "label_distance": 48.0, "label_max": 4, "render_scale": 1.0, "ssaa": 1.6,
+    "high": {"draw_distance": 300.0, "step": 3.2, "scenery_spacing": 32.0,
+             "kart_detail": 42.0, "max_scenery": 22,
+             "label_distance": 48.0, "label_max": 4, "render_scale": 1.0, "ssaa": 1.25,
              "scenery_detail": 38.0, "box_detail": 95.0},
 }
 #: Escada do modo automático, do mais leve ao mais pesado.
@@ -1778,7 +1778,9 @@ def _grandstand(b, detail):
     b.box((0, 5.28, -0.55), (11.6, 0.16, 0.1), (0, 186, 255), "neon")
     crowd = [(235, 55, 55), (255, 196, 0), (0, 186, 255),
              (255, 90, 180), (240, 240, 240), (40, 200, 90)]
-    for row in range(5):
+    # Etapa 2A: publico e 624 das 763 faces; longe ele vira
+    # pontinho e custava o quadro inteiro (pico de p95).
+    for row in range(5 if detail else 0):
         for i in range(13):
             if (i * 7 + row * 3) % 5 == 0:
                 continue
@@ -1861,7 +1863,7 @@ def _echo_arch(b, detail):
                                 (1.9, 0.19, (245, 248, 255)),
                                 (1.15, 0.17, (255, 196, 0))):
         b.torus((0, 4.35, 0), radius, tube, color, "anel-eco",
-                axis=(0, 0, 1), segments=16 if detail else 12,
+                axis=(0, 0, 1), segments=16 if detail else 8,
                 tube_segments=3)
     b.octahedron((0, 4.35, 0), 0.34, (255, 240, 170), "anel-eco")
     for side in (-1, 1):  # hastes dos arcos ate a travessa
@@ -2258,10 +2260,20 @@ def _curve_of(track, distance):
     return table[index][1]
 
 
-def _smoothed_curve(track, distance):
-    return (0.25 * _curve_of(track, distance - 18.0)
-            + 0.5 * _curve_of(track, distance)
-            + 0.25 * _curve_of(track, distance + 18.0))
+def _curve_in_table(lap, table, distance):
+    position = distance % lap
+    index = bisect.bisect_right(table, (position, 2.0))
+    if index >= len(table):
+        index = len(table) - 1
+    return table[index][1]
+
+
+def _smoothed_curve(track, distance, lap=None, table=None):
+    if table is None:
+        lap, table = _curve_table(track)
+    return (0.25 * _curve_in_table(lap, table, distance - 18.0)
+            + 0.5 * _curve_in_table(lap, table, distance)
+            + 0.25 * _curve_in_table(lap, table, distance + 18.0))
 
 
 def sample_centerline(track, center_distance, offsets):
@@ -2278,23 +2290,28 @@ def sample_centerline(track, center_distance, offsets):
     offsets = sorted(float(o) for o in offsets)
     if not offsets:
         return []
+    curve_lap, curve_table = _curve_table(track)
     # Integra a partir do offset mais próximo de zero, nos dois sentidos.
     start = min(range(len(offsets)), key=lambda i: abs(offsets[i]))
     positions = [None] * len(offsets)
     headings = [0.0] * len(offsets)
     # Posição/rumo exatos no offset inicial, integrando desde o jogador.
-    pos, heading = _integrate(track, center_distance, 0.0, offsets[start])
+    pos, heading = _integrate(track, center_distance, 0.0,
+                              offsets[start], curve_lap=curve_lap,
+                              curve_table=curve_table)
     positions[start] = pos
     headings[start] = heading
     for i in range(start + 1, len(offsets)):
         pos, heading = _integrate(track, center_distance, offsets[i - 1],
-                                  offsets[i], pos, heading)
+                                  offsets[i], pos, heading,
+                                  curve_lap, curve_table)
         positions[i] = pos
         headings[i] = heading
     pos, heading = positions[start], headings[start]
     for i in range(start - 1, -1, -1):
         pos, heading = _integrate(track, center_distance, offsets[i + 1],
-                                  offsets[i], pos, heading)
+                                  offsets[i], pos, heading,
+                                  curve_lap, curve_table)
         positions[i] = pos
         headings[i] = heading
     lap, harmonics, base = _elevation_profile(track)
@@ -2307,7 +2324,7 @@ def sample_centerline(track, center_distance, offsets):
         for k, amp, phase in harmonics:
             y += amp * math.sin(k * angle + phase)
             slope += amp * (math.tau * k / lap) * math.cos(k * angle + phase)
-        curve = _smoothed_curve(track, distance)
+        curve = _smoothed_curve(track, distance, curve_lap, curve_table)
         pitch = math.atan(slope)
         roll = -curve * 0.055  # banking leve para dentro da curva
         frames.append(_make_frame(
@@ -2317,7 +2334,8 @@ def sample_centerline(track, center_distance, offsets):
 
 
 def _integrate(track, center_distance, from_offset, to_offset,
-               pos=(0.0, 0.0), heading=0.0):
+               pos=(0.0, 0.0), heading=0.0, curve_lap=None,
+               curve_table=None):
     """Integra (x, z, rumo) entre dois offsets em passos de até 4 m."""
     span = to_offset - from_offset
     if abs(span) < 1e-9:
@@ -2327,7 +2345,8 @@ def _integrate(track, center_distance, from_offset, to_offset,
     x, z = pos
     for i in range(steps):
         mid = from_offset + step * (i + 0.5)
-        curve = _smoothed_curve(track, center_distance + mid)
+        curve = _smoothed_curve(track, center_distance + mid,
+                                curve_lap, curve_table)
         heading_mid = heading + curve * _CURVATURE * step / 2.0
         x += math.sin(heading_mid) * step
         z += math.cos(heading_mid) * step
@@ -2647,9 +2666,14 @@ class _FaceBatch:
         self.vertices_transformed = 0
         # Cache de cores compartilhado entre quadros (Renderer): a
         # maioria das combinações cor/luz/névoa se repete.
-        self._color_cache = color_cache if color_cache is not None else {}
-        self._fog_key = (self.fog_color, self.tint,
-                         round(self.ambient, 2), high_contrast)
+        # Subcache por (nevoa,tinta,ambiente): a chave quente vira
+        # (cor, balde) em vez de tupla aninhada hasheada por face.
+        fog_key = (self.fog_color, self.tint,
+                   round(self.ambient, 2), high_contrast)
+        if color_cache is None:
+            self._color_cache = {}
+        else:
+            self._color_cache = color_cache.setdefault(fog_key, {})
 
     def add_polygon_cam(self, points_cam, color, cull=True, emissive=False,
                         depth_bias=0.0):
@@ -2727,15 +2751,17 @@ class _FaceBatch:
             intensity = self.ambient + self.diffuse_strength * diffuse
         fog_start = self.fog_start
         if depth > fog_start:
-            fog = ((depth - fog_start)
-                   / max(1.0, self.draw_distance - fog_start)) \
-                ** self.fog_power * self.fog_max
-            if fog > self.fog_max:
-                fog = self.fog_max
+            ratio = (depth - fog_start) / max(
+                1.0, self.draw_distance - fog_start)
+            if ratio > 1.0:
+                ratio = 1.0
+            # fog_power=1,5 no tema: x*sqrt(x) em vez de pow().
+            fog = (ratio * math.sqrt(ratio)
+                   if self.fog_power == 1.5
+                   else ratio ** self.fog_power) * self.fog_max
         else:
             fog = 0.0
-        key = (self._fog_key, color,
-               int(intensity * 12) * 16 + int(fog * 10))
+        key = (color, int(intensity * 12) * 16 + int(fog * 10))
         final = self._color_cache.get(key)
         if final is None:
             tint = self.tint
@@ -2767,42 +2793,30 @@ class _FaceBatch:
         try:
             face_tuples = mesh._face_tuples
         except AttributeError:
-            face_tuples = [(face.indices, face.color, face.material)
-                           for face in mesh.faces]
+            # Vies/emissivo por material resolvidos UMA vez por
+            # malha (antes: cadeia de comparacoes de string por
+            # face por quadro). Decalque sobre peca desenha depois
+            # da peca; volante a frente do tronco (-1,45), luva
+            # sobre o tubo (-1,65/-1,77), decalques -0,35.
+            bias_by_material = {
+                "volante": -1.45, "volante-inferior": -1.45,
+                "volante-raio": -1.45, "volante-coluna": -1.45,
+                "luva": -1.65, "luva-chevron": -1.77,
+                "luva-dedos": -1.77, "numero": -0.35,
+                "placa-estrela": -0.35, "capacete-padrao": -0.35,
+                "padrao": -0.35, "gola": -0.35, "placa": -0.35,
+                "moldura": -0.18}
+            face_tuples = [
+                (face.indices, face.color,
+                 bias_by_material.get(face.material, 0.0),
+                 face.material in _EMISSIVE_MATERIALS)
+                for face in mesh.faces]
             mesh._face_tuples = face_tuples
-        for indices, color, material in face_tuples:
-            # Decalque sobre peca (numero na placa, faixa no
-            # capacete, padrao na carroceria) desenha depois da
-            # peca: pelo centroide, a base do digito ordenava
-            # antes da face branca da placa e sumia — o 8 lia
-            # como "A" e o 6 como letra espelhada (v16/v17).
-            bias = depth_bias
-            if material in ("volante", "volante-inferior",
-                            "volante-raio", "volante-coluna"):
-                # v26: anel/raios/coluna A FRENTE do tronco
-                # (vies -1,45: sobre tronco/braco — o arco inferior
-                # e o ponto mais longe do anel — mas atras do
-                # labio/placa traseiros, onde a coluna entra na
-                # carroceria). O topo do anel projeta abaixo da
-                # base do capacete, entao nao precisa ficar
-                # atras dele p/ nao virar gaiola (v25: vies
-                # -0,55 so no arco superior apagava o topo atras
-                # do capacete e sobrava o "D").
-                bias -= 1.45
-            elif material == "luva":
-                bias -= 1.65  # sobre o tubo que ela segura
-            elif material in ("luva-chevron", "luva-dedos"):
-                bias -= 1.77  # sobre a luva viesada
-            elif material in ("numero", "placa-estrela",
-                            "capacete-padrao", "padrao", "gola",
-                            "placa"):
-                bias -= 0.35
-            elif material == "moldura":
-                bias -= 0.18  # moldura plana sobre a face, sob o "?"
+        for indices, color, bias, face_emissive in face_tuples:
             add([cam_vertices[index] for index in indices],
                 color, cull=cull,
-                emissive=emissive or material in _EMISSIVE_MATERIALS,
-                depth_bias=bias)
+                emissive=emissive or face_emissive,
+                depth_bias=depth_bias + bias)
 
     def add_world_polygon(self, points_world, color, cull=False,
                           emissive=False, depth_bias=0.0):
@@ -3007,6 +3021,7 @@ class Renderer3D:
     def __init__(self):
         self._mesh_cache = {}
         self._sky_cache = {}
+        self._sky_frame_cache = {}
         self._font_cache = {}
         self._color_cache = {}
         self._buffer_cache = {}
@@ -3025,6 +3040,7 @@ class Renderer3D:
     def clear_caches(self):
         self._mesh_cache.clear()
         self._sky_cache.clear()
+        self._sky_frame_cache.clear()
         self._font_cache.clear()
         self._color_cache.clear()
         self._buffer_cache.clear()
@@ -3195,6 +3211,35 @@ class Renderer3D:
             small, (beam_len, beam_h))
         self._sky_cache[key] = sprite
         return sprite
+
+    def _draw_sky_cached(self, pygame, surface, theme, camera, heading,
+                         now, reduce_motion, high_contrast,
+                         player_distance=None):
+        """Ceu composto em cache (Etapa 2A).
+
+        O ceu era o item mais caro fora dos poligonos: varias
+        superficies SRCALPHA de tela cheia alocadas e borradas
+        (smoothscale) a cada quadro. O ceu so muda com parallax
+        (rumo), horizonte (pitch) e deriva lenta das nuvens:
+        quantiza os tres (8 px / 4 px / 2 s) e reusa o quadro
+        composto; o custo por quadro vira um blit.
+        """
+        width, height = surface.get_size()
+        parallax = heading * camera.focal * 0.55
+        key = (width, height, theme.get("name"), high_contrast,
+               reduce_motion, int(parallax // 8),
+               int(camera.horizon_y // 4),
+               0 if reduce_motion else int(now // 2))
+        cached = self._sky_frame_cache.get(key)
+        if cached is None:
+            if len(self._sky_frame_cache) > 10:
+                self._sky_frame_cache.clear()
+            cached = pygame.Surface((width, height))
+            self._draw_sky(pygame, cached, theme, camera, heading, now,
+                           reduce_motion, high_contrast,
+                           player_distance=player_distance)
+            self._sky_frame_cache[key] = cached
+        surface.blit(cached, (0, 0))
 
     def _draw_sky(self, pygame, surface, theme, camera, heading, now,
                   reduce_motion, high_contrast, player_distance=None):
@@ -3717,7 +3762,7 @@ class Renderer3D:
             bot_y = int(horizon + height * 0.24)
             for yy in range(top_y, bot_y):
                 ratio = (yy - top_y) / max(1, bot_y - top_y)
-                alpha = int(118 * math.sin(math.pi * ratio) ** 1.6)
+                alpha = int(118 * max(0.0, math.sin(math.pi * ratio)) ** 1.6)
                 if alpha > 0:
                     pygame.draw.line(band, fog_rgb + (alpha,),
                                      (0, yy), (width, yy))
@@ -3760,8 +3805,8 @@ class Renderer3D:
             fog_band = pygame.Surface((width, fog_h), pygame.SRCALPHA)
             fog_alpha = 52 if mood == "serra" else 88
             for i in range(fog_h):
-                alpha = int(fog_alpha * math.sin(math.pi * i
-                                          / max(1, fog_h - 1)) ** 1.5)
+                alpha = int(fog_alpha * max(0.0, math.sin(
+                    math.pi * i / max(1, fog_h - 1))) ** 1.5)
                 pygame.draw.line(fog_band,
                                  tuple(light["fog_color"]) + (alpha,),
                                  (0, i), (width, i))
@@ -3771,6 +3816,17 @@ class Renderer3D:
     # -- pista ------------------------------------------------------------------
     def _add_road(self, batch, centerline, theme, high_contrast,
                   quality_name="high"):
+        """Fita da pista (Etapa 2A: caminho quente reescrito).
+
+        Antes: dict de cores + blends + dict de vies por segmento,
+        ``frame.point`` + ``camera.to_camera`` (18 mult.) por
+        vertice do perfil e ``_terrain_height`` (com busca de nome
+        do tema) por vertice externo. Agora: cores das duas fases
+        e faixas (com vies/emissivo) precomputadas uma vez, e cada
+        frame vira coeficientes em espaco de camera
+        (base + lateral*right_cam + altura*up_cam, 6 mult. por
+        vertice); a colina e um seno por lado por frame.
+        """
         frames = centerline.frames
         grass = theme["grass"]
         dirt = theme["dirt"]
@@ -3781,128 +3837,194 @@ class Renderer3D:
             rumble = ((255, 40, 40), (255, 255, 255))
         line_color = (255, 255, 255) if high_contrast else (242, 244, 248)
         sea_color = theme.get("sea")
-        # Vértices do perfil por frame, já em espaço de câmera e
-        # compartilhados entre intervalos vizinhos (metade das
-        # transformações de transformar cada quad isolado).
-        camera = batch.camera
-        fixed_heights = {-8.6: -0.12, -7.55: -0.04, -7.0: 0.0,
-                         -6.78: 0.0, 6.78: 0.0, 7.0: 0.0, 7.55: -0.04,
-                         8.6: -0.12}
-        profile_points = []
-        for frame in frames:
-            row = []
-            for lateral in _PROFILE:
-                height = fixed_heights.get(lateral)
-                if height is None:  # bordas distantes: colina ou mar
-                    height = _terrain_height(theme, frame.distance,
-                                             lateral)
-                row.append(camera.to_camera(frame.point(lateral, height)))
-            profile_points.append(row)
-        batch.vertices_transformed += sum(len(r) for r in profile_points)
-        for i in range(len(frames) - 1):
-            frame = frames[i]
-            phase = int(frame.distance // 12) % 2
-            if str(theme.get("mood", "")).lower() == "serra":
-                # v26 (juiz 94/100): as faixas diagonais claras
-                # nas encostas eram as FACETAS do perfil do
-                # terreno sombreadas uma a uma + fase de 12 m.
-                # Encosta velada de verdade: cor UNICA (grama =
-                # terra quase iguais, ja misturadas a neblina),
-                # sem fase e desenhada EMISSIVA (sem difusa por
-                # faceta, ver emissive no laco de faixas) — a
-                # unica variacao e a nevoa por distancia.
+        serra = str(theme.get("mood", "")).lower() == "serra"
+        # Cores por fase: (grama, terra, asfalto, zebra, linha).
+        colors_by_phase = []
+        for phase in (0, 1):
+            if serra:
+                # Encosta velada: cor unica misturada a neblina,
+                # emissiva (sem faceta sombreada, v26).
                 fog_c = theme.get("fog", (176, 158, 206))
                 grass_c = _blend(_blend(grass[0], grass[1], 0.5),
                                  fog_c, 0.58)
-                colors = {
-                    "grass": grass_c,
-                    "dirt": _blend(grass_c,
-                                   _blend(dirt[0], dirt[1], 0.5), 0.18),
-                    "asphalt": _blend(asphalt[phase], asphalt[0], 0.45),
-                    "rumble": rumble[phase],
-                    "line": line_color,
-                }
+                colors_by_phase.append((
+                    grass_c,
+                    _blend(grass_c, _blend(dirt[0], dirt[1], 0.5), 0.18),
+                    _blend(asphalt[phase], asphalt[0], 0.45),
+                    rumble[phase], line_color))
             else:
-                colors = {
-                # v20: faixas de corte de verdade (a mistura v19
-                # achatava a grama num plano unico).
-                "grass": _blend(grass[phase],
-                                theme.get("hill", grass[phase]), 0.12),
-                "dirt": _blend(dirt[phase], dirt[0], 0.35),
-                "asphalt": _blend(asphalt[phase], asphalt[0], 0.45),
-                "rumble": rumble[phase],
-                "line": line_color,
-                }
+                colors_by_phase.append((
+                    _blend(grass[phase],
+                           theme.get("hill", grass[phase]), 0.12),
+                    _blend(dirt[phase], dirt[0], 0.35),
+                    _blend(asphalt[phase], asphalt[0], 0.45),
+                    rumble[phase], line_color))
+        sea_colors = None
+        if sea_color:
+            sea_colors = (sea_color,
+                          _blend(sea_color, (190, 230, 250), 0.28))
+        far_at = {"minimo": 50.0, "low": 65.0, "medium": 70.0,
+                  "high": 130.0}[quality_name]
+        full_at = {"minimo": 16.0, "low": 20.0, "medium": 20.0,
+                   "high": 30.0}[quality_name]
+        # Faixas: (indice_ini, indice_fim, cor_idx, vies, emissivo,
+        # mar?) — fundidas com a distancia como antes.
+        def strip(a, b, material):
+            color_idx = {"grass": 0, "dirt": 1, "asphalt": 2,
+                         "rumble": 3, "line": 4}[material]
+            bias = {"grass": 0.4, "dirt": 0.18, "asphalt": -0.05,
+                    "rumble": -0.12, "line": -0.2}[material]
+            emissive = serra and material in ("grass", "dirt")
+            sea = bool(sea_color and material in ("grass", "dirt")
+                       and abs(_PROFILE[b]) >= 11.0
+                       and abs(_PROFILE[a]) >= 11.0)
+            return (a, b, color_idx, bias, emissive, sea)
+        strips_full = tuple(strip(a, a + 1, m)
+                            for a, m in enumerate(_PROFILE_MATERIALS))
+        strips_mid = tuple(strip(*spec) for spec in (
+            (0, 4, "grass"), (4, 6, "dirt"), (6, 7, "rumble"),
+            (7, 8, "line"), (_ASPHALT_STRIP, _ASPHALT_STRIP + 1,
+                             "asphalt"), (9, 10, "line"),
+            (10, 11, "rumble"), (11, 13, "dirt"), (13, 17, "grass")))
+        strips_far = tuple(strip(*spec) for spec in (
+            (0, _ASPHALT_STRIP, "grass"),
+            (_ASPHALT_STRIP, _ASPHALT_STRIP + 1, "asphalt"),
+            (_ASPHALT_STRIP + 1, len(_PROFILE) - 1, "grass")))
+        # Perfil: alturas fixas perto da pista; fora, colina/mar.
+        fixed = {-8.6: -0.12, -7.55: -0.04, -7.0: 0.0, -6.78: 0.0,
+                 6.78: 0.0, 7.0: 0.0, 7.55: -0.04, 8.6: -0.12}
+        name = str(theme.get("name", "")).lower()
+        amplitude = 13.0 if "serra" in name else \
+            3.5 if "farol" in name else 8.0
+        outer = []  # (indice, lateral, smooth|sea_height)
+        for idx, lateral in enumerate(_PROFILE):
+            if lateral in fixed:
+                continue
+            dist = abs(lateral)
+            if sea_color and dist > 11.0:
+                outer.append((idx, lateral,
+                              -0.55 - min(2.2, (dist - 11.0) * 0.07)))
+            elif dist <= 11.0:
+                outer.append((idx, lateral,
+                              -0.12 - 0.06 * (dist - 8.6) / 2.4))
+            else:
+                t = min(1.0, (dist - 11.0) / 47.0)
+                outer.append((idx, lateral, t * t * (3.0 - 2.0 * t)))
+        camera = batch.camera
+        crx, cry, crz = camera.right
+        cux, cuy, cuz = camera.up
+        cfx, cfy, cfz = camera.forward
+        cpx, cpy, cpz = camera.position
+        profile_points = []
+        coeffs = []
+        sin = math.sin
+        for frame in frames:
+            px, py, pz = frame.position
+            dx, dy, dz = px - cpx, py - cpy, pz - cpz
+            base = (dx * crx + dy * cry + dz * crz,
+                    dx * cux + dy * cuy + dz * cuz,
+                    dx * cfx + dy * cfy + dz * cfz)
+            rx, ry, rz = frame.right
+            right_cam = (rx * crx + ry * cry + rz * crz,
+                         rx * cux + ry * cuy + rz * cuz,
+                         rx * cfx + ry * cfy + rz * cfz)
+            ux, uy, uz = frame.up
+            up_cam = (ux * crx + uy * cry + uz * crz,
+                      ux * cux + uy * cuy + uz * cuz,
+                      ux * cfx + uy * cfy + uz * cfz)
+            coeffs.append((base, right_cam, up_cam))
+            bx, by, bz = base
+            rcx, rcy, rcz = right_cam
+            ucx, ucy, ucz = up_cam
+            row = [None] * len(_PROFILE)
+            for idx, lateral in enumerate(_PROFILE):
+                height = fixed.get(lateral)
+                if height is not None:
+                    row[idx] = (bx + rcx * lateral + ucx * height,
+                                by + rcy * lateral + ucy * height,
+                                bz + rcz * lateral + ucz * height)
+            if outer:
+                hill_pos = hill_neg = None
+                for idx, lateral, factor in outer:
+                    if sea_color and abs(lateral) > 11.0:
+                        height = factor
+                    elif abs(lateral) <= 11.0:
+                        height = factor
+                    else:
+                        if lateral >= 0:
+                            if hill_pos is None:
+                                wave = 0.72 + 0.42 * sin(
+                                    frame.distance * 0.009 + 1.7)
+                                hill_pos = amplitude * max(0.12, wave) - 0.4
+                            hill = hill_pos
+                        else:
+                            if hill_neg is None:
+                                wave = 0.72 + 0.42 * sin(
+                                    frame.distance * 0.009 - 1.7)
+                                hill_neg = amplitude * max(0.12, wave) - 0.4
+                            hill = hill_neg
+                        height = -0.18 + (hill + 0.18) * factor
+                    row[idx] = (bx + rcx * lateral + ucx * height,
+                                by + rcy * lateral + ucy * height,
+                                bz + rcz * lateral + ucz * height)
+            profile_points.append(row)
+        batch.vertices_transformed += len(frames) * len(_PROFILE)
+        add = batch.add_polygon_cam
+        edge_color = theme.get("edge_light", (0, 186, 255))
+        dash_color = (255, 214, 64) if high_contrast else (250, 230, 120)
+        for i in range(len(frames) - 1):
+            frame = frames[i]
+            phase = int(frame.distance // 12) % 2
+            colors = colors_by_phase[phase]
             near, far = profile_points[i], profile_points[i + 1]
-            # Faixas fundidas com a distância (e mais cedo no low):
-            # perto, perfil completo subdividido (ordem do painter);
-            # longe, grama/asfalto/grama bastam e cortam ~80% das
-            # faces do terreno, que dominavam o quadro.
-            far_at = {"minimo": 50.0, "low": 65.0, "medium": 78.0,
-                      "high": 130.0}[quality_name]
-            full_at = {"minimo": 16.0, "low": 20.0, "medium": 22.0,
-                       "high": 30.0}[quality_name]
             if frame.offset > far_at:
-                strips = ((0, _ASPHALT_STRIP, "grass"),
-                          (_ASPHALT_STRIP, _ASPHALT_STRIP + 1, "asphalt"),
-                          (_ASPHALT_STRIP + 1, len(_PROFILE) - 1, "grass"))
+                strips = strips_far
             elif frame.offset > full_at:
-                strips = ((0, 4, "grass"), (4, 6, "dirt"),
-                          (6, 7, "rumble"), (7, 8, "line"),
-                          (_ASPHALT_STRIP, _ASPHALT_STRIP + 1, "asphalt"),
-                          (9, 10, "line"), (10, 11, "rumble"),
-                          (11, 13, "dirt"), (13, 17, "grass"))
+                strips = strips_mid
             else:
-                strips = _FULL_STRIPS
-            for strip, strip_next, material in strips:
-                color = colors[material]
-                if material in ("grass", "dirt") and sea_color \
-                        and abs(_PROFILE[strip_next]) >= 11.0 \
-                        and abs(_PROFILE[strip]) >= 11.0:
-                    # Ondas: faixas alternadas de mar (forma, nao
-                    # so cor — le em cinza como agua listrada).
-                    color = sea_color if phase == 0 else _blend(
-                        sea_color, (190, 230, 250), 0.28)
-                # Viés de profundidade por material: grama desenha
-                # antes, asfalto/zebra/linha depois, mesmo quando o
-                # centroide do quad vizinho está um pouco mais perto.
-                bias = {"grass": 0.4, "dirt": 0.18, "asphalt": -0.05,
-                        "rumble": -0.12, "line": -0.2}[material]
-                batch.add_polygon_cam(
-                    [near[strip], far[strip],
-                     far[strip_next], near[strip_next]], color,
-                    cull=False, depth_bias=bias,
-                    # Serra: encosta emissiva (v26) — sem
-                    # sombreamento por faceta, sem faixa diagonal.
-                    emissive=(str(theme.get("mood", "")).lower()
-                              == "serra"
-                              and material in ("grass", "dirt")))
-            # Luzes de borda (v15): filete luminoso ciano/dourado
-            # fora da zebra, tracejado por segmento — a assinatura
-            # neon do menu dentro da corrida e guia de curva a noite.
+                strips = strips_full
+            for a, b, color_idx, bias, emissive, sea in strips:
+                color = sea_colors[phase] if sea else colors[color_idx]
+                add([near[a], far[a], far[b], near[b]], color,
+                    cull=False, depth_bias=bias, emissive=emissive)
+            # Luzes de borda e tracejado central, pelos coeficientes.
             if frame.offset < 150.0 and phase == 0:
-                edge = theme.get("edge_light", (0, 186, 255))
-                for side in (-1, 1):
-                    inner = side * 7.62
-                    outer = side * 7.86
-                    batch.add_world_polygon([
-                        frames[i].point(inner, 0.02),
-                        frames[i + 1].point(inner, 0.02),
-                        frames[i + 1].point(outer, 0.02),
-                        frames[i].point(outer, 0.02)],
-                        edge, depth_bias=-0.46, emissive=True)
-            # Faixas tracejadas (só onde ainda têm tamanho na tela).
+                (b0, r0, u0), (b1, r1, u1) = coeffs[i], coeffs[i + 1]
+                for inner, outer_lat in ((-7.62, -7.86), (7.62, 7.86)):
+                    add([
+                        (b0[0] + r0[0] * inner + u0[0] * 0.02,
+                         b0[1] + r0[1] * inner + u0[1] * 0.02,
+                         b0[2] + r0[2] * inner + u0[2] * 0.02),
+                        (b1[0] + r1[0] * inner + u1[0] * 0.02,
+                         b1[1] + r1[1] * inner + u1[1] * 0.02,
+                         b1[2] + r1[2] * inner + u1[2] * 0.02),
+                        (b1[0] + r1[0] * outer_lat + u1[0] * 0.02,
+                         b1[1] + r1[1] * outer_lat + u1[1] * 0.02,
+                         b1[2] + r1[2] * outer_lat + u1[2] * 0.02),
+                        (b0[0] + r0[0] * outer_lat + u0[0] * 0.02,
+                         b0[1] + r0[1] * outer_lat + u0[1] * 0.02,
+                         b0[2] + r0[2] * outer_lat + u0[2] * 0.02)],
+                        edge_color, cull=False, depth_bias=-0.46,
+                        emissive=True)
             if -6.0 < frame.offset < 95.0 \
                     and int(frame.distance // 9) % 2 == 0:
-                dash_color = (255, 214, 64) if high_contrast \
-                    else (250, 230, 120)
+                (b0, r0, u0), (b1, r1, u1) = coeffs[i], coeffs[i + 1]
                 for lateral in (-3.15, 0.0, 3.15):
-                    batch.add_world_polygon([
-                        frames[i].point(lateral - 0.11, 0.015),
-                        frames[i + 1].point(lateral - 0.11, 0.015),
-                        frames[i + 1].point(lateral + 0.11, 0.015),
-                        frames[i].point(lateral + 0.11, 0.015)],
-                        dash_color, depth_bias=-0.4)
+                    lo, hi = lateral - 0.11, lateral + 0.11
+                    add([
+                        (b0[0] + r0[0] * lo + u0[0] * 0.015,
+                         b0[1] + r0[1] * lo + u0[1] * 0.015,
+                         b0[2] + r0[2] * lo + u0[2] * 0.015),
+                        (b1[0] + r1[0] * lo + u1[0] * 0.015,
+                         b1[1] + r1[1] * lo + u1[1] * 0.015,
+                         b1[2] + r1[2] * lo + u1[2] * 0.015),
+                        (b1[0] + r1[0] * hi + u1[0] * 0.015,
+                         b1[1] + r1[1] * hi + u1[1] * 0.015,
+                         b1[2] + r1[2] * hi + u1[2] * 0.015),
+                        (b0[0] + r0[0] * hi + u0[0] * 0.015,
+                         b0[1] + r0[1] * hi + u0[1] * 0.015,
+                         b0[2] + r0[2] * hi + u0[2] * 0.015)],
+                        dash_color, cull=False, depth_bias=-0.4)
         self._add_start_line(batch, centerline)
 
     def _add_start_line(self, batch, centerline):
@@ -4116,6 +4238,10 @@ class Renderer3D:
                 height = _terrain_height(theme, frame.distance, lateral)
             origin = frame.point(lateral, height - 0.05)
             detail = rel < quality.get("scenery_detail", 38.0)
+            if kind == "grandstand":
+                detail = rel < 14.0  # publico so de perto (2A)
+            elif kind == "echo-arch":
+                detail = rel < 34.0
             mesh = self._scenery_mesh(kind, detail, direction)
             basis = _basis_from_rotation(frame, yaw=yaw, scale=scale)
             matrix, translation = _instance_matrix(
@@ -4237,12 +4363,12 @@ class Renderer3D:
                 batch.add_world_polygon(points, color, depth_bias=bias,
                                         emissive=emissive)
 
-            blob(2.75, 3.4, 0.022, -0.52, outline)    # contorno claro
-            blob(2.38, 3.0, 0.03, -0.56, rim)         # aro violeta
+            blob(2.85, 3.5, 0.022, -0.80, outline)    # contorno claro
+            blob(2.55, 3.15, 0.03, -0.85, rim)         # aro violeta
             # Centro violeta escuro EMISSIVO: preto/cinza fundia com o
             # asfalto e a poça lia como fio; assim a massa inteira da
             # poça é colorida e lê na distância de decisão (~30 m).
-            blob(1.9, 2.45, 0.038, -0.62, (52, 34, 104))
+            blob(2.0, 2.55, 0.038, -0.90, (52, 34, 104))
             # Reflexos: faixas claras alongadas (lê como líquido).
             for dx, dz, rx, rz, color in (
                     (-0.62, 0.72, 0.78, 1.05, (240, 236, 255)),
@@ -4251,7 +4377,7 @@ class Renderer3D:
                     center_lat + dx + math.cos(step / 10 * math.tau) * rx,
                     0.05, dz - math.sin(step / 10 * math.tau) * rz)
                     for step in range(10)]
-                batch.add_world_polygon(shine, color, depth_bias=-0.7,
+                batch.add_world_polygon(shine, color, depth_bias=-0.95,
                                         emissive=True)
 
     # -- karts ------------------------------------------------------------------
@@ -4684,14 +4810,15 @@ class Renderer3D:
             buffer_size = size
             draw_surface = screen
             draw_camera = camera
-        self._draw_sky(pygame, draw_surface, theme_obj, draw_camera,
+        self._draw_sky_cached(pygame, draw_surface, theme_obj, draw_camera,
                        player_frame.heading
                        + math.atan2(target[0] - camera_pos[0],
                                     target[2] - camera_pos[2]),
                        now, reduce_motion, high_contrast,
                        player_distance=player["distance"])
         light = _theme_light(theme_obj)
-        if len(self._color_cache) > 8192:
+        if len(self._color_cache) > 32 or sum(
+                len(sub) for sub in self._color_cache.values()) > 8192:
             self._color_cache.clear()
         batch = _FaceBatch(draw_camera, buffer_size, light["fog_color"],
                            draw_dist, high_contrast,
@@ -4806,7 +4933,7 @@ class Renderer3D:
         self._auto_level = max(0, min(len(AUTO_LEVELS) - 1, new_level))
         cfg = QUALITY_LEVELS[AUTO_LEVELS[self._auto_level]]
         level_scale = cfg["render_scale"] * cfg.get("ssaa", 1.0)
-        self._auto_scale = _clamp(effective / level_scale, 0.35, 1.0)
+        self._auto_scale = _clamp(effective / level_scale, 0.68, 1.0)
 
     def _adapt(self, frame_ms):
         """Qualidade automática rápida, com histerese e escala dinâmica.
@@ -4838,12 +4965,16 @@ class Renderer3D:
                 return
             self._frames_since_change = 0
             factor = 0.68 if ema > 34.0 else 0.85
-            if self._auto_scale > 0.62:
-                self._auto_scale = max(0.45, self._auto_scale * factor)
+            # Piso de escala 0,68: no minimo (0,48) a resolucao
+            # efetiva nunca cai abaixo de ~0,33x (o 0,31x dos
+            # gamers era borrao ilegivel); quem alivia alem disso
+            # e o degrau de qualidade, nao mais resolucao.
+            if self._auto_scale > 0.70:
+                self._auto_scale = max(0.68, self._auto_scale * factor)
             elif self._auto_level > 0:
                 self._set_auto_level(self._auto_level - 1)
-            elif self._auto_scale > 0.45:
-                self._auto_scale = max(0.45, self._auto_scale * factor)
+            elif self._auto_scale > 0.68:
+                self._auto_scale = max(0.68, self._auto_scale * factor)
         elif ema < 9.0:
             if self._frames_since_change < 12:
                 return

@@ -34,6 +34,7 @@ volta ao desenho interno equivalente.
 
 from __future__ import annotations
 
+import gc
 import inspect
 import json
 import math
@@ -1100,6 +1101,7 @@ class Game:
         self._render3d_failed = False
         self._render3d_stats = None
         self._font_cache = {}
+        self._text_surface_cache = {}
         self.tracks = list(get_tracks()) or _fb_get_tracks()
 
         pygame.init()
@@ -1264,6 +1266,8 @@ class Game:
         return max(25, min(cap, int(round(float(size) * self._font_scale()))))
 
     def _refresh_fonts(self):
+        # Superficies de texto cacheadas usam as fontes antigas.
+        self._text_surface_cache = {}
         # v19: mesma pilha tipografica do art.get_font em TODOS os
         # tamanhos base (antes SysFont(None) aqui e art la: duas
         # fontes na mesma tela). Regular de verdade nos secundarios.
@@ -2469,6 +2473,16 @@ class Game:
             self.speak(
                 f"Bem-vindo ao {GAME_NAME}! Corrida de kart feita para você "
                 f"jogar só ouvindo. {self._menu_announcement(self.menu)}")
+        # Etapa 2A: coleta geracional com limiar padrao cai no
+        # meio do quadro e vira pico de p95; limiar alto + freeze
+        # dos objetos de abertura empurra a coleta para fora da
+        # corrida sem desligar o GC (memoria continua bounded).
+        _gc_thresholds = gc.get_threshold()
+        gc.set_threshold(5000, 25, 25)
+        try:
+            gc.freeze()
+        except Exception:
+            pass
         while self.running:
             dt = min(0.05, self.clock.tick(FPS) / 1000.0)
             if self.smoke:
@@ -2481,6 +2495,11 @@ class Game:
             self._draw()
             self._present()
             self.frame += 1
+        gc.set_threshold(*_gc_thresholds)
+        try:
+            gc.unfreeze()
+        except Exception:
+            pass
         self._shutdown()
         if self.smoke:
             print("SMOKE OK: Eternal Cart rodou sem erros.", flush=True)
@@ -2510,6 +2529,7 @@ class Game:
         except Exception:
             pass
         self._close_net()
+        self._text_surface_cache = {}
         pygame.quit()
         _reset_art_font_cache()
 
@@ -4859,8 +4879,29 @@ class Game:
             text = text[:-1]
         return text + "…" if text else "…"
 
+    def _text_surface(self, text, font, color):
+        """Superficie de texto em cache (Etapa 2A).
+
+        O HUD redesenhava ~15 textos com ``font.render`` a cada
+        quadro (rotulos fixos inclusive); render de fonte e o
+        item mais caro do HUD. Cache por (fonte, texto, cor) com
+        teto; limpo ao trocar fontes/escala e no encerramento
+        (superficie de sessao encerrada nao pode reusar).
+        """
+        cache = getattr(self, "_text_surface_cache", None)
+        if cache is None:
+            cache = self._text_surface_cache = {}
+        key = (id(font), text, tuple(color))
+        surface = cache.get(key)
+        if surface is None:
+            if len(cache) > 512:
+                cache.clear()
+            surface = font.render(text, True, color)
+            cache[key] = surface
+        return surface
+
     def _draw_text(self, text, y, font, color=(255, 255, 255), x=60):
-        surface = font.render(str(text)[:110], True, color)
+        surface = self._text_surface(str(text)[:110], font, color)
         self.screen.blit(surface, (x, y))
         return surface.get_width()
 
@@ -4868,10 +4909,10 @@ class Game:
                      shadow=True):
         if x is None:
             x = WINDOW_SIZE[0] // 2
-        surface = font.render(str(text), True, color)
+        surface = self._text_surface(str(text), font, color)
         rect = surface.get_rect(midtop=(x, y))
         if shadow:
-            dark = font.render(str(text), True, (10, 10, 25))
+            dark = self._text_surface(str(text), font, (10, 10, 25))
             self.screen.blit(dark, rect.move(3, 3))
         self.screen.blit(surface, rect)
         return rect
