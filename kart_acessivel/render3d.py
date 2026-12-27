@@ -147,27 +147,29 @@ _FALLBACK_THEME = {  # v15: mesma noite de corrida do menu/hero
 #: (~3/4 das faces do high na grade cheia): oponente além de 15 m já
 #: entra no LOD longe (identidade preservada) e estrada/cenário/caixas
 #: simplificam mais cedo — antes ele processava ~95% das faces do high.
-QUALITY_LEVELS = {  # ssaa v15: superamostragem+antialiasing
+QUALITY_LEVELS = {  # ssaa v15; Etapa 4B: cenario denso (medium
+    # tinha 5-10 objetos = "esparso") + degrau de nitidez, pagos
+    # pelo LOD longe barato dentro do orcamento da Etapa 2.
     # Degrau abaixo do low: o auto não fica preso no piso quando nem o
     # low sustenta o quadro (máquina fraca / grade cheia).
     # v26: minimo de verdade mais barato que o low (com o
     # piloto/volante novos ele tinha passado do low em faces).
     "minimo": {"draw_distance": 105.0, "step": 9.0,
-               "scenery_spacing": 80.0, "kart_detail": 9.0,
-               "max_scenery": 4, "label_distance": 48.0, "label_max": 4,
-               "render_scale": 0.48, "ssaa": 1.0, "scenery_detail": 16.0,
+               "scenery_spacing": 64.0, "kart_detail": 9.0,
+               "max_scenery": 6, "label_distance": 48.0, "label_max": 4,
+               "render_scale": 0.50, "ssaa": 1.0, "scenery_detail": 16.0,
                "box_detail": 30.0},
-    "low": {"draw_distance": 130.0, "step": 6.4, "scenery_spacing": 62.0,
-            "kart_detail": 14.0, "max_scenery": 7, "label_distance": 48.0,
-            "label_max": 4, "render_scale": 0.60, "ssaa": 1.0, "scenery_detail": 26.0,
+    "low": {"draw_distance": 130.0, "step": 6.4, "scenery_spacing": 44.0,
+            "kart_detail": 14.0, "max_scenery": 11, "label_distance": 48.0,
+            "label_max": 4, "render_scale": 0.62, "ssaa": 1.0, "scenery_detail": 26.0,
             "box_detail": 50.0},
     "medium": {"draw_distance": 175.0, "step": 5.0,
-               "scenery_spacing": 52.0, "kart_detail": 15.0,
-               "max_scenery": 10, "label_distance": 48.0, "label_max": 4,
-               "render_scale": 0.80, "ssaa": 1.0, "scenery_detail": 26.0,
+               "scenery_spacing": 38.0, "kart_detail": 15.0,
+               "max_scenery": 14, "label_distance": 48.0, "label_max": 4,
+               "render_scale": 0.82, "ssaa": 1.0, "scenery_detail": 26.0,
                "box_detail": 60.0},
-    "high": {"draw_distance": 300.0, "step": 3.2, "scenery_spacing": 32.0,
-             "kart_detail": 42.0, "max_scenery": 22,
+    "high": {"draw_distance": 300.0, "step": 3.2, "scenery_spacing": 26.0,
+             "kart_detail": 42.0, "max_scenery": 28,
              "label_distance": 48.0, "label_max": 4, "render_scale": 1.0, "ssaa": 1.25,
              "scenery_detail": 38.0, "box_detail": 95.0},
 }
@@ -1403,7 +1405,7 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         # A faixa do pneu (LOD<2) tem raio 1,012x: a roda sobe o
         # excedente para a faixa tocar o chão sem afundar nele.
         # v22: sulco do pneu tambem toca o chao (excedente por LOD).
-        lift = (0.00519144, 0.00519144, 0.0)[lod]  # v26 sulco diagonal
+        lift = (0.01767266, 0.01798866, 0.0)[lod]  # Etapa 4A: roda 10/6 seg, excedente do sulco
         lift_r = 0.42 * lift
         lift_f = 0.34 * lift
         return merge_meshes([
@@ -3914,12 +3916,21 @@ class Renderer3D:
                 colors_by_phase.append((
                     grass_c,
                     _blend(grass_c, _blend(dirt[0], dirt[1], 0.5), 0.18),
-                    _blend(asphalt[phase], asphalt[0], 0.45),
+                    # Etapa 4B: asfalto da Serra mais escuro — a
+                    # neblina lavanda clareava a textura nova e a
+                    # pista perdia o contraste com o Vale.
+                    _shade(_blend(asphalt[phase], asphalt[0], 0.45),
+                           0.72),
                     rumble[phase], line_color))
             else:
+                # Etapa 4B: faixa de corte com contraste (antes
+                # as fases fundiam numa cor so = "sem textura").
+                grass_c = _blend(grass[phase],
+                                 theme.get("hill", grass[phase]), 0.12)
+                if phase:
+                    grass_c = _shade(grass_c, 0.82)
                 colors_by_phase.append((
-                    _blend(grass[phase],
-                           theme.get("hill", grass[phase]), 0.12),
+                    grass_c,
                     _blend(dirt[phase], dirt[0], 0.35),
                     _blend(asphalt[phase], asphalt[0], 0.45),
                     rumble[phase], line_color))
@@ -4051,6 +4062,47 @@ class Renderer3D:
                 color = sea_colors[phase] if sea else colors[color_idx]
                 add([near[a], far[a], far[b], near[b]], color,
                     cull=False, depth_bias=bias, emissive=emissive)
+            # Etapa 4B: textura procedural do asfalto (sem asset
+            # externo): desgaste nas linhas de roda e manchas
+            # deterministicas perto da camera; espuma no mar.
+            # Sem isso o asfalto era chapa solida ("sem textura").
+            if -6.0 < frame.offset < 72.0:
+                (b0, r0, u0), (b1, r1, u1) = coeffs[i], coeffs[i + 1]
+
+                def _pt(t, lat, h=0.012):
+                    return tuple(
+                        b0[j] + (b1[j] - b0[j]) * t
+                        + (r0[j] + (r1[j] - r0[j]) * t) * lat
+                        + (u0[j] + (u1[j] - u0[j]) * t) * h
+                        for j in range(3))
+
+                wear = _shade(colors[2], 0.80)
+                for center in (-2.3, 2.3):
+                    add([_pt(0.0, center - 0.85),
+                         _pt(1.0, center - 0.85),
+                         _pt(1.0, center + 0.85),
+                         _pt(0.0, center + 0.85)],
+                        wear, cull=False, depth_bias=-0.16)
+                if frame.offset < 48.0:
+                    seg = int(frame.distance // 3)
+                    for k in range(2):
+                        h = (seg * 2654435761 + k * 40503) & 0xFFFF
+                        lat = -5.6 + (h % 112) / 10.0
+                        t0 = ((h >> 4) % 70) / 100.0
+                        tone = _shade(colors[2],
+                                      1.16 if k % 2 else 0.86)
+                        add([_pt(t0, lat), _pt(t0 + 0.28, lat),
+                             _pt(t0 + 0.28, lat + 0.55),
+                             _pt(t0, lat + 0.55)],
+                            tone, cull=False, depth_bias=-0.20)
+                if sea_color and phase == 0:
+                    for side in (-1, 1):
+                        add([_pt(0.0, side * 10.9, -0.30),
+                             _pt(1.0, side * 10.9, -0.30),
+                             _pt(1.0, side * 11.7, -0.38),
+                             _pt(0.0, side * 11.7, -0.38)],
+                            (210, 238, 250), cull=False,
+                            depth_bias=-0.18, emissive=True)
             # Luzes de borda e tracejado central, pelos coeficientes.
             if frame.offset < 150.0 and phase == 0:
                 (b0, r0, u0), (b1, r1, u1) = coeffs[i], coeffs[i + 1]
@@ -4524,7 +4576,7 @@ class Renderer3D:
         for wx, wy, wz, radius, width, is_front in WHEEL_LAYOUT:
             if lod < 2:
                 # Faixa/sulco do pneu tocam o chao (excedente/LOD).
-                wy += radius * (0.015507, 0.011374)[lod]
+                wy += radius * (0.01767266, 0.01798866)[lod]
             wheel_origin = _add(origin, _add(_scale(right, wx),
                                              _add(_scale(up, wy),
                                                   _scale(forward, wz))))

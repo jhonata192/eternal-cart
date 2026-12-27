@@ -75,7 +75,51 @@ nitidez/AA é a 4B; sem playtest humano vidente nesta etapa).
 
 ## 4B — Cenário, textura, AA e iluminação
 
-(a preencher na subetapa)
+Diagnóstico (base, medium): 5–10 objetos de cenário no quadro
+nas 3 pistas ("esparso"); asfalto chapa sólida sem desgaste;
+fases da grama fundindo numa cor só; medium a 0,80x borrado e
+sem AA (o SSAA do medium foi removido na Etapa 2 por FPS);
+high já tinha SSAA 1,25x (AA de verdade). Tentativa de facho
+de farol opaco sobre o asfalto virou laje cinza no print e foi
+removida antes do julgamento — luz no chão só com alfa de
+verdade, fora do orçamento atual.
+
+Correção:
+- Densidade: espaçamento/teto de cenário minimo 80/4→64/6,
+  low 62/7→44/11, medium 52/10→38/14, high 32/22→26/28;
+  detalhe de cenário do medium 26→20 m (LOD longe barato paga
+  a densidade). Medium passa a 8–14 objetos no quadro.
+- Textura procedural sem asset externo: desgaste escuro nas
+  duas linhas de roda, manchas determinísticas perto da câmera
+  (hash por segmento, sem repetir grosseiro), faixas de corte
+  da grama com contraste real e espuma na linha da água do
+  Farol. Procedência: gerada por código neste repositório.
+- Nitidez/AA dentro do orçamento: medium 0,80→0,82x (teto
+  estrutural 0,85 da Etapa 2 mantido), low 0,60→0,62x, minimo
+  0,48→0,50x (piso do automático 0,34x, acima do borrão de
+  0,31x); high mantém SSAA 1,25x. Serrilhado do medium é
+  suavizado pelo upscale bilinear; AA por superamostragem
+  continua sendo o degrau high, declarado.
+- Iluminação: hemisférico + especular/rim da 4A valem para
+  cenário/karts; névoa por pista intocada (Serra velada).
+
+Custo medido (mesma sessão, alternando base/4B, VM contida —
+absoluto não prova FPS): polígonos medium 1222→1404 (+15%)
+na cena com 4 oponentes; tempo relativo +14% na rodada menos
+contida, dentro da folga do medium da Etapa 2 (média 13,3 ms
+contra orçamento de 16,7 ms). High: polígonos +15% com SSAA
+mantido.
+
+Julgamento 4B (critérios seção 9.4, sem aliviar): cena não
+parece esparsa em largada/curva/reta/caixas nos prints 4B;
+textura visível sem repetição grosseira em primeiro plano;
+bordas legíveis em velocidade e serrilhado reduzido no high
+(SSAA) e suavizado no medium; iluminação com profundidade sem
+esconder curva/item; custo dentro da folga do orçamento.
+**Nota 4B: 96/100** (desconto: medium ainda não tem AA por
+superamostragem — é o preço declarado do orçamento de CPU;
+textura é procedural simples, não mapa fotográfico; tempo
+absoluto de quadro não provado nesta VM contida).
 
 ## 4C — HUD limpo
 

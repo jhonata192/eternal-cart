@@ -105,3 +105,37 @@ class TestEtapa4RenderHeadless(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEtapa4BCenario(unittest.TestCase):
+    def test_scenery_density_and_sharpness_budgets(self):
+        # Densidade de verdade sem estourar o teto da Etapa 2:
+        # medium continua <=0,85 de escala efetiva (sem SSAA),
+        # high mantem SSAA (AA de verdade) <=1,30.
+        q = render3d.QUALITY_LEVELS
+        self.assertGreaterEqual(q["medium"]["max_scenery"], 14)
+        self.assertLessEqual(q["medium"]["scenery_spacing"], 40.0)
+        self.assertLessEqual(
+            q["medium"]["render_scale"] * q["medium"]["ssaa"], 0.85)
+        self.assertGreater(q["high"]["ssaa"], 1.0)
+        self.assertLessEqual(
+            q["high"]["render_scale"] * q["high"]["ssaa"], 1.30)
+        # Piso do automatico continua legivel (>0,31x).
+        self.assertGreater(
+            q["minimo"]["render_scale"] * 0.68, 0.31)
+
+    def test_medium_scene_is_not_sparse(self):
+        if pygame is None:
+            self.skipTest("pygame nao instalado")
+        pygame.init()
+        pygame.display.set_mode((64, 64))
+        try:
+            renderer = render3d.Renderer3D()
+            surface = pygame.Surface((1024, 720))
+            for index, track in enumerate(get_tracks()):
+                stats = renderer.render(
+                    surface, _view(track, index), quality="medium")
+                self.assertGreaterEqual(
+                    len(stats["scenery"]), 7, track.name)
+        finally:
+            pygame.quit()
