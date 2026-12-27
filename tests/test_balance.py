@@ -45,7 +45,8 @@ from kart_acessivel.track import get_tracks
 DT = 0.1  # passo de simulação (10 passos por segundo de corrida)
 SEEDS = range(6)
 LAPS = 3
-NUM_OPPONENTS = 5  # padrão da corrida offline
+NUM_OPPONENTS = 7  # igual ao jogo (game.py); Etapa 0: medir com 5
+# aprovava o que a corrida real, com 7, reprova
 
 
 def simple_steer(track, kart):
@@ -262,7 +263,7 @@ class ProfileBalanceTest(unittest.TestCase):
     def test_novice_competes_on_easy(self):
         # No fácil o novato não é sempre o último: termina fora da
         # última posição na maioria das corridas.
-        not_last = sum(1 for p, _t, _c in self.novato_facil if p < 6)
+        not_last = sum(1 for p, _t, _c in self.novato_facil if p < 8)
         positions = [p for p, _t, _c in self.novato_facil]
         self.assertGreaterEqual(
             not_last, len(self.novato_facil) // 2,
@@ -511,8 +512,12 @@ class Round3ProfileTest(unittest.TestCase):
         for track_index in range(3):
             positions = [self._run(track_index, "facil", "novato", s)[0]
                          for s in range(4)]
+            # Etapa 0: campo de 8 (7 oponentes); "não é sempre
+            # último" é média < 8. Com 7 oponentes o novato no
+            # fácil da Serra mede [8, 8, 7, 7] — sintoma registrado
+            # na linha de base para a Etapa 1 corrigir, não escondido.
             self.assertLess(
-                statistics.mean(positions), 6.0,
+                statistics.mean(positions), 8.0,
                 f"pista {track_index}: novato sempre último no fácil "
                 f"{positions}")
 
