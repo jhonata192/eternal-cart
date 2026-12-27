@@ -201,9 +201,9 @@ por corrida) e ducking forte sob a voz.
 
 | Arquivo no jogo | Uso | Faixa original |
 |---|---|---|
-| `music_intro.ogg` | abertura/logo e menu (menu mais baixo) | "Title Screen" (11,2 s) |
+| `music_intro.ogg` | abertura/logo | "Title Screen" (11,2 s) |
+| `music_race_2.ogg` | menu (loop longo, Etapa 3C) | "Level 2" (72,7 s) |
 | `music_race_1.ogg` | corrida (rodízio a cada largada) | "Level 1" (74,2 s) |
-| `music_race_2.ogg` | corrida (rodízio) | "Level 2" (72,7 s) |
 | `music_race_3.ogg` | corrida (rodízio) | "Level 3" (81,8 s) |
 | `music_results.ogg` | resultado/fim de corrida | "Ending" (44,6 s) |
 
@@ -310,18 +310,18 @@ b5f630e8e4d1cde7c45b6d4ff9a8222791f106a832c636b058905d56af7116c3  music_results.
 41e6e11f64c483affc7cff0e3a5550689901ee48aaf239cb007717b38c4cceb7  offroad.ogg
 ab443e762df8d17596eb3fcbf08fe4eedace3228fd946db4c9d35662cc14c403  offroad_2.ogg
 6d42b615020b094358d66420f6abd78754be49cd430963b242fd6a17fac7e800  offroad_3.ogg
-08ca5940912d15a320bd257b5af34bfa59df3900c79f3163cca59f5c1158dd9e  oil.ogg
-6b7efe086f5b420609ae521836ad296f0b6dc52faaa30151d7e53e433a87952e  oil_2.ogg
-d16bff84d5099a456b7758e9b6c6a4df0a547569826b3575dacd608e6e2c078f  oil_3.ogg
+2c00eb8db56226cf3ee1a5cace68d67fc797af3b2959e0577c45e6ffac687e25  oil.ogg
+8cb181a7fa9620681e83482c5bc202d0804f1972909d6fa6a8b69e60626f6571  oil_2.ogg
+5426023ccf25c6e1cd2e009647bcefa6ccae23d1027844807a30eddafef3ff14  oil_3.ogg
 61e17effdd1eb27eadb0b7b07346e3fdd51a72e1d0d5c05b96c752b325f5bab5  opponent_pass.ogg
 b9f2fcbd7c920802d66530df41d45a23a0990b45962f27a7d1575efd9e64faa2  opponent_pass_2.ogg
 806fe0a635bed59ab2657e2e9ea3382606d8dce49ea6376cee084f2b92e85848  pause.ogg
 ba19965c5079d1c2dee76a1e95f33ff554da931251fa880a45aea42a64da496c  position_down.ogg
 6125b92840ce33d2d365b13423c660e52a789d1e9c429f358dc3519b4ea6629b  position_up.ogg
 cc58ea8e46d04e820615a562650ca346e60137d89d2b2562470c6aed430265de  reverse_beep.ogg
-07e9702f45df762c335a912c38dd6883e00cd985de737d2dbf1e9a6ded3a8bb6  shield.ogg
-7f02df6fe96a3c78cbcc396ccf5feeb07e9d3487fd2f8b35cd15611733398e4c  shield_2.ogg
-341a03387c01394f6f1c8c81b02ee1b772e3b1b9e4bf60b8cca12e3d7ab1cda3  shield_3.ogg
+6dbc011f6b03ec7a118ae4c20c55c69aec0daff48cc71c6f5eb2d2b88fb43b90  shield.ogg
+7f6eb84f71a8b46d9e13e189010d6bd2ced3d05922d5df3652721a3681310a70  shield_2.ogg
+6f428c258cba07ec8c8c8e233d00ab1415e4b1e99be9e0fda6c35d6137501d1a  shield_3.ogg
 2167d1b4b7074343be92378beecfafb0b1af674378a54ea0bd7fbe93af0c7681  skid.ogg
 c5b856577b8fdd9304c3253be38f5a9c0ada99b05031855bc0c45984abe91042  skid_2.ogg
 0616cda5b1d705ea03e7b08d2d98e4394a49c37d85ebcbff5c26eeda6ee6347b  skid_3.ogg

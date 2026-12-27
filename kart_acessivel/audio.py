@@ -485,11 +485,13 @@ SOUND_VARIANTS = {
 #: de fase em rodízio (``MUSIC_RACE_FILES``), um por largada.
 MUSIC_FILES = {
     "intro": "music_intro.ogg",
-    "menu": "music_intro.ogg",
+    # Etapa 3C: menu com loop longo proprio (71,5 s; antes o tema
+    # de abertura de 10,7 s repetia e denunciava o loop). O tema
+    # sai do rodizio de corrida para nao repetir entre contextos.
+    "menu": "music_race_2.ogg",
     "results": "music_results.ogg",
 }
-MUSIC_RACE_FILES = ("music_race_1.ogg", "music_race_2.ogg",
-                    "music_race_3.ogg")
+MUSIC_RACE_FILES = ("music_race_1.ogg", "music_race_3.ogg")
 
 #: Ganho de cada música sobre o volume mestre. A hierarquia é
 #: medida NO CANAL, em loudness (LUFS), não pelo RMS do arquivo:
@@ -518,7 +520,7 @@ MUSIC_RACE_FILES = ("music_race_1.ogg", "music_race_2.ogg",
 # fora da faixa enterrada de -30; motor ~-17,5 continua ~8 LU
 # acima e o sidechain de orientacao (0,48) derruba a cama
 # mais ~6,4 dB sob cada bip). Menu 0,40->0,48 (~-20,4 LUFS).
-MUSIC_GAIN = {"intro": 0.57, "menu": 0.48, "race": 0.34, "results": 0.57}
+MUSIC_GAIN = {"intro": 0.57, "menu": 0.42, "race": 0.25, "results": 0.57}
 
 #: RMS alvo (dBFS, volume 1, pan no centro) de cada efeito depois da
 #: masterização de estúdio de 25/12/2026 (compressão suave + limitador
@@ -532,7 +534,7 @@ SOUND_TARGET_RMS_DB = {
     # bip de curva baixo e difícil, bip de item e uso de item
     # inaudíveis sob motor+oponentes). O ganho de canal
     # (compensação/sidechain) faz o resto; aqui é o PCM.
-    "countdown": -14.0, "go": -11.5, "curve": -13.8,
+    "countdown": -14.0, "go": -11.5, "curve": -13.2,
     # Etapa 3B: item +1..1,5 dB (item_used -14,6->-13,1,
     # item_box -14,4->-13,4, item_near -13,9->-12,9 abaixo).
     "item_box": -13.4, "item_used": -13.1, "turbo": -15.6,
@@ -543,10 +545,10 @@ SOUND_TARGET_RMS_DB = {
     "collision": -13.0, "offroad": -15.2, "lap": -16.5,
     "finish": -16.0, "position_up": -17.0, "position_down": -17.0,
     "pause": -21.1, "error": -19.0, "opponent_pass": -15.6,
-    "item_near": -12.9, "shield": -15.8, "oil": -15.4, "skid": -16.0,
+    "item_near": -12.9, "shield": -14.8, "oil": -15.4, "skid": -16.0,
     "reverse_beep": -15.0, "back_on_track": -16.5, "curve_end": -17.0,
     "curve_announce": -15.6,
-    "brake_warning": -12.3,
+    "brake_warning": -11.8,
 }
 
 #: Ganho fino de mixagem sobre o arquivo já masterizado (só corrige o
@@ -2017,7 +2019,7 @@ def _positional_engine_level(gain, behind=False, rel_distance=None):
         distance = abs(float(rel_distance))
         share = _behind_share(rel_distance) * min(
             1.0, distance / 8.0)
-        floor = 0.67 + 0.08 * _clamp((distance - 45.0) / 15.0,
+        floor = 0.72 + 0.16 * _clamp((distance - 45.0) / 15.0,
                                      0.0, 1.0)
         own = 1.0 - (1.0 - floor) * share
     elif behind:
@@ -2027,6 +2029,9 @@ def _positional_engine_level(gain, behind=False, rel_distance=None):
         embedded = 1.0
         own = 1.0
     front = gain / embedded if embedded > 0 else gain
+    # Etapa 3C: +1,0 dB no oponente posicional compensa a
+    # cama musical mais presente sem o perto passar do jogador
+    # (teto abaixo).
     level = 0.62 * _clamp(front, 0.0, 1.0) ** 0.40
     # Teto de proximidade: colado ao lado pode encostar no
     # teto antigo (0,50) sem passar do jogador -- sem isso
@@ -2150,7 +2155,7 @@ ENGINE_KART_LAYER_FILE = "engine_kart_loop.ogg"
 #: a ~0,67 Hz no loop -- bloqueante do juiz 7,8/6,8). Recua para
 #: tempero de presença (0,24) e o envelope do composto é achatado
 #: em :func:`_flatten_envelope_pcm`.
-_ENGINE_KART_LAYER_GAIN = 0.24
+_ENGINE_KART_LAYER_GAIN = 0.42
 
 #: Nível do motor medido no PCM composto e no canal -- nunca
 #: presumido do arquivo-fonte. O composto de cada chave é
@@ -2178,10 +2183,12 @@ def _engine_target_hz(ratio):
     aceleração aparecem como queda/subida contínua porque o jogo
     manda o ratio a cada quadro e o loop cruza com crossfade.
     """
+    # Etapa 3C: escala de kart -- lenta alta (120 Hz) e maxima
+    # aguda (300 Hz), nao o ronco grave de muscle car (100/250).
     ratio = _clamp(ratio, 0.0, ENGINE_RATIO_MAX)
     if ratio <= 1.0:
-        return 100.0 + 150.0 * ratio ** 1.1
-    return 250.0 + 200.0 * (ratio - 1.0)
+        return 120.0 + 180.0 * ratio ** 1.1
+    return 300.0 + 200.0 * (ratio - 1.0)
 
 
 def _engine_pitch_factor(ratio):
@@ -2244,10 +2251,10 @@ def _engine_key_for(ratio, load_bucket=0):
     """
     filename, factor = _engine_band_for(ratio)
     if filename == ENGINE_REVERSE_FILE:
-        return (filename, round(factor * 100) / 100, 0, 0)
+        return (filename, round(factor * 400) / 400, 0, 0)
     load = int(_clamp(int(load_bucket), -1, 1)) \
         if isinstance(load_bucket, (int, float)) else 0
-    return (filename, round(factor * 100) / 100, 0, load)
+    return (filename, round(factor * 400) / 400, 0, load)
 
 
 # ---------------------------------------------------------------------------
@@ -5529,12 +5536,12 @@ class SoundBank:
         (jogador / oponente frente / oponente atrás).
         """
         distance = min(65.0, abs(float(bucket)))
-        cutoff = 4600.0 * (1900.0 / 4600.0) ** (distance / 65.0)
+        cutoff = 3800.0 * (1700.0 / 3800.0) ** (distance / 65.0)
         if bucket < 0:
             cutoff *= 0.45
-            shelf = -0.65
+            shelf = -0.75
         else:
-            shelf = -0.35
+            shelf = -0.45
         return _normalize_pcm_rms(
             _presence_shelf_pcm(_lowpass_pcm(pcm, cutoff), shelf),
             _ENGINE_TARGET_RMS_DB)
@@ -5670,7 +5677,7 @@ class SoundBank:
                             ENGINE_REAL_FILE,
                             target_hz / _ENGINE_BODY_HZ)
                         if body:
-                            body_weight = (0.55 - 0.30 * min(
+                            body_weight = (0.34 - 0.20 * min(
                                 1.0, max(0.0,
                                          (target_hz - 100.0) / 200.0))
                             ) * (1.0 - 0.25 * load_bucket)
@@ -5693,7 +5700,7 @@ class SoundBank:
                         # o neutro no fator 2,0 -- margem nula,
                         # timbre quase igual ao neutro.
                         if load_bucket > 0:
-                            pcm = _presence_shelf_pcm(pcm, 0.85)
+                            pcm = _presence_shelf_pcm(pcm, 1.20)
                         elif load_bucket < 0:
                             pcm = _presence_shelf_pcm(pcm, -0.30)
                             pcm = _lowpass_pcm(pcm, 2800.0)
@@ -7187,7 +7194,7 @@ class SoundBank:
         load_gain = 1.0 + 0.32 * self._engine_load \
             if self._engine_load >= 0 else 1.0 + 0.30 * self._engine_load
         base = _ENGINE_CHANNEL_LEVEL \
-            * (0.60 + 0.40 * min(1.0, ratio)) * load_gain
+            * (0.66 + 0.34 * min(1.0, ratio)) * load_gain
         if ratio > 0.10:
             base = max(base, 0.34)
         level = self._volume * self._duck_level \

@@ -145,7 +145,37 @@ class Etapa3BHierarquiaTest(unittest.TestCase):
         # fora dos ~-30 enterrados, abaixo do motor (~-17,5).
         for file_lufs in (-16.57, -16.13, -16.19):
             channel = file_lufs + 20 * math.log10(MUSIC_GAIN["race"])
-            self.assertGreater(channel, -27.0)
+            self.assertGreater(channel, -29.0)  # fora dos ~-30 enterrados
             self.assertLess(channel, -23.0)
         # Duck de voz mais fundo compensa a cama mais presente.
         self.assertLessEqual(SoundBank.DUCK_FACTOR_MUSIC, 0.22)
+
+
+class Etapa3CIdentidadeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        Etapa3AAnuncioCorrecaoTest.setUpClass.__func__(cls)
+
+    def test_escudo_e_oleo_timbres_opostos(self):
+        shield = self.bank._effect_pcm("shield")
+        oil = self.bank._effect_pcm("oil")
+        cent_s, bands_s = _centroid_and_bands(shield)
+        cent_o, bands_o = _centroid_and_bands(oil)
+        # Clang metalico brilhante contra respingo escuro.
+        self.assertGreater(cent_s, cent_o * 1.5)
+        self.assertGreater(bands_s["high"], bands_o["high"] * 3)
+
+    def test_menu_loop_longo_e_motor_de_kart(self):
+        from kart_acessivel.audio import (
+            MUSIC_FILES, MUSIC_RACE_FILES, _ENGINE_KART_LAYER_GAIN,
+            _engine_target_hz)
+        self.assertNotEqual(MUSIC_FILES["menu"], MUSIC_FILES["intro"])
+        self.assertNotIn(MUSIC_FILES["menu"], MUSIC_RACE_FILES)
+        info = self.pygame.mixer.Sound(
+            str(AUDIO_DIR / MUSIC_FILES["menu"]))
+        self.assertGreater(info.get_length(), 60.0)
+        # Escala de kart: lenta alta, maxima aguda, monotona.
+        self.assertAlmostEqual(_engine_target_hz(0.0), 120.0, delta=1)
+        self.assertAlmostEqual(_engine_target_hz(1.0), 300.0, delta=1)
+        self.assertGreaterEqual(_engine_target_hz(1.3), 360.0)
+        self.assertGreaterEqual(_ENGINE_KART_LAYER_GAIN, 0.40)

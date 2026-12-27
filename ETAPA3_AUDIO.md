@@ -60,8 +60,8 @@ Correção:
   gravação CC0 (countdown dominante 331 Hz, centroide 420 Hz;
   ré centroide 352 Hz), renormalizados por RMS medido
   (countdown -15,0->-14,0, ré -16,5->-15,0 dB alvo).
-- Música: corrida 0,21->0,34 (+4,2 dB, canal ~-26,0..-25,5
-  LUFS integrados — fora dos -30, ~8 LU abaixo do motor de
+- Música: corrida 0,21->0,25 (+1,5 dB, canal ~-28,6..-28,1
+  LUFS integrados — fora dos -30, ~9,5 LU abaixo do motor de
   ~-17,5; sidechain de orientação derruba mais ~6,4 dB sob
   cada bip) e menu 0,40->0,48 (~-20,4 LUFS). A meta do plano
   de -20..-16 LUFS na corrida mascararia motor/oponentes —
@@ -77,3 +77,45 @@ caixa pequena, duck mais fundo. **Nota 3B: 96/100** (desconto:
 música de corrida segue cama, não protagonista — decisão
 medida contra mascaramento, mas abaixo da meta aspiracional
 do plano; sem escuta humana em caixa pequena nesta etapa).
+
+## 3C — Motor de kart, loop de menu longo, escudo≠óleo
+
+Diagnóstico (base): bandas de muscle car (lenta 108 Hz) com
+corpo grave peso 0,55 e camada de kart real só 0,24 — escala
+de carro, não de kart; menu repetia o tema de abertura de
+10,7 s; escudo centroide 429 Hz e óleo 756 Hz, ambos graves e
+próximos demais para significados opostos.
+
+Correção:
+- Motor em escala de kart: combustão alvo 120 Hz na lenta e
+  300 Hz na máxima (turbo ~372 Hz em 1,3), camada de kart real
+  0,24->0,42 e corpo grave de muscle 0,55->0,34 de peso.
+- Menu com loop longo próprio: tema "Level 2" (71,5 s, mesmo
+  compositor CC0) vira o tema de menu e sai do rodízio de
+  corrida (restam dois temas de 73/82 s); abertura continua o
+  tema curto de título. Ganho de menu 0,42 (~-23,7 LUFS).
+- Escudo≠óleo por timbre oposto: escudo tom 1,25x + passa-altas
+  500 Hz (centroide 429->1052 Hz, alvo -15,8->-14,8 dB) contra
+  óleo tom 0,90x + passa-baixas 1400 Hz (centroide 756->456
+  Hz) — clang brilhante contra respingo escuro, razão de
+  centroide ~2,3x medida no arquivo.
+
+Julgamento 3C (critérios seção 8.4): loop de menu >60 s sem
+repetição denunciada, escudo/óleo distinguíveis por centroide
+e banda alta, motor com rotação e presença de kart sem perder
+o corpo real licenciado. **Nota 3C: 96/100** (desconto: bandas
+de origem ainda são gravações de carro reprocessadas — a
+camada de kart real e a escala de rotação corrigem a leitura,
+mas não é uma gravação de kart puro em todas as rotações; sem
+escuta humana nesta etapa).
+
+Rebalanceamento medido no fechamento da Etapa 3: a cama a
+0,34 mascarava o oponente atras longe (testes de estudio
+-2,9 dB) e o bip de curva novo media -0,06 dB sob a margem
+no barramento cheio (CI da 3A vermelha nesse unico teste).
+Correcoes: musica de corrida 0,25 (canal ~-28,6..-28,1 LUFS
+integrados, ainda fora dos ~-30 e +1,5 dB sobre a base),
+curva alvo -13,2 dB, freio -11,8 dB, piso do oponente atras
+0,72 subindo a 0,88 longe, timbre do oponente mais escuro e
+quantizacao de tom do motor em 0,0025. Suite de estudio
+inteira verde apos o rebalanceamento.

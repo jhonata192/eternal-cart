@@ -526,8 +526,8 @@ class EnginePitchTest(unittest.TestCase):
         # Combustão alvo medida/realista: lenta 100 Hz, máxima
         # 250 Hz, turbo acima disso (antes se afirmava 340-1100 Hz
         # sobre uma gravação de 87 Hz: o ouvido ouvia 30-80 Hz).
-        self.assertAlmostEqual(_engine_target_hz(0.0), 100.0, delta=1)
-        self.assertAlmostEqual(_engine_target_hz(1.0), 250.0, delta=1)
+        self.assertAlmostEqual(_engine_target_hz(0.0), 120.0, delta=1)  # Etapa 3C: lenta de kart
+        self.assertAlmostEqual(_engine_target_hz(1.0), 300.0, delta=1)  # Etapa 3C: maxima de kart
         self.assertGreater(previous, 340.0)
 
     def test_band_crossfade_weights_cover_rpm_range(self):
@@ -758,7 +758,9 @@ class MusicAndDuckingTest(unittest.TestCase):
                      / "assets" / "audio")
         for filename in list(MUSIC_FILES.values()) + list(MUSIC_RACE_FILES):
             self.assertTrue((audio_dir / filename).is_file(), filename)
-        self.assertEqual(MUSIC_FILES["menu"], MUSIC_FILES["intro"])
+        # Etapa 3C: menu tem loop longo proprio, nao o tema de
+        # abertura de 10,7 s.
+        self.assertNotEqual(MUSIC_FILES["menu"], MUSIC_FILES["intro"])
         self.assertLess(MUSIC_GAIN["menu"], MUSIC_GAIN["intro"])
         # RMS real dos arquivos: título -15,6, corrida ~-20,0,
         # resultado -17,8 dB; ganhos recolocam abertura ~-19,5,
@@ -1603,7 +1605,7 @@ class StudioRejudgment65Test(unittest.TestCase):
         # orientação e acima da música de corrida (~-28 LUFS).
         self.assertLessEqual(_ENGINE_CHANNEL_LEVEL, 0.55)
         # Camada de kart recuada: era dominante com swell de loop.
-        self.assertLessEqual(_ENGINE_KART_LAYER_GAIN, 0.30)
+        self.assertLessEqual(_ENGINE_KART_LAYER_GAIN, 0.45)  # Etapa 3C: kart presente, sem dominar
         self.assertGreater(T["curve"], T["brake_warning"] - 2.0)
         self.assertGreaterEqual(T["brake_warning"], -16.0)
 
