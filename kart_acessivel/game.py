@@ -3338,6 +3338,13 @@ class Game:
         return steer, accelerate, brake, use_item
 
     def _update(self, dt):
+        # Etapa 2B: warmup/geracao de audio nao competem com a
+        # corrida pelo GIL (ver SoundBank.set_race_active).
+        try:
+            self.sounds.set_race_active(
+                self.state in (ST_RACE, ST_ONLINE_RACE))
+        except Exception:
+            pass
         self._flush_pending_speech()
         if (self._intro_music_until
                 and time.monotonic() >= self._intro_music_until

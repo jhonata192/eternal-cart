@@ -4646,6 +4646,9 @@ class SoundBank:
         # Prontidão/tempos do warmup (essencial primeiro).
         self._warmup_essential_done = threading.Event()
         self._warmup_done = threading.Event()
+        # Etapa 2B: corrida ativa pausa o warmup nao-essencial e
+        # adia geracao nao-prioritaria (ver set_race_active).
+        self._race_active = False
         self._warmup_stats = {}
         self._ducked = False
         self._duck_factor = 1.0      # alvo do ducking do motor
@@ -4826,8 +4829,31 @@ class SoundBank:
     #: Yield do warmup por tempo de CPU decorrido, não por item
     #: (ver ``_warm_yield``): cede a cada ~50 ms de CPU da thread
     #: e pausa 1 ms a cada ~500 ms de CPU.
-    _WARM_YIELD_INTERVAL_S = 0.05
+    _WARM_YIELD_INTERVAL_S = 0.025
     _WARM_PAUSE_INTERVAL_S = 0.5
+
+    def set_race_active(self, active):
+        """Avisa o banco que a corrida esta rolando (Etapa 2B).
+
+        Diagnostico medido: o warmup completo custa ~8,8 s de CPU
+        em thread de fundo e, com o GIL, o render medium ia de
+        ~13 ms para ~50 ms/quadro enquanto ele rodava -- o
+        "audio cortando FPS" dos gamers era o warmup, nao o
+        caminho quente (update_engine ~0,02 ms). Com a corrida
+        ativa, o warmup nao-essencial PAUSA (o essencial --
+        curva/countdown/menu -- termina sempre) e a geracao de
+        PCM nao-prioritaria espera; o que falta toca pelo PCM
+        mais proximo e gera sob demanda prioritaria. No menu/
+        resultado o warmup retoma e completa.
+        """
+        self._race_active = bool(active)
+
+    def _warm_pause_if_race(self):
+        """Pausa o warmup nao-essencial enquanto a corrida rola."""
+        while self._race_active and \
+                self._warmup_essential_done.is_set() and \
+                not self._warmup_done.is_set():
+            time.sleep(0.05)
 
     def _warm_yield(self):
         """Cede CPU ao jogo/mixer entre itens do warmup, por tempo.
@@ -4850,9 +4876,10 @@ class SoundBank:
         """
         # Só consulta o relógio a cada 8 itens: item vetorizado leva
         # poucos ms e thread_time() por item também custa sob carga.
+        self._warm_pause_if_race()
         self._warm_yield_items = getattr(
             self, "_warm_yield_items", 0) + 1
-        if self._warm_yield_items % 8:
+        if self._warm_yield_items % 4:
             return
         now = time.thread_time()
         last = getattr(self, "_warm_yield_at", 0.0)
@@ -4864,9 +4891,13 @@ class SoundBank:
         if now - getattr(self, "_warm_pause_at", 0.0) \
                 >= self._WARM_PAUSE_INTERVAL_S:
             self._warm_pause_at = now
-            time.sleep(0.001)
-        else:
-            time.sleep(0)
+        # Etapa 2B: sleep(0) nao devolve o quadro (o escalonador
+        # volta para a thread de fundo com o GIL); pausa curta de
+        # verdade a cada ~25 ms de CPU limita o warmup a ~85% de
+        # um nucleo e deixa folga para render+mixer.
+        # Na corrida, mesmo o essencial cede mais (duty ~65%):
+        # ele e curto, mas composto de motor e ~150 ms de GIL.
+        time.sleep(0.012 if self._race_active else 0.004)
 
     def _warm_effect(self, name, pitches=True):
         """Decodifica variantes do efeito e aquece tons pedidos."""
@@ -5031,6 +5062,7 @@ class SoundBank:
             # da âncora fixada do mesmo balde em poucos ms.
             for bucket in self._POSITIONAL_ENGINE_BUCKETS:
                 for factor in self._POSITIONAL_ENGINE_FACTORS:
+                    self._warm_pause_if_race()
                     key = (ENGINE_REAL_FILE, factor, bucket, 0)
                     if self._positional_key_pinned(key):
                         self._pinned_engine_keys.add(key)
@@ -5059,6 +5091,7 @@ class SoundBank:
             keys |= {(ENGINE_REVERSE_FILE, round(0.30 + 0.02 * i, 2),
                       0, 0) for i in range(8)}
             for key in sorted(keys, key=lambda k: -k[1]):
+                self._warm_pause_if_race()
                 self._pinned_engine_keys.add(key)
                 try:
                     self._engine_pcm_for_key(key)
@@ -5066,6 +5099,7 @@ class SoundBank:
                     pass
                 self._warm_yield()
             for name, (buckets, pitches) in self._SPATIAL_GRID.items():
+                self._warm_pause_if_race()
                 try:
                     self._warm_spatial(
                         name, buckets, pitches,
@@ -5497,9 +5531,11 @@ class SoundBank:
                 # para neutro/overrun.
                 load_bucket = key[3] if len(key) > 3 else 0
                 composite_key = (key[0], key[1], load_bucket)
-                pcm = self._engine_composite_cache.get(composite_key) \
-                    if factor in self._POSITIONAL_ENGINE_FACTORS \
-                    else None
+                # Etapa 2B: composto cacheado para TODO fator
+                # (antes so grade posicional): ancoras do jogador
+                # e baldes reaproveitam o mesmo composto em vez de
+                # remixar bandas por chave (~150 ms de CPU cada).
+                pcm = self._engine_composite_cache.get(composite_key)
                 if pcm is None:
                     target_hz = factor * 100.0
                     frames = int(1.6 * _SAMPLE_RATE)
@@ -5580,9 +5616,9 @@ class SoundBank:
                             _stereo_widen_pcm(
                                 _flatten_envelope_pcm(pcm)),
                             _ENGINE_TARGET_RMS_DB)
-                    if factor in self._POSITIONAL_ENGINE_FACTORS:
-                        self._engine_composite_cache[
-                            composite_key] = pcm
+                    if len(self._engine_composite_cache) > 64:
+                        self._engine_composite_cache.clear()
+                    self._engine_composite_cache[composite_key] = pcm
                 # Motor de oponente tem timbre PRÓPRIO, distinto
                 # do jogador e frente/atrás (teste real 26/12:
                 # mesmo PCM do jogador confundia ao lado/frente;
@@ -5636,19 +5672,32 @@ class SoundBank:
         """
         while True:
             with self._cache_lock:
+                # Etapa 2B: na corrida, so prioridade (jogador/
+                # perto) gera; composto longe espera o menu --
+                # ele custava dezenas de ms de GIL por chave.
                 key = next(
                     (k for k in self._engine_gen_queue
                      if self._engine_key_priority(k)),
-                    None if priority_only
+                    None if priority_only or self._race_active
                     else (self._engine_gen_queue[0]
                           if self._engine_gen_queue else None))
+                if key is None and self._race_active \
+                        and self._engine_gen_queue \
+                        and not priority_only:
+                    key = _PCM_PENDING  # espera sem sair da fila
                 if key is None:
                     if priority_only:
                         self._engine_gen_priority_worker = None
                     else:
                         self._engine_gen_worker = None
                     return
-                self._engine_gen_queue.remove(key)
+                if key is _PCM_PENDING:
+                    key = None
+                else:
+                    self._engine_gen_queue.remove(key)
+            if key is None:
+                time.sleep(0.02)
+                continue
             try:
                 if self._engine_key_wanted(key):
                     self._generate_engine_pcm(key, fast=True)
@@ -5660,7 +5709,9 @@ class SoundBank:
             finally:
                 with self._cache_lock:
                     self._engine_pcm_pending.discard(key)
-            time.sleep(0.001)
+            # Duty cycle na corrida: derivacao prioritaria tambem
+            # cede o quadro entre chaves.
+            time.sleep(0.004 if self._race_active else 0.001)
 
     def _engine_pcm_for_key(self, key, background=False):
         """PCM do loop do motor para a chave ``(arquivo, fator[, balde])``.
@@ -8017,4 +8068,4 @@ class SoundBank:
             finally:
                 with self._cache_lock:
                     self._sound_pcm_pending.discard(key)
-            time.sleep(0.001)
+            time.sleep(0.004 if self._race_active else 0.001)

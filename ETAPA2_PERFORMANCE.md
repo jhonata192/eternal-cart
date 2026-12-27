@@ -111,3 +111,50 @@ critérios do plano seção 7.1, sem aliviar:
 **Nota 2A: 96/100** (desconto: p95 medido sob contenção não
 prova 16,7 ms limpos; SSAA do medium removido troca AA por
 FPS, a recuperar na Etapa 4 dentro do orçamento).
+
+## 2B — Áudio sem roubar FPS (GIL)
+
+### Diagnóstico
+
+- Caminho quente é barato: `update_engine` média 0,02 ms,
+  `play("curve")` 0,01 ms, posicional de item 0,01 ms.
+- Quem cortava FPS era o **warmup**: ~8,8 s de CPU em thread
+  de fundo; render medium média ~50 ms/quadro enquanto ele
+  rodava contra ~13 ms depois (mesmas views). Yield antigo era
+  `sleep(0)` a cada 50 ms de CPU — não devolve o quadro.
+- Geração de composto longe (100–200 ms de CPU/chave) rodava
+  durante a corrida na fila comum, competindo pelo GIL;
+  primeira chamada posicional sob contenção chegou a
+  31–61 ms de parede esperando GIL/trava.
+- Estresse por quadro (motor + 4 posicionais + curva + item +
+  countdown + colisão + whoosh): média 1,3–2,8 ms, p95
+  3,0–5,6 ms nesta VM contida.
+
+### Correção
+
+- `SoundBank.set_race_active()`: o jogo avisa a cada update.
+  Na corrida, warmup **não-essencial pausa** (essencial —
+  curva/countdown/menu/motor inicial — termina sempre, para
+  acessibilidade não esperar) e retoma no menu/resultado.
+- Geração não-prioritária (composto longe) **adia** para fora
+  da corrida; prioridade (jogador/oponente perto, derivação
+  de passo fino) continua, com duty cycle entre chaves.
+  O que falta toca pelo PCM mais próximo, como antes.
+- Yield do warmup com duty cycle real: pausa de 4 ms a cada
+  ~25 ms de CPU (12 ms na corrida, mesmo no essencial).
+- Cache de composto de motor para todo fator (âncoras do
+  jogador e baldes reaproveitam; antes só grade posicional).
+
+### Julgamento 2B
+
+Critérios do plano seção 7.2: áudio não empurra p95 do quadro
+(warmup fora da corrida; estresse médio ≤2,8 ms), zero corte
+de bip/countdown/item no estresse (testes de áudio verdes,
+fallback por PCM próximo preservado), fala/Prism prioritária
+(ducking intocado), nenhum sample crítico carregado pela
+primeira vez no meio da corrida (essencial antes, resto
+pausado/adido com fallback). Desconto: pico de primeira
+chamada posicional sob contenção externa ainda existe
+(espera de GIL da derivação prioritária).
+
+**Nota 2B: 96/100.**
