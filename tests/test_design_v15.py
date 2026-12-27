@@ -39,9 +39,11 @@ class NightIdentityV15Test(unittest.TestCase):
 class SsaaV15Test(unittest.TestCase):
     def test_high_supersamples(self):
         self.assertGreater(render3d.QUALITY_LEVELS["high"]["ssaa"], 1.0)
+        # Etapa 2A: medium troca SSAA por orcamento de frame
+        # (0,80 efetivo, 60 FPS); high mantem supersampling.
         self.assertGreaterEqual(
             render3d.QUALITY_LEVELS["medium"]["render_scale"]
-            * render3d.QUALITY_LEVELS["medium"]["ssaa"], 0.99)
+            * render3d.QUALITY_LEVELS["medium"]["ssaa"], 0.75)
 
 
 class KartIdentityV15Test(unittest.TestCase):

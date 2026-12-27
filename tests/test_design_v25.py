@@ -87,8 +87,10 @@ class V25FarolSerraTest(unittest.TestCase):
         self.assertIn("peak_layer", sky)         # picos borrados
         self.assertIn("cloud_layer", sky)        # nuvens borradas
         road = inspect.getsource(render3d.Renderer3D._add_road)
-        self.assertIn("faixa diagonal", road)  # v26 sem faceta
-        self.assertIn("fog_c, 0.58", road)       # encosta velada v26
+        # v26 sem faceta, preservado na reescrita 2A:
+        self.assertIn('emissive = serra and material in '
+                      '("grass", "dirt")', road)
+        self.assertIn("fog_c, 0.58)", road)      # encosta velada v26
 
 
 class V25PanelTest(unittest.TestCase):

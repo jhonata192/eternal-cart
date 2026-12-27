@@ -146,7 +146,7 @@ class V26BeamSerraTest(unittest.TestCase):
         self.assertIn("divisor=10", sky)       # picos borrados
         self.assertIn("Bancos de neblina: borroes", sky)
         road = inspect.getsource(render3d.Renderer3D._add_road)
-        self.assertIn("encosta emissiva", road)
+        self.assertIn('emissive = serra and material', road)  # 2A
         light = render3d._theme_light(art.TRACK_THEMES[1])
         self.assertLessEqual(light["fog_start"], 9.0)
         self.assertGreaterEqual(light["fog_max"], 0.96)

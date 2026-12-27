@@ -100,7 +100,7 @@ class DigitV17Test(unittest.TestCase):
     def test_decal_draws_after_plate(self):
         source = inspect.getsource(render3d._FaceBatch.add_mesh)
         self.assertIn('"numero"', source)
-        self.assertIn("bias -= 0.35", source)
+        self.assertIn('"numero": -0.35', source)  # vies 2A
 
     def test_countdown_grid_is_staggered(self):
         view = {
