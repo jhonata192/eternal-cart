@@ -513,7 +513,12 @@ MUSIC_RACE_FILES = ("music_race_1.ogg", "music_race_2.ogg",
 #: corrida cheia (juiz 93/100: -0,1/-1,6/-3,8 dB) -- a cama
 #: desce 0,8 dB em vez de o oponente longe subir até confundir
 #: com o jogador.
-MUSIC_GAIN = {"intro": 0.57, "menu": 0.40, "race": 0.21, "results": 0.57}
+# Etapa 3B: corrida 0,21->0,34 (+4,2 dB; LUFS integrado do
+# arquivo -16,6/-16,1/-16,2 => canal ~-26,0/-25,5/-25,6 LUFS,
+# fora da faixa enterrada de -30; motor ~-17,5 continua ~8 LU
+# acima e o sidechain de orientacao (0,48) derruba a cama
+# mais ~6,4 dB sob cada bip). Menu 0,40->0,48 (~-20,4 LUFS).
+MUSIC_GAIN = {"intro": 0.57, "menu": 0.48, "race": 0.34, "results": 0.57}
 
 #: RMS alvo (dBFS, volume 1, pan no centro) de cada efeito depois da
 #: masterização de estúdio de 25/12/2026 (compressão suave + limitador
@@ -527,8 +532,10 @@ SOUND_TARGET_RMS_DB = {
     # bip de curva baixo e difícil, bip de item e uso de item
     # inaudíveis sob motor+oponentes). O ganho de canal
     # (compensação/sidechain) faz o resto; aqui é o PCM.
-    "countdown": -15.0, "go": -11.5, "curve": -13.8,
-    "item_box": -14.4, "item_used": -14.6, "turbo": -15.6,
+    "countdown": -14.0, "go": -11.5, "curve": -13.8,
+    # Etapa 3B: item +1..1,5 dB (item_used -14,6->-13,1,
+    # item_box -14,4->-13,4, item_near -13,9->-12,9 abaixo).
+    "item_box": -13.4, "item_used": -13.1, "turbo": -15.6,
     # Colisão/freio/skid/offroad renormalizados no PCM real (ver
     # _SOUND_RMS_NORMALIZE): no canal, com compensação de vozes e
     # pan, eles mediam 8-15 LU abaixo do motor e sumiam na
@@ -536,8 +543,8 @@ SOUND_TARGET_RMS_DB = {
     "collision": -13.0, "offroad": -15.2, "lap": -16.5,
     "finish": -16.0, "position_up": -17.0, "position_down": -17.0,
     "pause": -21.1, "error": -19.0, "opponent_pass": -15.6,
-    "item_near": -13.9, "shield": -15.8, "oil": -15.4, "skid": -16.0,
-    "reverse_beep": -16.5, "back_on_track": -16.5, "curve_end": -17.0,
+    "item_near": -12.9, "shield": -15.8, "oil": -15.4, "skid": -16.0,
+    "reverse_beep": -15.0, "back_on_track": -16.5, "curve_end": -17.0,
     "curve_announce": -15.6,
     "brake_warning": -12.3,
 }
@@ -569,7 +576,8 @@ _SOUND_RMS_NORMALIZE = frozenset(
      # com RMS -14,5/-14,8 e item_used/óleo nem ganho tinham
      # (RMS -17,3/-18,5, centroide baixo, mascarados pelo
      # motor). Normalizar casa as variantes no alvo novo.
-     "curve", "item_near", "item_used", "oil", "curve_announce"})
+     "curve", "item_near", "item_used", "oil", "curve_announce",
+     "countdown", "reverse_beep"})
 
 #: Shelf de presença (clareza) aplicado antes da renormalização
 #: nos sinais que o jogador cego precisa separar do motor:
@@ -4624,7 +4632,9 @@ class SoundBank:
 
     #: Fração extra da música durante o ducking (sobre o ganho já
     #: baixo de ``MUSIC_GAIN``): a fala do leitor manda.
-    DUCK_FACTOR_MUSIC = 0.3
+    # Etapa 3B: musica mais presente pede duck de voz mais
+    # fundo (0,30->0,22, -2,7 dB extra sob a fala).
+    DUCK_FACTOR_MUSIC = 0.22
 
     #: Máximo de motores de oponentes posicionais simultâneos.
     MAX_POSITIONAL_ENGINES = 4

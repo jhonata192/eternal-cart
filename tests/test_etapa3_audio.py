@@ -127,3 +127,25 @@ class Etapa3AAnuncioCorrecaoTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Etapa3BHierarquiaTest(unittest.TestCase):
+    def test_item_mais_alto_e_musica_fora_do_enterrado(self):
+        import math
+        from kart_acessivel.audio import MUSIC_GAIN, SOUND_TARGET_RMS_DB
+        # Item +1..1,5 dB sobre a base ef80256.
+        self.assertGreaterEqual(SOUND_TARGET_RMS_DB["item_used"], -13.1)
+        self.assertGreaterEqual(SOUND_TARGET_RMS_DB["item_box"], -13.4)
+        self.assertGreaterEqual(SOUND_TARGET_RMS_DB["item_near"], -12.9)
+        # Countdown/re nao mais graves demais no alvo.
+        self.assertGreaterEqual(SOUND_TARGET_RMS_DB["countdown"], -14.0)
+        self.assertGreaterEqual(SOUND_TARGET_RMS_DB["reverse_beep"], -15.0)
+        # Musica de corrida: arquivo -16,6..-16,1 LUFS integrado
+        # (ffmpeg loudnorm) x ganho => canal acima de -27 LUFS,
+        # fora dos ~-30 enterrados, abaixo do motor (~-17,5).
+        for file_lufs in (-16.57, -16.13, -16.19):
+            channel = file_lufs + 20 * math.log10(MUSIC_GAIN["race"])
+            self.assertGreater(channel, -27.0)
+            self.assertLess(channel, -23.0)
+        # Duck de voz mais fundo compensa a cama mais presente.
+        self.assertLessEqual(SoundBank.DUCK_FACTOR_MUSIC, 0.22)

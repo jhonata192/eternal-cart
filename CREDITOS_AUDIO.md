@@ -142,7 +142,7 @@ indicado nas tabelas.
 | `menu_move.ogg` | mover foco no menu | Kenney UI Audio, `Audio/rollover1.ogg`, CC0 | compressão + masterização (RMS -18 dB) |
 | `menu_select.ogg` | confirmar opção | Kenney Interface Sounds, `Audio/confirmation_001.ogg`, CC0 | masterização (RMS -17 dB, nivelado com o move) |
 | `menu_back.ogg` | voltar no menu | Kenney Interface Sounds, `Audio/back_002.ogg`, CC0 | masterização |
-| `countdown.ogg` | contagem regressiva | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 | cauda com ecos do próprio bong (0,42 s), passa-altas 140 Hz + masterização |
+| `countdown.ogg` | contagem regressiva | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 | Etapa 3B: tom 1,40x + camada harmônica 2,80x da mesma gravação (dominante 235->331 Hz, centroide 289->420 Hz, audível em caixa pequena), 0,32 s |
 | `go.ogg` | largada | Kenney Digital Audio, `Audio/highUp.ogg`, CC0 | silêncio inicial aparado + masterização |
 | `curve.ogg` | bip de curva (pan = lado) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | Etapa 3A: tom elevado 1,55x sobre a masterização anterior (dominante ~1510 Hz, centroide ~2003 Hz, fora da banda forte do motor <800 Hz; 0,13 s) + passa-altas 900 Hz |
 | `item_box.ogg` | pegou caixa de item | Kenney Digital Audio, `Audio/powerUp9.ogg`, CC0 | silêncio inicial aparado + masterização |
@@ -173,7 +173,7 @@ indicado nas tabelas.
 | `engine_mid_loop.ogg` | motor, banda média (combustão ~180 Hz) | Freesound "Revving.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535041/ | idem, RMS -16,0 dB/pico -7,3 dBFS |
 | `engine_high_loop.ogg` | motor, banda alta (harmônicos 400/600 Hz) | Freesound "Revving_2.ogg", FreeCarSoundsGaming, CC0 — https://freesound.org/people/FreeCarSoundsGaming/sounds/535040/ | idem, RMS -16,0 dB/pico -7,6 dBFS |
 | `engine_real_loop.ogg` | motor, corpo grave (passa-baixas) | OpenGameArt "Car Engine Loop 96kHz, 4s", qubodup, **CC-BY 3.0** (acima) | ver fonte acima |
-| `reverse_beep.ogg` | aviso de ré (sinal único) | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 (família do bong, não o vidro do ping) | bong duplo grave (tom 0,72x, dois pulsos), RMS -16,5 dB |
+| `reverse_beep.ogg` | aviso de ré (sinal único) | Kenney Interface Sounds, `Audio/bong_001.ogg`, CC0 (família do bong, não o vidro do ping) | bong duplo grave (tom 0,72x, dois pulsos); Etapa 3B: tom 1,40x + harmônico 2,80x (centroide 213->352 Hz), RMS alvo -15,0 dB |
 | `back_on_track.ogg` | voltou para a pista (sinal único) | pneu real (`skid_3.ogg`, CC-BY 3.0 acima) + Kenney `pluck_002.ogg`, CC0 | chirp de pneu no asfalto + pluck subindo (não reutiliza o som de confirmar do menu), RMS -16,5 dB |
 | `brake_warning.ogg` | aviso de freio (sinal único) | Kenney Interface Sounds, `Audio/error_004.ogg`, CC0 | zumbido triplo descendente (tons 0,85/0,80/0,75x) com EQ de harmônicos sobre a mesma gravação (shelf +8 dB acima de 750 Hz, pico em 1150 Hz, corte em 320 Hz, joelho suave): banda 800-2500 Hz de -26,2 para -19,8 dB e 800-1500 Hz de -29,7 para -22,6 dB, RMS -15,8 dB após o codec — família distinta de curva (pluck), ping (vidro) e ré (bong) |
 | `curve_announce.ogg` | anúncio de curva chegando (pluck duplo suave, pan = lado) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 (mesma gravação de `curve_end.ogg`) | Etapa 3A: tom 1,20x, passa-baixas 1800 Hz (centroide ~1129 Hz, 0,39 s) -- timbre distinto da correção única aguda |
@@ -273,7 +273,7 @@ nunca acelera, com assobio de kart por cima.
 e8185fe78c18693f03949854fdb718cbb51b7e95c793d7a1f35a4999c239c0aa  collision.ogg
 33142756b4201613a6e5c42e467801038ebe47a2dc3dbc6934dcad37e54a0297  collision_2.ogg
 458f423f1dcf941483645512b72a374fdc04f271d5ae598eec37345eda298c8a  collision_3.ogg
-107f4bf0e7d814184f657260bf55884cc6f1e9be2c2e5cfe4bd7a10bf7b6c970  countdown.ogg
+9da9f0965d8ab68a23b22143ae9a725f9a6c147a6a47dbe3eda1fcf4b3c4bd1a  countdown.ogg
 51f5cd28d91e2b592b24c8fe1e4f80e1d9b1897d5a9e93a37390cf2d0d30cfa2  curve.ogg
 8a8707b06ffd5b4e61d6dac652e13a58cab7fc639087ce88cc6a30cf8db3f206  curve_2.ogg
 075eeeff654cd2b9d4793500526e883767fb557d1466ef9c3dc86bb308fad582  curve_3.ogg
@@ -318,7 +318,7 @@ b9f2fcbd7c920802d66530df41d45a23a0990b45962f27a7d1575efd9e64faa2  opponent_pass_
 806fe0a635bed59ab2657e2e9ea3382606d8dce49ea6376cee084f2b92e85848  pause.ogg
 ba19965c5079d1c2dee76a1e95f33ff554da931251fa880a45aea42a64da496c  position_down.ogg
 6125b92840ce33d2d365b13423c660e52a789d1e9c429f358dc3519b4ea6629b  position_up.ogg
-2ab58ae59872753e7940b3a5e2caa9e591b599a0c69ba8db983be8cfdb3c49cf  reverse_beep.ogg
+cc58ea8e46d04e820615a562650ca346e60137d89d2b2562470c6aed430265de  reverse_beep.ogg
 07e9702f45df762c335a912c38dd6883e00cd985de737d2dbf1e9a6ded3a8bb6  shield.ogg
 7f02df6fe96a3c78cbcc396ccf5feeb07e9d3487fd2f8b35cd15611733398e4c  shield_2.ogg
 341a03387c01394f6f1c8c81b02ee1b772e3b1b9e4bf60b8cca12e3d7ab1cda3  shield_3.ogg

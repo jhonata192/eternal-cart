@@ -1892,8 +1892,12 @@ class StudioRejudgment75Test(unittest.TestCase):
         # alto, é pessimista em ~0,9 dB) -- cama audível, ~12 LU
         # abaixo do motor, sem enterrar o atrás longe.
         race_lufs = -21.8 + 20 * math.log10(MUSIC_GAIN["race"] / 0.55)
-        self.assertGreater(race_lufs, -30.5)
-        self.assertLess(race_lufs, -26.5)
+        # Etapa 3B: cama fora da faixa enterrada (~-26 LUFS pela
+        # formula ancorada; LUFS integrado medido do arquivo
+        # -16,6..-16,1 com ganho 0,34 da -26,0..-25,5 no canal),
+        # ainda bem abaixo do motor (~-17,5 LUFS).
+        self.assertGreater(race_lufs, -27.5)
+        self.assertLess(race_lufs, -24.5)
 
 
 class StudioRejudgment80Test(unittest.TestCase):
