@@ -595,7 +595,7 @@ def build_wheel_mesh(radius=0.42, width=0.34, accent=_GOLD, detail=True,
     b = _Builder("roda")
     # v22: um segmento a menos paga os sulcos do pneu (abaixo)
     # dentro do mesmo orcamento — acabamento como o hero do menu.
-    segments = (8, 5, 6)[lod]
+    segments = (10, 6, 6)[lod]  # Etapa 4A: roda redonda
     # Fase para um vértice tocar o chão (roda poligonal não flutua).
     phase = (-math.pi / 2) % (math.tau / segments)
     b.cylinder((0, 0, 0), radius, width, _TIRE, "pneu",
@@ -1164,6 +1164,21 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
             if lod == 0:
                 _quad_side(b, side, side * 0.835, 0.4, -0.08,
                            0.2, 0.9, body_dark, "entrada-ar")
+        # Etapa 4A: chanfros que pegam o refletor (especular) —
+        # nariz, side pods e deck traseiro ganham uma faixa
+        # inclinada clara entre topo e lateral; sem ela o kart
+        # lia como caixas empilhadas mesmo com luz. 5 faces.
+        body_light = _blend(body, _WHITE, 0.20)
+        for side in (-1, 1):
+            b.quad([(side * 0.30, 0.64, 1.12), (side * 0.46, 0.42, 1.22),
+                    (side * 0.46, 0.42, 0.34), (side * 0.30, 0.64, 0.40)],
+                   body_light, "carroceria")
+            b.quad([(side * 0.64, 0.66, 0.40), (side * 0.85, 0.46, 0.46),
+                    (side * 0.85, 0.46, -0.60), (side * 0.64, 0.66, -0.54)],
+                   body_light, "carroceria")
+        b.quad([(-0.40, 0.83, -1.22), (0.40, 0.83, -1.22),
+                (0.46, 0.64, -1.36), (-0.46, 0.64, -1.36)],
+               body_light, "carroceria")
         # Cockpit, banco e motor. v23: nada de bloco escuro sob
         # o capacete — cockpit na cor do kart escurecida e banco
         # estreito na cor do kart, atras do tronco pastel.
@@ -1361,7 +1376,7 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
         # Capacete menor/mais alto (v26): viseira so na
         # frente/laterais, queixeira e borda inferior.
         b.sphere((0, 1.54, -0.56), 0.32, helmet, "capacete",
-                 segments=6 if lod == 0 else 5, rings=3,
+                 segments=8 if lod == 0 else 6, rings=3,
                  scale=(0.94, 1.0, 1.05))
         if lod == 0:
             b.box((0, 1.54, -0.20), (0.42, 0.16, 0.12),
@@ -2631,6 +2646,23 @@ _EMISSIVE_MATERIALS = frozenset(
 # luva continuam sombreadas, nao chapa emissiva
 
 
+#: Etapa 4A: brilho especular por material. O sombreamento so
+#: difuso chapava o kart (gamers: "quadradoes, iluminacao pobre"):
+#: pintura, capacete, viseira e metal ganham um realce do
+#: refletor que arredonda a leitura sem textura nem faces novas.
+#: O valor dobra como rim leve nas bordas (silhueta separa do
+#: fundo noturno). Materiais fora da tabela: especular zero.
+_SPECULAR_MATERIALS = {
+    "carroceria": 0.62, "capacete": 0.78, "viseira": 0.90,
+    "calota": 0.65, "escapamento": 0.60, "para-choque": 0.50,
+    "eixo-traseiro": 0.50, "aerofolio": 0.35, "spoiler-dianteiro": 0.35,
+    "cockpit": 0.30, "banco": 0.20, "pneu": 0.14, "macacao": 0.08,
+    "manga": 0.08, "luva": 0.25, "grade-motor": 0.30,
+    "entrada-ar": 0.30, "chassi": 0.25, "difusor": 0.25,
+    "caixa-item": 0.45, "farol": 0.40, "luminaria": 0.40,
+}
+
+
 class _FaceBatch:
     """Coleta faces em espaço de câmera e desenha ordenadas por fundo.
 
@@ -2676,7 +2708,7 @@ class _FaceBatch:
             self._color_cache = color_cache.setdefault(fog_key, {})
 
     def add_polygon_cam(self, points_cam, color, cull=True, emissive=False,
-                        depth_bias=0.0):
+                        depth_bias=0.0, spec=0.0):
         """Adiciona um polígono já em espaço de câmera (x dir., y cima)."""
         self.faces_processed += 1
         count = len(points_cam)
@@ -2740,15 +2772,46 @@ class _FaceBatch:
                 return
         depth /= count
         # Cor final: luz do tema (ambiente + difusa) x tinta + névoa.
+        # Etapa 4A: ambiente hemisferico (face virada p/ cima recebe
+        # o ceu/refletor, face de lado/baixo cai) e, nos materiais
+        # com especular, realce Blinn do refletor + rim de borda.
+        # Tudo dobra na intensidade, entao o cache de cores por
+        # balde continua valendo e o custo e so nas faces do kart.
+        inv = 1.0 / math.sqrt(length2)
         if emissive:
             intensity = 1.0
         else:
-            inv = 1.0 / math.sqrt(length2)
             lx, ly, lz = self.light_cam
             diffuse = (nx * lx + ny * ly + nz * lz) * inv
             if diffuse < 0.0:
                 diffuse = 0.0
-            intensity = self.ambient + self.diffuse_strength * diffuse
+            sky = ny * inv
+            hemisphere = 0.86 + 0.28 * (sky if sky > 0.0 else 0.0)
+            intensity = (self.ambient * hemisphere
+                         + self.diffuse_strength * diffuse)
+        if spec > 0.0:
+            # Vetor medio luz/olho; olho = -centroide da face.
+            cxm = (ax + bx + cx) / 3.0
+            cym = (ay + by + cy) / 3.0
+            czm = (az + bz + cz) / 3.0
+            view_len = math.sqrt(cxm * cxm + cym * cym + czm * czm)
+            if view_len > 1e-9:
+                vx, vy, vz = -cxm / view_len, -cym / view_len, \
+                    -czm / view_len
+                lx, ly, lz = self.light_cam
+                hx, hy, hz = lx + vx, ly + vy, lz + vz
+                half_len = math.sqrt(hx * hx + hy * hy + hz * hz)
+                if half_len > 1e-9:
+                    ndh = (nx * hx + ny * hy + nz * hz) \
+                        * inv / half_len
+                    if ndh > 0.0:
+                        d2 = ndh * ndh
+                        intensity += spec * d2 * d2
+                ndv = abs((nx * vx + ny * vy + nz * vz) * inv)
+                rim = 1.0 - ndv
+                intensity += spec * 0.38 * rim * rim * rim
+            if intensity > 1.38:
+                intensity = 1.38
         fog_start = self.fog_start
         if depth > fog_start:
             ratio = (depth - fog_start) / max(
@@ -2809,14 +2872,15 @@ class _FaceBatch:
             face_tuples = [
                 (face.indices, face.color,
                  bias_by_material.get(face.material, 0.0),
-                 face.material in _EMISSIVE_MATERIALS)
+                 face.material in _EMISSIVE_MATERIALS,
+                 _SPECULAR_MATERIALS.get(face.material, 0.0))
                 for face in mesh.faces]
             mesh._face_tuples = face_tuples
-        for indices, color, bias, face_emissive in face_tuples:
+        for indices, color, bias, face_emissive, spec in face_tuples:
             add([cam_vertices[index] for index in indices],
                 color, cull=cull,
                 emissive=emissive or face_emissive,
-                depth_bias=depth_bias + bias)
+                depth_bias=depth_bias + bias, spec=spec)
 
     def add_world_polygon(self, points_world, color, cull=False,
                           emissive=False, depth_bias=0.0):
@@ -4420,13 +4484,23 @@ class Renderer3D:
             yaw += (1.15 - min(1.15, kart["spin"])) * math.tau * 1.6
         roll = -_clamp(steer, -1.0, 1.0) * 0.045 if kart["is_player"] \
             else -frame.curve * 0.05
-        basis = _basis_from_rotation(frame, yaw=yaw, roll=roll)
+        # Etapa 4A: pitch sutil de aceleracao — turbo levanta o
+        # nariz, re/freio mergulha; movimento legivel de tras.
+        pitch = 0.0
+        if not reduce_motion:
+            if kart["boost"] > 0:
+                pitch = -0.035
+            elif speed < -0.5:
+                pitch = 0.03
+        basis = _basis_from_rotation(frame, yaw=yaw, roll=roll,
+                                     pitch=pitch)
         right, up, forward = basis
         # Sombra de contato sobre o chão local (asfalto ou escape).
         # v13: duas elipses aninhadas (halo + núcleo) bem mais
         # escuras que o asfalto — a elipse única (30,32,40) tinha
         # quase a luminância da pista e o kart flutuava no print.
-        for rx, rz, tone in ((1.32, 1.86, (22, 24, 34)),
+        for rx, rz, tone in ((1.52, 2.08, (34, 38, 52)),
+                             (1.32, 1.86, (22, 24, 34)),
                              (1.05, 1.52, (8, 9, 16))):
             shadow = []
             for step in range(10):
