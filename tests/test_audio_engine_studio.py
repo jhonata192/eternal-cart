@@ -1468,7 +1468,7 @@ class Judge93_94Test(AdversarialBusTest):
         cache = bank._engine_pcm_cache
         far = [k for k in warmed
                if k[0] == ENGINE_REAL_FILE and abs(k[2]) > 12]
-        self.assertEqual(len(far), 68)
+        self.assertEqual(len(far), 4 * len(bank._POSITIONAL_ENGINE_FACTORS))  # Etapa 3C: grade ate 4,05
         derivable = 0
         for key in far:
             if key in cache or any(

@@ -4665,7 +4665,7 @@ class SoundBank:
     #: corrida (passos finos/carga/perto exato). Fixar só o
     #: perto evaporava a grade longe na varredura de carga do
     #: jogador (juiz 94, ver _POSITIONAL_FAR_ANCHOR_FACTORS).
-    _ENGINE_CACHE_MAX = 256
+    _ENGINE_CACHE_MAX = 272  # Etapa 3C: grade do turbo maior
     _SOUND_CACHE_MAX = 420
 
     #: Duração do crossfade ao reiniciar um loop de motor (ms).
