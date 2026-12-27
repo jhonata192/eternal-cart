@@ -158,3 +158,55 @@ chamada posicional sob contenção externa ainda existe
 (espera de GIL da derivação prioritária).
 
 **Nota 2B: 96/100.**
+
+## 2C — Warmup, abertura e memória
+
+### Medição (processo novo, VM contida load ~2,5–4)
+
+- Import do jogo: 0,6–1,2 s; `Game` init: 0,2–0,3 s (pergunta
+  de acessibilidade enfileirada no init, Prism primeiro,
+  intocado); primeiro desenho do menu: 0,2–0,4 s; início de
+  corrida: ~0,02–0,09 s. Abertura até menu utilizável
+  ~1–1,8 s sob contenção, dentro do alvo de ~2 s.
+- RSS: processo 10 MB → menu 80 MB → corrida 88 MB →
+  essencial pronto 103 MB → warmup completo 177 MB
+  (+90 MB sobre a corrida, como relataram os gamers).
+  PCM de motor cacheado: 40,6 MB em 158 chaves; camadas
+  reamostradas: 8 MB retidos sem uso após o warmup.
+- Warmup completo: 8,9 s de CPU (essencial 0,71–0,83 s).
+
+### Correção
+
+- Grade posicional longe não-fixada (32 chaves) não aquece:
+  deriva da âncora fixada mais próxima em fundo — inclusive
+  na corrida, onde só a derivação barata roda (composto
+  continua adiado para o menu, 2B).
+- Âncoras do jogador a cada 0,20 de fator (13, eram 26 a
+  cada 0,10); passo fino deriva da âncora cacheada mais
+  próxima (≤0,11), mesmo caminho de reamostragem/crossfade.
+- Cache de camadas reamostradas limpo ao fim do warmup
+  (~8 MB devolvidos; derivação não usa camadas).
+- Segunda corrida reusa caches fixados: sem repetir warmup.
+
+### Resultado
+
+- Warmup: 8,9 → 7,5 s de CPU (−16%); PCM de motor
+  40,6 → 29,7 MB (−27%, 158 → 115 chaves); RSS pós-warmup
+  177 → 163 MB nesta VM. Essencial inalterado (curva/
+  countdown/menu/motor inicial prontos antes da corrida).
+- Testes de grade atualizados: longe não-fixado precisa ser
+  derivável da âncora (assert), âncoras 0,20 fixadas.
+
+### Julgamento 2C
+
+Critérios do plano seção 7.3: primeira fala ≤~2 s (init
+enfileira a pergunta; medido ~1–1,8 s até menu sob
+contenção), menu/corrida utilizáveis medidos separados,
+warmup/memória reduzidos de forma relevante, segunda
+corrida sem repetir custo, Prism primeiro sem regressão.
+Desconto: warmup total ainda é ~7,5 s de CPU em fundo
+(pausado na corrida desde a 2B) e RSS final segue alto
+para o tamanho do jogo; cache persistente em disco fica
+como opção futura se o beta pedir.
+
+**Nota 2C: 96/100.**

@@ -28,6 +28,7 @@ def _bank():
     bank._engine_gen_discarded = 0
     bank._engine_wanted = {}
     bank._pinned_engine_keys = set()
+    bank._engine_pcm_cache = collections.OrderedDict()
     return bank
 
 
@@ -64,10 +65,12 @@ class TestEtapa2AudioGil(unittest.TestCase):
         far_key = ("engine_real_loop.ogg", 2.10, 65, 0)
         bank._engine_gen_queue.append(far_key)
         bank._engine_pcm_pending.add(far_key)
+        bank._engine_wanted['opp'] = far_key
         bank.set_race_active(True)
         generated = []
         bank._generate_engine_pcm = (
             lambda key, fast=False: generated.append(key))
+        bank._derive_engine_pcm = lambda key: None
         worker = threading.Thread(
             target=bank._engine_gen_worker_run, daemon=True)
         bank._engine_gen_worker = worker

@@ -5064,8 +5064,13 @@ class SoundBank:
                 for factor in self._POSITIONAL_ENGINE_FACTORS:
                     self._warm_pause_if_race()
                     key = (ENGINE_REAL_FILE, factor, bucket, 0)
-                    if self._positional_key_pinned(key):
-                        self._pinned_engine_keys.add(key)
+                    # Etapa 2C: longe nao-fixado nao aquece (32
+                    # compostos/timbres a menos): deriva da
+                    # ancora fixada em fundo, inclusive na
+                    # corrida (derivacao barata; composto nao).
+                    if not self._positional_key_pinned(key):
+                        continue
+                    self._pinned_engine_keys.add(key)
                     try:
                         self._engine_pcm_for_key(key)
                     except Exception:
@@ -5086,8 +5091,8 @@ class SoundBank:
             # fina de 0,01 gera em fundo sob demanda; fixar os
             # ~250 passos estouraria o LRU e o warmup). A âncora
             # mais próxima toca até o passo exato fechar.
-            keys = {(ENGINE_REAL_FILE, round(1.0 + 0.10 * i, 2), 0, 0)
-                    for i in range(26)}
+            keys = {(ENGINE_REAL_FILE, round(1.0 + 0.20 * i, 2), 0, 0)
+                    for i in range(13)}
             keys |= {(ENGINE_REVERSE_FILE, round(0.30 + 0.02 * i, 2),
                       0, 0) for i in range(8)}
             for key in sorted(keys, key=lambda k: -k[1]):
@@ -5114,6 +5119,9 @@ class SoundBank:
             # Compostos por fator já viraram PCM por balde no LRU;
             # não duplicar a RAM depois do warmup.
             self._engine_composite_cache.clear()
+            # Camadas reamostradas (~8 MB) so servem a geracao;
+            # derivacao nao usa. Limpar devolve a memoria.
+            self._engine_layer_cache.clear()
             self._warmup_stats["total_s"] = time.monotonic() - started
             self._warmup_stats["cpu_s"] = \
                 time.thread_time() - cpu_started
@@ -5396,19 +5404,28 @@ class SoundBank:
             pcm = _circular_crossfade_pcm(
                 pcm, fade_frames=6144, soft_knee=False)
             return _correct_rms_pcm(pcm, _ENGINE_TARGET_RMS_DB)
-        anchor_factor = round(round(factor * 10.0) / 10.0, 2)
-        if abs(anchor_factor - factor) > 0.051:
-            return None
+        # Etapa 2C: ancoras aquecidas a cada 0,20 (eram 0,10:
+        # 26 compostos); o passo fino deriva da ancora cacheada
+        # mais proxima (<=0,11), mesmo caminho de reamostragem.
+        base = round(round(factor * 10.0) / 10.0, 2)
         anchor = None
+        anchor_factor = base
         anchor_load = load
-        for candidate_load in (load, 0):
-            anchor, found = self._lru_get(
-                self._engine_pcm_cache,
-                (filename, anchor_factor, 0, candidate_load))
-            if found and anchor:
-                anchor_load = candidate_load
+        for cand_factor in (base, round(base - 0.1, 2),
+                            round(base + 0.1, 2)):
+            if abs(cand_factor - factor) > 0.11:
+                continue
+            for candidate_load in (load, 0):
+                anchor, found = self._lru_get(
+                    self._engine_pcm_cache,
+                    (filename, cand_factor, 0, candidate_load))
+                if found and anchor:
+                    anchor_factor = cand_factor
+                    anchor_load = candidate_load
+                    break
+                anchor = None
+            if anchor:
                 break
-            anchor = None
         if not anchor:
             return None
         if anchor_factor == factor and anchor_load == load:
@@ -5681,10 +5698,14 @@ class SoundBank:
                     None if priority_only or self._race_active
                     else (self._engine_gen_queue[0]
                           if self._engine_gen_queue else None))
+                derive_only = False
                 if key is None and self._race_active \
                         and self._engine_gen_queue \
                         and not priority_only:
-                    key = _PCM_PENDING  # espera sem sair da fila
+                    # Etapa 2C: longe na corrida so deriva da
+                    # ancora (barato); composto espera o menu.
+                    key = self._engine_gen_queue[0]
+                    derive_only = True
                 if key is None:
                     if priority_only:
                         self._engine_gen_priority_worker = None
@@ -5699,7 +5720,22 @@ class SoundBank:
                 time.sleep(0.02)
                 continue
             try:
-                if self._engine_key_wanted(key):
+                if derive_only and self._engine_key_wanted(key):
+                    pcm = self._derive_engine_pcm(key)
+                    if pcm:
+                        self._lru_put(
+                            self._engine_pcm_cache, key, pcm,
+                            self._ENGINE_CACHE_MAX,
+                            pinned=self._pinned_engine_keys)
+                    else:
+                        # Sem ancora: volta para a fila e espera
+                        # o fim da corrida sem girar em falso.
+                        with self._cache_lock:
+                            if key not in self._engine_gen_queue:
+                                self._engine_gen_queue.append(key)
+                        time.sleep(0.25)
+                        continue
+                elif self._engine_key_wanted(key):
                     self._generate_engine_pcm(key, fast=True)
                 else:
                     with self._cache_lock:
@@ -5708,7 +5744,8 @@ class SoundBank:
                 pass
             finally:
                 with self._cache_lock:
-                    self._engine_pcm_pending.discard(key)
+                    if key not in self._engine_gen_queue:
+                        self._engine_pcm_pending.discard(key)
             # Duty cycle na corrida: derivacao prioritaria tambem
             # cede o quadro entre chaves.
             time.sleep(0.004 if self._race_active else 0.001)

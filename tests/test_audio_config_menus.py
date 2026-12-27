@@ -647,10 +647,11 @@ class EngineCacheAndCrossfadeTest(unittest.TestCase):
 
         bank = self.make_bank()
         bank._warm_sound_cache()
-        # Âncoras a cada 0,10 de fator fixadas no warmup; os
-        # passos finos de 0,01 (tom contínuo) geram em fundo.
-        anchors = {(ENGINE_REAL_FILE, round(1.0 + 0.10 * i, 2), 0, 0)
-                   for i in range(26)}
+        # Âncoras a cada 0,20 de fator fixadas no warmup
+        # (Etapa 2C: eram 0,10/26 compostos); passos finos
+        # derivam da âncora mais próxima em fundo.
+        anchors = {(ENGINE_REAL_FILE, round(1.0 + 0.20 * i, 2), 0, 0)
+                   for i in range(13)}
         anchors |= {(ENGINE_REVERSE_FILE, round(0.30 + 0.02 * i, 2),
                      0, 0) for i in range(8)}
         self.assertTrue(anchors.issubset(bank._engine_pcm_cache))
@@ -1703,16 +1704,21 @@ class StudioRejudgment75Test(unittest.TestCase):
         for bucket in bank._POSITIONAL_ENGINE_BUCKETS:
             for factor in bank._POSITIONAL_ENGINE_FACTORS:
                 key = (ENGINE_REAL_FILE, factor, bucket, 0)
-                self.assertIn(key, bank._engine_pcm_cache)
                 if bank._positional_key_pinned(key):
+                    # Fixado aquece no warmup (Etapa 2C: longe
+                    # não-fixado deriva da âncora, não aquece).
+                    self.assertIn(key, bank._engine_pcm_cache)
                     self.assertIn(key, bank._pinned_engine_keys)
                 else:
                     self.assertNotIn(key, bank._pinned_engine_keys)
+                    self.assertIsNotNone(
+                        bank._derive_engine_pcm(key),
+                        f"longe sem âncora derivável: {key}")
         self.assertLess(len(bank._pinned_engine_keys),
                         SoundBank._ENGINE_CACHE_MAX // 2)
         player = {k for k in bank._engine_pcm_cache
                   if len(k) == 4 and k[2] == 0 and k[3] == 0}
-        self.assertGreaterEqual(len(player), 26)
+        self.assertGreaterEqual(len(player), 13)
         near = {k for k in bank._pinned_engine_keys
                 if len(k) == 4 and abs(k[2]) == 12}
         # Enxurrada de misses não despeja jogador nem perto,
