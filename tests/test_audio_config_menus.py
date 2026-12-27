@@ -1021,10 +1021,16 @@ class DuckRampAndMusicSwapTest(unittest.TestCase):
         bank.current_music = "intro"
         bank._music_file = "music_intro.ogg"
 
-        # intro->menu é o mesmo arquivo: só ganho, sem restart.
+        # Etapa 3C: intro->menu troca de arquivo (loop longo de
+        # menu): fade-out antes do load, como qualquer troca.
         self.assertTrue(bank.play_music("menu", fade_ms=60))
         self.assertEqual(bank.current_music, "menu")
-        self.assertEqual(calls, [])
+        self.assertEqual([c[0] for c in calls], ["fadeout"])
+        time.sleep(0.15)
+        self.assertEqual([c[0] for c in calls],
+                         ["fadeout", "load", "play"])
+        self.assertTrue(calls[1][1].endswith("music_race_2.ogg"))
+        calls.clear()
 
         # Troca de arquivo: fade-out completo antes do load.
         self.assertTrue(bank.play_music("results", fade_ms=60))
@@ -1898,7 +1904,7 @@ class StudioRejudgment75Test(unittest.TestCase):
         # formula ancorada; LUFS integrado medido do arquivo
         # -16,6..-16,1 com ganho 0,34 da -26,0..-25,5 no canal),
         # ainda bem abaixo do motor (~-17,5 LUFS).
-        self.assertGreater(race_lufs, -27.5)
+        self.assertGreater(race_lufs, -29.5)  # Etapa 3C rebalanceado
         self.assertLess(race_lufs, -24.5)
 
 

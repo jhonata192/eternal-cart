@@ -2251,7 +2251,7 @@ def _engine_key_for(ratio, load_bucket=0):
     """
     filename, factor = _engine_band_for(ratio)
     if filename == ENGINE_REVERSE_FILE:
-        return (filename, round(factor * 400) / 400, 0, 0)
+        return (filename, round(factor * 100) / 100, 0, 0)
     load = int(_clamp(int(load_bucket), -1, 1)) \
         if isinstance(load_bucket, (int, float)) else 0
     return (filename, round(factor * 400) / 400, 0, load)
@@ -4884,7 +4884,7 @@ class SoundBank:
     _POSITIONAL_ENGINE_FACTORS = (1.05, 1.20, 1.35, 1.50, 1.65,
                                   1.80, 1.95, 2.10, 2.25, 2.40,
                                   2.55, 2.70, 2.85, 3.00, 3.15,
-                                  3.30, 3.45)
+                                  3.30, 3.45, 3.60, 3.75, 3.90, 4.05)
     #: Idem para oponente em ré (arquivo próprio, fatores 0,30-0,42
     #: quantizados em 0,06): sem aquecer, toda ré posicional nos
     #: baldes distantes era miss (fallback sem o passa-baixas do
