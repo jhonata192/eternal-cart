@@ -1,0 +1,294 @@
+# Eternal Cart - pacotes de macOS em workflow SEPARADO.
+# Disparado quando o workflow Release termina com sucesso na main
+# (cinco pacotes ja publicados e conclusao verde intocavel), ou
+# manualmente para repetir so o Mac de uma release existente.
+# Fila/cancelamento pre-runner/falha aqui deixa vermelho SO este
+# workflow; nunca derruba a release dos cinco pacotes.
+
+name: Release macOS
+
+"on":
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versao da release existente (ex.: 2026.12.26.92)"
+        required: true
+        type: string
+      tag:
+        description: "Tag da release existente (ex.: v2026.12.26.92-aedbe2c)"
+        required: true
+        type: string
+      sha:
+        description: "SHA completo do commit da release"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Serializa por commit sem cancelar: dispatch duplicado nao disputa
+# upload/notas com outra execucao do mesmo Mac.
+concurrency:
+  group: release-${{ github.event.workflow_run.head_sha || inputs.sha }}
+  cancel-in-progress: false
+
+env:
+  SDL_VIDEODRIVER: dummy
+  SDL_AUDIODRIVER: dummy
+  PYTHONUTF8: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  version:
+    name: Identificar a release alvo
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.calc.outputs.version }}
+      tag: ${{ steps.calc.outputs.tag }}
+      deb-version: ${{ steps.calc.outputs.deb-version }}
+      sha: ${{ steps.calc.outputs.sha }}
+    steps:
+      - name: Baixar o codigo do commit da release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Calcular versao/tag e conferir a release publicada
+        id: calc
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_VERSION: ${{ inputs.version }}
+          IN_TAG: ${{ inputs.tag }}
+          IN_SHA: ${{ inputs.sha }}
+          WR_SHA: ${{ github.event.workflow_run.head_sha }}
+          WR_RUN: ${{ github.event.workflow_run.run_number }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            version="$IN_VERSION"; tag="$IN_TAG"; sha="$IN_SHA"
+            printf '%s' "$version" | grep -Eq '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$' || { echo "Versao invalida" >&2; exit 1; }
+            case "$sha" in *[!0-9a-f]*) echo "SHA invalido" >&2; exit 1;; esac
+            test "${#sha}" -eq 40
+            test "$tag" = "v${version}-${sha::7}"
+          else
+            sha="$WR_SHA"
+            commit_date="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y.%m.%d "$sha")"
+            version="${commit_date}.${WR_RUN}"
+            tag="v${version}-${sha::7}"
+          fi
+          deb_version="${version}+${sha::7}"
+          target="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)"
+          test "$target" = "$sha" || { echo "Tag $tag aponta para $target, nao $sha." >&2; exit 1; }
+          assets="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for f in "eternal-cart-$version-windows-x64-portable.zip" "eternal-cart-$version-windows-x64-setup.exe" "eternal-cart-server-$version-windows-x64.exe" "eternal-cart_${deb_version}_amd64.deb" "eternal-cart-server_${deb_version}_all.deb"; do
+            printf '%s\n' "$assets" | grep -Fqx "$f" || { echo "Release alvo sem pacote-base: $f" >&2; exit 1; }
+          done
+          { echo "version=$version"; echo "tag=$tag"; echo "deb-version=$deb_version"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: Pacotes de macOS arm64 (.app do jogo e servidor)
+    needs: [version]
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      prism: ${{ steps.prism.outputs.status }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+
+      - name: Instalar o Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Conferir a arquitetura do runner (arm64)
+        run: |
+          uname -a
+          echo "Arquitetura: $(uname -m)"
+          test "$(uname -m)" = "arm64"
+          python -c "import platform; print('Python:', platform.python_version(), platform.machine())"
+
+      - name: Instalar pygame e PyInstaller (ferramentas de build)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt "pyinstaller>=6,<7"
+
+      # Voz principal: Prism (prismatoid). Etapa propria, igual ao
+      # Windows: ausencia de wheel macOS arm64 NAO quebra o build,
+      # mas tambem nunca e silenciosa -- vira aviso no log, resumo
+      # do job e nota na release, e o pacote sai com a voz pelo
+      # fallback do codigo para macOS (comando `say` do sistema).
+      # O status sai do import real, nao so do codigo do pip.
+      - name: Tentar instalar o Prism (prismatoid, voz principal)
+        id: prism
+        run: |
+          if python -m pip install prismatoid; then
+            echo "pip install prismatoid terminou bem; conferindo o import."
+          else
+            echo "::warning::pip install prismatoid falhou no macOS arm64; o pacote pode sair sem Prism (voz pelo fallback 'say')."
+          fi
+          if python -c "import prism; assert callable(prism.Context)"; then
+            echo "status=embutido" >> "$GITHUB_OUTPUT"
+            echo "Prism importavel: sera embutido no .app." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "status=ausente" >> "$GITHUB_OUTPUT"
+            echo "::warning::prismatoid nao importavel no macOS arm64: pacote SEM Prism, voz pelo fallback 'say' do sistema (sem promessa de VoiceOver via Prism)."
+            echo "Prism AUSENTE neste build de macOS: voz pelo fallback 'say' do sistema." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Conferir a sintaxe do script de macOS (bash -n)
+        run: bash -n packaging/build_macos.sh
+
+      - name: Gerar os dois pacotes de macOS (.app e servidor)
+        env:
+          PYTHON: python
+        run: |
+          chmod +x packaging/build_macos.sh
+          packaging/build_macos.sh "$VERSION" dist
+
+      - name: Conferir os dois pacotes de macOS
+        run: |
+          ls -lh dist
+          count="$(find dist -maxdepth 1 -type f | wc -l | tr -d ' ')"
+          echo "Pacotes de macOS encontrados: $count"
+          test "$count" -eq 2
+          test -f "dist/eternal-cart-$VERSION-macos-arm64.zip"
+          test -f "dist/eternal-cart-server-$VERSION-macos-arm64.zip"
+
+      # Prova de que os zips abrem sozinhos: extrai com ditto (o
+      # mesmo caminho do jogador), confere estrutura/assinatura/
+      # arquitetura/assets/licencas/creditos e roda o binario
+      # interno do .app com --smoke (SDL dummy, HOME temporario) e
+      # o servidor com --help. O perl com alarm e o timeout (o
+      # macOS nao traz o comando timeout do GNU).
+      - name: Smoke test dos pacotes de macOS extraidos
+        env:
+          HOME: ${{ runner.temp }}/eternal-cart-home
+        run: |
+          mkdir -p "$HOME"
+          extract="$(mktemp -d)"
+          ditto -x -k "dist/eternal-cart-$VERSION-macos-arm64.zip" "$extract"
+          ditto -x -k "dist/eternal-cart-server-$VERSION-macos-arm64.zip" "$extract"
+          ls -la "$extract"
+          app="$extract/eternal-cart.app"
+          test -d "$app"
+          test -f "$app/Contents/Info.plist"
+          test -x "$app/Contents/MacOS/eternal-cart"
+          test -f "$app/Contents/Resources/CREDITOS_AUDIO.md"
+          test -f "$app/Contents/Resources/README.md"
+          test -f "$app/Contents/Resources/RELEASE.md"
+          test -f "$app/Contents/Resources/PROTOCOLO.md"
+          test -d "$app/Contents/Resources/licenses"
+          test -n "$(find "$app/Contents/Resources/licenses" -type f -print -quit)"
+          test -n "$(find "$app" -path '*assets*' -type f -print -quit)"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          echo "Jogo: $(file "$app/Contents/MacOS/eternal-cart")"
+          lipo -info "$app/Contents/MacOS/eternal-cart"
+          lipo -info "$app/Contents/MacOS/eternal-cart" | grep -q arm64
+          perl -e 'alarm shift; exec @ARGV' 180 \
+            "$app/Contents/MacOS/eternal-cart" --smoke
+          server_dir="$extract/eternal-cart-server-$VERSION-macos-arm64"
+          test -x "$server_dir/eternal-cart-server"
+          codesign --verify --strict --verbose=2 "$server_dir/eternal-cart-server"
+          echo "Servidor: $(file "$server_dir/eternal-cart-server")"
+          lipo -info "$server_dir/eternal-cart-server"
+          lipo -info "$server_dir/eternal-cart-server" | grep -q arm64
+          perl -e 'alarm shift; exec @ARGV' 60 \
+            "$server_dir/eternal-cart-server" --help
+
+      - name: Guardar os pacotes de macOS
+        uses: actions/upload-artifact@v4
+        with:
+          name: pacotes-macos
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-macos:
+    name: Anexar pacotes de macOS a release
+    needs: [version, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DEB_VERSION: ${{ needs.version.outputs.deb-version }}
+      MAC_PRISM: ${{ needs.build-macos.outputs.prism }}
+    steps:
+      - name: Baixar os pacotes de macOS
+        uses: actions/download-artifact@v4
+        with:
+          name: pacotes-macos
+          path: pacotes
+      - name: Conferir, anexar e atualizar notas
+        shell: bash
+        run: |
+          ls -l pacotes
+          test -f "pacotes/eternal-cart-$VERSION-macos-arm64.zip"
+          test -f "pacotes/eternal-cart-server-$VERSION-macos-arm64.zip"
+          test "$(find pacotes -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 2
+          # Valida o conjunto ANTES de mutar: cinco base + par Mac
+          # opcional ja existente, nada alem.
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)"
+          base="$(printf '%s\n' "eternal-cart-$VERSION-windows-x64-portable.zip" "eternal-cart-$VERSION-windows-x64-setup.exe" "eternal-cart-server-$VERSION-windows-x64.exe" "eternal-cart_${DEB_VERSION}_amd64.deb" "eternal-cart-server_${DEB_VERSION}_all.deb" | sort)"
+          full="$(printf '%s\n%s\n' "$base" "$(printf '%s\n' "eternal-cart-$VERSION-macos-arm64.zip" "eternal-cart-server-$VERSION-macos-arm64.zip")" | sort)"
+          # Aceita base, base+um zip Mac (upload parcial anterior,
+          # completado pelo clobber) ou full; nada alem disso.
+          partial1="$(printf '%s\n%s\n' "$base" "eternal-cart-$VERSION-macos-arm64.zip" | sort)"
+          partial2="$(printf '%s\n%s\n' "$base" "eternal-cart-server-$VERSION-macos-arm64.zip" | sort)"
+          if [ "$assets" != "$base" ] && [ "$assets" != "$partial1" ] && [ "$assets" != "$partial2" ] && [ "$assets" != "$full" ]; then
+            echo "Assets atuais divergem do esperado:"; echo "$assets"; exit 1
+          fi
+          # Monta as notas novas antes do upload.
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > /tmp/body.md
+          python3 - <<'PYEOF'
+          import os,re
+          v=os.environ["VERSION"]; prism=os.environ.get("MAC_PRISM","")
+          sec=f"""6. `eternal-cart-{v}-macos-arm64.zip` - jogo para macOS em Apple Silicon (arm64; Mac com Intel nao e suportado neste pacote): descompacte e abra `eternal-cart.app` (pode arrastar para Aplicativos), sem instalar Python.
+          7. `eternal-cart-server-{v}-macos-arm64.zip` - servidor para macOS arm64: descompacte e execute `eternal-cart-server` no Terminal (console; porta padrao 8765).
+
+          macOS: assinatura ad-hoc, sem notarizacao (sem conta paga de desenvolvedor Apple). Na primeira abertura o Gatekeeper pode bloquear: clique com o botao direito (ou Control+clique) no app e escolha Abrir; se essa opcao nao aparecer, va em Ajustes do Sistema > Privacidade e Seguranca > Abrir Mesmo Assim. O mesmo cuidado pode valer para o servidor no Terminal.
+          """
+          sec += "Voz no macOS: Prism (prismatoid) embutido neste build; a integracao com o VoiceOver ainda nao foi testada num Mac real, e o fallback e a voz do sistema (comando say).\n" if prism=="embutido" else "Voz no macOS: Prism NAO embutido neste build (prismatoid indisponivel no runner); a fala usa o fallback do sistema (comando say), sem promessa de VoiceOver via Prism.\n"
+          body=open("/tmp/body.md").read()
+          a="<!-- macos-pacotes:inicio -->"; b="<!-- macos-pacotes:fim -->"
+          if a in body and b in body:
+              body=body.split(a,1)[0]+a+"\n"+sec+b+body.split(b,1)[1]
+          else:
+              # Release legada (workflow antigo): remove o paragrafo
+              # "nao publicados" e insere a secao junto a lista 1-5,
+              # antes do rodape, para notas nao contradizerem assets.
+              body=re.sub(r"(?m)^.*Pacotes de macOS nao publicados nesta release.*\n?","",body)
+              # Legado que ja tinha itens 6/7 sem marcadores: remove a
+              # secao antiga (6. ... ate antes do rodape) p/ nao duplicar.
+              body=re.sub(r"(?ms)^6\. `eternal-cart-[^`]*-macos-arm64\.zip`.*?(?=^Detalhes, acessibilidade)","",body)
+              block=a+"\n"+sec+b+"\n"
+              marker="Detalhes, acessibilidade"
+              if marker in body:
+                  body=body.replace(marker,block+"\n"+marker,1)
+              else:
+                  body=body.rstrip()+"\n\n"+block
+          open("/tmp/body-new.md","w").write(body)
+          PYEOF
+          # So agora muta: upload, conferencia final e notas.
+          gh release upload "$TAG" pacotes/* --repo "$GITHUB_REPOSITORY" --clobber
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort)"
+          test "$assets" = "$full" || { echo "Assets finais divergem:"; echo "$assets"; exit 1; }
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file /tmp/body-new.md

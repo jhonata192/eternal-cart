@@ -6,9 +6,11 @@ A cada commit que entra no branch `main`, o GitHub Actions roda os
 testes e, se eles passarem, publica uma **release** nova com os
 **cinco pacotes de Windows/Linux** e, quando o build de macOS dá
 certo, **mais dois pacotes de macOS** (sete no total). O macOS tem
-**isolamento de falha**: se o build dele falhar ou for cancelado, a
-release sai só com os cinco de Windows/Linux, com o motivo registrado
-nas notas — o Mac nunca bloqueia a publicação dos outros:
+**isolamento de falha**: ele roda em workflow separado
+(`release-macos.yml`), depois da release dos cinco publicada; se
+falhar, for cancelado ou ficar sem runner na fila, só esse workflow
+fica vermelho — a release dos cinco sai verde e o Mac nunca bloqueia
+nem derruba a publicação dos outros:
 
 | # | Arquivo | O que é |
 | --- | --- | --- |
@@ -21,7 +23,8 @@ nas notas — o Mac nunca bloqueia a publicação dos outros:
 | 7 | `eternal-cart-server-<versão>-macos-arm64.zip` | **Servidor** compilado para macOS arm64, executável de console para o Terminal. |
 
 A configuração fica em
-[`.github/workflows/release.yml`](.github/workflows/release.yml) e os
+[`.github/workflows/release.yml`](.github/workflows/release.yml),
+[`.github/workflows/release-macos.yml`](.github/workflows/release-macos.yml) e os
 scripts de empacotamento em [`packaging/`](packaging/):
 `build_exe.ps1` (Windows), `build_deb.sh` (Linux),
 `build_macos.sh` (macOS) e
@@ -43,8 +46,9 @@ data do commit (UTC), do número da execução do pipeline e do SHA:
 
 As notas de cada release trazem o SHA completo, a mensagem do commit e
 a lista dos pacotes publicados (cinco, ou sete com o macOS; sem os
-pacotes de Mac, as notas dizem que o build de macOS não foi publicado
-naquela release). Se o mesmo pipeline for reexecutado, a tag
+pacotes de Mac, as notas dizem que eles serão anexados pelo workflow
+separado quando concluírem — e que, se os zips não estiverem nos
+arquivos, não foram publicados naquela versão). Se o mesmo pipeline for reexecutado, a tag
 é a mesma e os arquivos são reenviados por cima: não nasce release
 duplicada para o mesmo commit, e o job não falha por isso.
 
@@ -359,8 +363,13 @@ aba Actions, só a partir da `main`):
    o `Depends` do jogo **não** menciona `python3` e roda o smoke
    test do executável extraído do `.deb` do jogo (sem janela nem
    som), provando que o pacote abre sozinho.
-5. **macOS** — em `macos-15` (ARM64), em paralelo com Windows e
-   Linux: instala Python 3.12, pygame e PyInstaller, tenta o
+5. **Publicar** — depende só de Windows e Linux: confere os cinco
+   pacotes um a um, pelo nome, e cria a release com o `gh` CLI
+   usando o `GITHUB_TOKEN` (só este job tem `contents: write`). Se a
+   release da tag já existir, reenvia os cinco por cima
+   (`--clobber`), sem apagar zips de Mac já anexados.
+6. **macOS** — workflow separado (`release-macos.yml`), em
+   `macos-15` (ARM64), depois da publicação dos cinco: instala Python 3.12, pygame e PyInstaller, tenta o
    `prismatoid` em etapa própria (sem quebrar o build se não houver
    wheel macOS arm64, mas com aviso visível), e
    `packaging/build_macos.sh` compila o jogo (*one-folder*,
@@ -371,16 +380,16 @@ aba Actions, só a partir da `main`):
    volta e roda o smoke test do binário interno do `.app` (sem
    janela nem som) e o `--help` do servidor, conferindo estrutura,
    assinatura, arquitetura arm64, assets, licenças e créditos.
-6. **Publicar** — espera Windows, Linux e macOS terminarem, mas só
-   exige sucesso de Windows e Linux (**isolamento de falha** do
-   macOS): confere os cinco pacotes de Windows/Linux um a um, pelo
-   nome, e aceita **0 ou 2** pacotes de Mac (build de macOS com
-   sucesso exige os dois `.zip`; falho/cancelado publica só os
-   cinco, com o registro nas notas). Cria a release com o `gh` CLI
-   usando o `GITHUB_TOKEN` (só este job tem `contents: write`). Se a
-   release da tag já existir, reenvia os arquivos por cima
-   (`--clobber`) e remove zips de Mac de uma tentativa anterior se
-   desta vez o macOS não foi publicado.
+7. **Anexar o macOS** — o workflow do passo 6 anexa os dois `.zip`
+   à mesma release e atualiza a seção de macOS das notas.
+   Fila/cancelamento/falha dele deixa vermelho só esse workflow.
+   Para repetir só o Mac de uma release existente (ex.: a que ficou
+   sem Mac por fila), dispare `release-macos.yml` manualmente na aba
+   Actions informando versão, tag e SHA completo da release; ele
+   confere que a tag aponta para esse SHA e que os cinco pacotes
+   estão lá antes de compilar. Um Release falho/cancelado ainda
+   dispara um "Release macOS" com os jobs pulados (não avermelha) —
+   limitação do `workflow_run`, não significa Mac publicado.
 
 Não há cancelamento de execuções antigas de propósito: cada commit da
 `main` merece a sua release, então um push novo não cancela a release
@@ -441,9 +450,9 @@ packaging/build_macos.sh 2026.12.26.1 dist
   wheel do `prismatoid` para macOS arm64, se pygame/SDL abrem no
   runner, a estrutura final do `.app`, a assinatura ad-hoc e o
   `ditto`, e o comportamento real do Gatekeeper num Mac de verdade.
-  Como o macOS tem isolamento de falha, se algo disso quebrar, a
-  release sai com os cinco pacotes de Windows/Linux e o registro nas
-  notas, em vez de não sair release nenhuma.
+  Como o macOS roda em workflow separado, se algo disso quebrar, a
+  release dos cinco pacotes de Windows/Linux continua verde e
+  publicada, em vez de não sair release nenhuma.
 - **Acessibilidade real não é testada no pipeline.** Não há NVDA no
   runner de Windows, Orca no de Linux nem VoiceOver no de macOS: se
   a fala sai pelo NVDA na build compilada, se o instalador é
