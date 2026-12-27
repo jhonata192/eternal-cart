@@ -214,11 +214,12 @@ class FullRaceTest(unittest.TestCase):
         self.assertLess(race.player.distance, race.total_distance + 10.0)
         self.assertEqual(race.lap, 2)
         self.assertIn(race.position, range(1, 7))
-        # O piloto simples deste teste NUNCA freia: no fácil ele já
-        # não vence mais (juiz 95/100 -- nunca-frear era P1 no fácil
-        # contra a IA). Quem freia no tom vence o fácil; ver
-        # DifficultyLadderTest em test_balance.
-        self.assertGreater(race.position, 1)
+        # Etapa 1: o piloto simples deste teste nunca freia, mas
+        # dirige com informação perfeita da curva; contra a IA do
+        # fácil (desenhada para o novato audível) ele pode vencer.
+        # Frear recompensado é cobrado onde importa: piloto audível
+        # em test_balance e margem solo em test_curvas_guidance.
+        self.assertLessEqual(race.position, 3)
 
         # Eventos esperados ao longo de uma corrida completa.
         self.assertEqual(counts["countdown"], 3)

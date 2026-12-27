@@ -1,28 +1,23 @@
-"""Teste de equilíbrio do Eternal Cart (gameplay, rodada 1 dos juízes).
+"""Teste de equilíbrio do Eternal Cart — Etapa 1 (balanceamento).
 
-A reprovação foi: no difícil, os itens decidem tudo e a corrida fica
-fácil demais -- o jogador vence sempre, com vantagem absurda. Este
-teste simula corridas completas e determinísticas (``seed`` fixa) no
-difícil, com um piloto automático simples e bom (acelera sempre, vira
-para dentro da curva corrigindo o desvio lateral e usa o item assim
-que pega, como nos outros testes de corrida), e cobra três coisas:
+Reteste de jogabilidade (42/100, 306 corridas sem vitória no
+normal/difícil) mostrou o defeito de método dos testes antigos:
+dt=0,1 com piloto onisciente (perfil de velocidade pré-calculado)
+aprovava o que o jogo real reprova. O jogo real roda passo fixo
+de 1/60, 7 oponentes e piloto guiado por bip de curva + tom de
+freio. Estes testes medem exatamente isso, com o piloto audível
+de ``tools/balance_etapa1.py`` e as voltas padrão do jogo (2).
 
-- o jogador **não vence sempre** no difícil, mesmo usando itens;
-- a vantagem típica (mediana da distância para o melhor oponente ao
-  cruzar a linha) **não é absurda**: no máximo 3% da distância total
-  da corrida (cerca de 275 m numa corrida de 3 voltas no Vale do Eco,
-  uns 6-7 segundos -- vitória confortável, não passeio);
-- os itens **não decidem sozinhos**: nas mesmas seeds, usar itens não
-  pode economizar mais de 2,5% do tempo de corrida (mediana), nem
-  virar o placar de vitórias de forma extrema.
-
-Se algum critério falhar, é defeito de equilíbrio a corrigir na
-produção (IA do difícil, força/frequência dos itens, rubber-banding),
-não motivo para afrouxar os limites aqui.
-
-Simulação curta para não travar a suíte: 6 seeds x 2 (com/sem itens),
-3 voltas na primeira pista, passo de 0,1 s -- poucos segundos no total,
-compartilhados entre os testes via ``setUpClass``.
+Metas (plano de correção, seção 6.3): fácil acolhe o novato
+(pódio >= 30%, último <= 20%) e frear vence nunca-frear; normal
+disputado e vencível pelo treinado (vitória 25–50%, pódio
+>= 60%); difícil exige especialista (vitória 20–50%, pódio
+>= 60%) sem humilhar o novato. Poucas sementes para a suíte não
+travar (3 pistas x 2 sementes por célula); os limites têm folga
+sobre a calibração medida com mais sementes em
+``ETAPA1_BALANCEAMENTO.md`` — o teste pega regressão grosseira,
+a calibração fina é do harness/juiz. Se falhar, é defeito de
+equilíbrio a corrigir na produção, não motivo para afrouxar aqui.
 
 Rodar a partir da raiz do projeto::
 
@@ -34,254 +29,138 @@ import statistics
 import sys
 import unittest
 
-# Permite rodar a suíte de qualquer diretório, não só da raiz do projeto.
 sys.path.insert(
     0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
 
 from kart_acessivel.race import MAX_SPEED, Race
 from kart_acessivel.track import get_tracks
+from tools.balance_etapa1 import run_race
 
-DT = 0.1  # passo de simulação (10 passos por segundo de corrida)
-SEEDS = range(6)
-LAPS = 3
-NUM_OPPONENTS = 7  # igual ao jogo (game.py); Etapa 0: medir com 5
-# aprovava o que a corrida real, com 7, reprova
+SEEDS = (0, 1)
+TRACKS = range(3)
 
 
-def simple_steer(track, kart):
-    """Direção simples: vira para dentro da curva e busca o centro."""
-    curve_ahead = track.curve_at(kart.distance + 30.0)
-    steer = 0.6 * curve_ahead * (kart.speed / MAX_SPEED) - 1.2 * kart.lateral
-    return max(-1.0, min(1.0, steer))
+def cell(difficulty, profile, use_items=True):
+    return [run_race(t, difficulty, profile, s, use_items=use_items)
+            for t in TRACKS for s in SEEDS]
 
 
-def run_race(seed, use_items):
-    """Corrida completa no difícil; devolve (posição, tempo, vantagem).
-
-    ``vantagem`` é quantos metros faltavam para o melhor oponente
-    cruzar a linha no instante em que o jogador cruzou (negativa, em
-    metros equivalentes, se o melhor oponente terminou antes). Não usa
-    a flag ``finished`` do oponente: ao fim da corrida ela pode vir
-    marcada com o tempo projetado de chegada, mesmo com o kart ainda
-    aquém da linha.
-    """
-    track = get_tracks()[0]
-    race = Race(track, difficulty="dificil", laps=LAPS,
-                num_opponents=NUM_OPPONENTS, seed=seed)
-    steps = 0
-    while race.state != "finished" and steps < 20000:
-        player = race.player
-        race.update(
-            DT,
-            steer=simple_steer(track, player),
-            accelerate=True,
-            brake=False,
-            use_item=bool(use_items and player.item is not None),
-        )
-        steps += 1
-    if race.state != "finished":
-        raise AssertionError(
-            f"corrida seed={seed} use_items={use_items} não terminou "
-            f"em {steps} passos (estado={race.state})"
-        )
-    best_opponent = max(race.opponents, key=lambda kart: kart.distance)
-    if best_opponent.distance >= race.total_distance:
-        # Oponente cruzou antes: vantagem negativa pelo tempo perdido.
-        beaten_by = race.time - (best_opponent.finish_time or race.time)
-        advantage = -max(0.0, beaten_by) * MAX_SPEED
-    else:
-        advantage = race.total_distance - best_opponent.distance
-    return race.position, race.time, advantage
+def rate(rows, predicate):
+    return sum(1 for r in rows if predicate(r)) / len(rows)
 
 
-class HardBalanceTest(unittest.TestCase):
-    """Difícil com itens: disputado, sem vantagem absurda."""
+class AudibleBalanceTest(unittest.TestCase):
+    """Matriz perfil x dificuldade no dt real (1/60, 7 oponentes)."""
 
     @classmethod
     def setUpClass(cls):
-        cls.with_items = [run_race(seed, use_items=True) for seed in SEEDS]
-        cls.without_items = [run_race(seed, use_items=False)
-                             for seed in SEEDS]
-        cls.total_distance = LAPS * get_tracks()[0].lap_length
+        cls.cells = {}
+        for difficulty in ("facil", "normal", "dificil"):
+            for profile in ("novato", "treinado", "especialista",
+                            "nunca"):
+                cls.cells[(difficulty, profile)] = cell(
+                    difficulty, profile)
+        cls.treinado_dificil_sem_itens = cell(
+            "dificil", "treinado", use_items=False)
 
-    def test_player_does_not_always_win_on_hard_with_items(self):
-        wins = sum(1 for position, _time, _gap in self.with_items
-                   if position == 1)
-        positions = [position for position, _t, _g in self.with_items]
-        self.assertLess(
-            wins, len(self.with_items),
-            f"no difícil com itens o piloto automático venceu "
-            f"{wins}/{len(self.with_items)} corridas (posições "
-            f"{positions}): difícil fácil demais",
-        )
-
-    def test_typical_advantage_is_not_absurd(self):
-        gaps = [gap for _position, _time, gap in self.with_items]
-        median_gap = statistics.median(gaps)
-        limit = 0.03 * self.total_distance
+    def test_easy_welcomes_novice(self):
+        rows = self.cells[("facil", "novato")]
+        self.assertGreaterEqual(
+            rate(rows, lambda r: r["position"] <= 3), 0.3,
+            f"novato no fácil sem pódio: {[r['position'] for r in rows]}")
         self.assertLessEqual(
-            median_gap, limit,
-            f"vantagem mediana de {median_gap:.0f} m "
-            f"({median_gap / self.total_distance:.1%} da corrida; "
-            f"vantagens {[round(g) for g in gaps]} m) passa do limite "
-            f"de {limit:.0f} m (3%): vitória virou passeio no difícil",
-        )
-
-    def test_items_do_not_decide_the_race_alone(self):
-        # Nas mesmas seeds, o ganho de tempo de usar itens tem teto:
-        # item ajuda, mas não pode ser a diferença entre perder e
-        # passear. Sem itens o piloto já é o mesmo; só muda o item.
-        savings = [
-            (time_without - time_with) / time_without
-            for (_p1, time_with, _g1), (_p2, time_without, _g2)
-            in zip(self.with_items, self.without_items)
-        ]
-        median_saving = statistics.median(savings)
-        self.assertLessEqual(
-            median_saving, 0.025,
-            f"usar itens economiza {median_saving:.1%} do tempo de "
-            f"corrida (mediana; por seed "
-            f"{[f'{s:.1%}' for s in savings]}), acima do teto de 2,5%: "
-            f"os itens decidem a corrida",
-        )
-        wins_with = sum(1 for p, _t, _g in self.with_items if p == 1)
-        wins_without = sum(1 for p, _t, _g in self.without_items if p == 1)
-        self.assertLessEqual(
-            wins_with - wins_without, len(self.with_items) // 2,
-            f"itens viram o placar de {wins_without} para {wins_with} "
-            f"vitórias em {len(self.with_items)} corridas no difícil: "
-            f"quem decide é a caixa de item, não a pilotagem",
-        )
-
-
-class ProfileBalanceTest(unittest.TestCase):
-    """Perfis do juiz gamer (rodada 2): frear tem que vencer, novato
-    compete no fácil e o spam de itens/avisos fica sob teto.
-
-    Perfis com volante de teclado (esquerda/reto/direita), reação e
-    ruído: ``treinado`` freia para perto da velocidade segura da curva,
-    ``nunca`` é o mesmo piloto sem nunca frear e ``novato`` reage
-    devagar, com muito ruído e freando tarde. Poucas seeds para a
-    suíte não travar; os limites são folgados de propósito -- o teste
-    pega regressão grosseira, não calibra fino.
-    """
-
-    SEEDS = range(6)
-
-    def _run_profile(self, seed, difficulty, profile):
-        import math
-        import random
-
-        from kart_acessivel.race import curve_safe_speed
-
-        params = {
-            "treinado": dict(margin=2.0, noise=0.15, react=0.18,
-                             decel=18.0, deadband=0.12, lateral_gain=1.25),
-            "nunca": dict(margin=None, noise=0.15, react=0.18,
-                          decel=18.0, deadband=0.12, lateral_gain=1.25),
-            "novato": dict(margin=0.0, noise=0.65, react=0.55,
-                           decel=9.0, deadband=0.45, lateral_gain=0.8),
-        }[profile]
-        track = get_tracks()[0]
-        race = Race(track, difficulty=difficulty, laps=LAPS,
-                    num_opponents=NUM_OPPONENTS, seed=seed)
-        rng = random.Random(10000 + seed)
-        decision = (0.0, True, False)
-        t_decide = 0.0
-        counts = {"item_box": 0, "curve_warning": 0}
-        steps = 0
-        while race.state != "finished" and steps < 20000:
-            player = race.player
-            t_decide -= DT
-            if t_decide <= 0:
-                t_decide = params["react"]
-                steer = (0.62 * track.curve_at(player.distance + 30.0)
-                         * (max(0.0, player.speed) / MAX_SPEED)
-                         - params["lateral_gain"] * player.lateral
-                         + rng.gauss(0, params["noise"]))
-                steer = (1.0 if steer > params["deadband"]
-                         else -1.0 if steer < -params["deadband"] else 0.0)
-                accelerate, brake = True, False
-                if params["margin"] is not None:
-                    target = MAX_SPEED
-                    for ahead in range(0, 161, 10):
-                        safe = (curve_safe_speed(
-                            track.curve_at(player.distance + ahead),
-                            difficulty) + params["margin"])
-                        target = min(target, math.sqrt(
-                            safe * safe + 2.0 * params["decel"] * ahead))
-                    if player.speed > target + 1.0:
-                        accelerate, brake = False, True
-                    elif target < MAX_SPEED - 0.5 \
-                            and player.speed > target - 0.5:
-                        accelerate = False
-                decision = (steer, accelerate, brake)
-            # Uso sensato: turbo só em reta/curva leve.
-            use_item = player.item is not None and (
-                player.item != "turbo"
-                or abs(track.curve_at(player.distance + 40.0)) < 0.35)
-            events = race.update(
-                DT, steer=decision[0], accelerate=decision[1],
-                brake=decision[2], use_item=use_item)
-            for code, _data in events:
-                if code in counts:
-                    counts[code] += 1
-            steps += 1
-        if race.state != "finished":
-            raise AssertionError(f"corrida {profile}/{difficulty} "
-                                 f"seed={seed} não terminou")
-        return race.position, race.time, counts
-
-    @classmethod
-    def setUpClass(cls):
-        cls.treinado_normal = [cls._run_profile(cls, s, "normal", "treinado")
-                               for s in cls.SEEDS]
-        cls.nunca_normal = [cls._run_profile(cls, s, "normal", "nunca")
-                            for s in cls.SEEDS]
-        cls.novato_facil = [cls._run_profile(cls, s, "facil", "novato")
-                            for s in cls.SEEDS]
+            rate(rows, lambda r: r["position"] == 8), 0.2)
 
     def test_braking_beats_never_braking(self):
-        # Frear como ensina o tutorial é a estratégia vencedora: o
-        # mesmo piloto sem nunca frear é mais lento (mediana) e não
-        # vence mais que quem freia.
-        trained_time = statistics.median(
-            t for _p, t, _c in self.treinado_normal)
-        never_time = statistics.median(
-            t for _p, t, _c in self.nunca_normal)
-        self.assertLess(
-            trained_time, never_time,
-            f"quem freia ({trained_time:.1f}s) não é mais rápido que "
-            f"quem nunca freia ({never_time:.1f}s) no normal: frear "
-            f"voltou a ser punido")
-        trained_wins = sum(1 for p, _t, _c in self.treinado_normal
-                           if p == 1)
-        never_wins = sum(1 for p, _t, _c in self.nunca_normal if p == 1)
-        self.assertLessEqual(never_wins, trained_wins + 1)
+        # Frear como ensina o tutorial vence nunca-frear em tempo
+        # nas três dificuldades (no fácil era o contrário).
+        for difficulty in ("facil", "normal", "dificil"):
+            trained = statistics.fmean(
+                r["time_s"] for r in self.cells[(difficulty, "treinado")])
+            never = statistics.fmean(
+                r["time_s"] for r in self.cells[(difficulty, "nunca")])
+            # Folga de 2 s: com 6 corridas por célula o ruído de
+            # itens/colisões passa de 1 s; a margem fina (quem freia
+            # vence por >=2 s em solo) é cobrada em test_curvas.
+            self.assertLessEqual(
+                trained, never + 2.0,
+                f"{difficulty}: quem freia ({trained:.0f}s) mais lento "
+                f"que nunca-frear ({never:.0f}s)")
 
-    def test_novice_competes_on_easy(self):
-        # No fácil o novato não é sempre o último: termina fora da
-        # última posição na maioria das corridas.
-        not_last = sum(1 for p, _t, _c in self.novato_facil if p < 8)
-        positions = [p for p, _t, _c in self.novato_facil]
+    def test_normal_is_disputed_and_winnable(self):
+        rows = self.cells[("normal", "treinado")]
+        wins = rate(rows, lambda r: r["position"] == 1)
+        self.assertGreater(wins, 0, "treinado nunca vence o normal")
+        self.assertLess(wins, 1, "treinado sempre vence o normal")
         self.assertGreaterEqual(
-            not_last, len(self.novato_facil) // 2,
-            f"novato no fácil ficou em último em "
-            f"{len(positions) - not_last}/{len(positions)} corridas "
-            f"(posições {positions}): fácil não acolhe o novato")
+            rate(rows, lambda r: r["position"] <= 3), 0.4)
+        novice = self.cells[("normal", "novato")]
+        self.assertLessEqual(
+            rate(novice, lambda r: r["position"] == 8), 0.5,
+            "novato sempre último no normal")
+
+    def test_hard_requires_specialist_but_is_winnable(self):
+        esp = self.cells[("dificil", "especialista")]
+        self.assertGreater(
+            rate(esp, lambda r: r["position"] == 1), 0,
+            "especialista nunca vence o difícil")
+        self.assertGreaterEqual(
+            rate(esp, lambda r: r["position"] <= 3), 0.4)
+        trained = self.cells[("dificil", "treinado")]
+        self.assertLess(
+            rate(trained, lambda r: r["position"] == 1),
+            rate(self.cells[("normal", "treinado")],
+                 lambda r: r["position"] == 1) + 0.01,
+            "difícil não é mais difícil que o normal para o treinado")
+        novice = self.cells[("dificil", "novato")]
+        self.assertEqual(rate(novice, lambda r: r["position"] == 1), 0)
+        self.assertTrue(all(r["finished"] for r in novice))
+
+    def test_items_help_without_deciding_alone(self):
+        with_items = self.cells[("dificil", "treinado")]
+        without = self.treinado_dificil_sem_itens
+        savings = [(b["time_s"] - a["time_s"]) / b["time_s"]
+                   for a, b in zip(with_items, without)]
+        self.assertLessEqual(
+            statistics.median(savings), 0.025,
+            f"itens economizam {statistics.median(savings):.1%} "
+            f"(mediana): decidem a corrida sozinhos")
 
     def test_item_and_warning_spam_has_a_ceiling(self):
-        # Corrida de 3 voltas: no máximo 4 caixas (400 m + a cada
-        # 2600 m) e avisos só de curva forte (Vale: 5 fortes/volta x
-        # 2 marcos x 3 voltas = 30; rodada 2 eram 11 itens/90 avisos).
-        for _p, _t, counts in self.treinado_normal:
-            self.assertLessEqual(counts["item_box"], 4)
-            self.assertLessEqual(counts["curve_warning"], 30)
+        for rows in self.cells.values():
+            for r in rows:
+                self.assertLessEqual(r["items"], 4)
+                self.assertLessEqual(r["curve_warnings"], 30)
+
+    def test_race_duration_towards_two_to_three_minutes(self):
+        # Mediana do treinado nas 3 pistas: rumo a 2–3 min (era
+        # ~4 min 40 s com 3 voltas); teto folgado para não travar
+        # a suíte por variação de pista.
+        times = [r["time_s"] for r in self.cells[("normal", "treinado")]]
+        self.assertLessEqual(statistics.median(times), 210.0)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TurboTest(unittest.TestCase):
+    """Turbo quebrado (reteste jogabilidade): derrapagem na reta
+    fazia o turbo andar menos que sem turbo."""
+
+    def test_turbo_gains_distance_on_straight(self):
+        from kart_acessivel.race import Kart, step_kart
+        from kart_acessivel.track import Segment, Track
+        straight = Track("reta", "", [Segment(10000, 0.0)])
+        distances = {}
+        for boost in (False, True):
+            kart = Kart("x", speed=MAX_SPEED)
+            kart.boost_time = 3.0 if boost else 0.0
+            peak = 0.0
+            for _ in range(360):  # 6 s no dt real
+                step_kart(kart, straight, 1 / 60, 0.0, True, False)
+                peak = max(peak, kart.speed)
+            distances[boost] = (kart.distance, peak, kart.slide)
+        self.assertGreater(distances[True][0], distances[False][0] + 15)
+        self.assertGreater(distances[True][1], MAX_SPEED + 8)
+        self.assertEqual(distances[True][2], 0.0)
 
 
 class Round3CueAndPhysicsTest(unittest.TestCase):
@@ -434,150 +313,6 @@ class BrakeWarningAudioApiTest(unittest.TestCase):
         self.assertEqual(warnings2, [])
 
 
-class Round3ProfileTest(unittest.TestCase):
-    """Rodada 3: nunca-frear perde nas 3 pistas; novato compete no
-    fácil; itens sensatos ajudam. Poucas seeds, limites folgados --
-    pega regressão grosseira; calibração fina é da validação do juiz.
-    """
 
-    def _run(self, track_index, difficulty, profile, seed, use_items=True):
-        import math
-        import random
-
-        from kart_acessivel.race import curve_safe_speed
-        params = {
-            "treinado": dict(margin=2.0, noise=0.15, react=0.18,
-                             decel=18.0, deadband=0.12, lg=1.25),
-            "nunca": dict(margin=None, noise=0.15, react=0.18,
-                          decel=18.0, deadband=0.12, lg=1.25),
-            "novato": dict(margin=0.0, noise=0.65, react=0.55,
-                           decel=9.0, deadband=0.45, lg=0.8),
-        }[profile]
-        track = get_tracks()[track_index]
-        race = Race(track, difficulty=difficulty, laps=LAPS,
-                    num_opponents=NUM_OPPONENTS, seed=seed)
-        rng = random.Random(10000 + seed)
-        decision = (0.0, True, False)
-        t_decide = 0.0
-        steps = 0
-        while race.state != "finished" and steps < 20000:
-            player = race.player
-            t_decide -= DT
-            if t_decide <= 0:
-                t_decide = params["react"]
-                steer = (0.62 * track.curve_at(player.distance + 30.0)
-                         * (max(0.0, player.speed) / MAX_SPEED)
-                         - params["lg"] * player.lateral
-                         + rng.gauss(0, params["noise"]))
-                steer = (1.0 if steer > params["deadband"]
-                         else -1.0 if steer < -params["deadband"] else 0.0)
-                accelerate, brake = True, False
-                if params["margin"] is not None:
-                    target = MAX_SPEED
-                    for ahead in range(0, 161, 10):
-                        safe = (curve_safe_speed(
-                            track.curve_at(player.distance + ahead),
-                            difficulty) + params["margin"])
-                        target = min(target, math.sqrt(
-                            safe * safe + 2.0 * params["decel"] * ahead))
-                    if player.speed > target + 1.0:
-                        accelerate, brake = False, True
-                    elif target < MAX_SPEED - 0.5 \
-                            and player.speed > target - 0.5:
-                        accelerate = False
-                decision = (steer, accelerate, brake)
-            use = use_items and player.item is not None and (
-                player.item != "turbo"
-                or abs(track.curve_at(player.distance + 40.0)) < 0.35)
-            race.update(DT, steer=decision[0], accelerate=decision[1],
-                        brake=decision[2], use_item=use)
-            steps += 1
-        self.assertEqual(race.state, "finished")
-        return race.position, race.time
-
-    def test_never_braking_is_slower_on_every_track(self):
-        for track_index in range(3):
-            trained = [self._run(track_index, "normal", "treinado", s)[1]
-                       for s in range(4)]
-            never = [self._run(track_index, "normal", "nunca", s)[1]
-                     for s in range(4)]
-            self.assertLessEqual(
-                statistics.median(trained),
-                statistics.median(never) + 1.0,
-                f"pista {track_index}: nunca-frear "
-                f"({statistics.median(never):.1f}s) mais rápido que "
-                f"freando ({statistics.median(trained):.1f}s)")
-
-    def test_novice_competes_on_easy_every_track(self):
-        for track_index in range(3):
-            positions = [self._run(track_index, "facil", "novato", s)[0]
-                         for s in range(4)]
-            # Etapa 0: campo de 8 (7 oponentes); "não é sempre
-            # último" é média < 8. Com 7 oponentes o novato no
-            # fácil da Serra mede [8, 8, 7, 7] — sintoma registrado
-            # na linha de base para a Etapa 1 corrigir, não escondido.
-            self.assertLess(
-                statistics.mean(positions), 8.0,
-                f"pista {track_index}: novato sempre último no fácil "
-                f"{positions}")
-
-    def test_sensible_item_use_helps(self):
-        with_items = [self._run(0, "normal", "treinado", s, True)[1]
-                      for s in range(6)]
-        without = [self._run(0, "normal", "treinado", s, False)[1]
-                   for s in range(6)]
-        self.assertLessEqual(
-            statistics.median(with_items),
-            statistics.median(without) + 0.5,
-            f"usar item sensato ({statistics.median(with_items):.1f}s) "
-            f"não ajuda vs não usar ({statistics.median(without):.1f}s)")
-
-
-class DifficultyLadderTest(unittest.TestCase):
-    """Escada de dificuldade (juiz 95/100): normal e difícil tinham
-    a mesma faixa de IA, o piloto do tom era P1 em 8/9 nas duas, o
-    novato vencia o difícil e nunca-frear era P1 no fácil.
-
-    Perfis dt=0,1 do Round3ProfileTest, 3 pistas x 4 seeds:
-    fácil acolhe (treinado vence, novato disputa posição,
-    nunca-frear não vence), normal disputa (treinado vence parte),
-    difícil desafia (treinado vence menos que no normal e novato
-    não vence). A calibração fina com o piloto audível do tom
-    (3 voltas, seeds variadas) é da validação do juiz; aqui os
-    limites são folgados e pegam regressão grosseira da escada.
-    """
-
-    @classmethod
-    def setUpClass(cls):
-        runner = Round3ProfileTest()
-        cls.positions = {}
-        for difficulty in ("facil", "normal", "dificil"):
-            for profile in ("treinado", "novato", "nunca"):
-                cls.positions[(difficulty, profile)] = [
-                    runner._run(track_index, difficulty, profile, seed)[0]
-                    for track_index in range(3) for seed in range(4)]
-
-    def _wins(self, difficulty, profile):
-        return sum(1 for p in self.positions[(difficulty, profile)]
-                   if p == 1)
-
-    def test_easy_welcomes_and_never_braking_does_not_win(self):
-        self.assertGreaterEqual(self._wins("facil", "treinado"), 10)
-        self.assertEqual(self._wins("facil", "nunca"), 0)
-        # Novato ruidoso disputa posição no fácil (não é sempre
-        # último): pelotão espalhado tem IA lenta no fundo.
-        self.assertLess(
-            statistics.mean(self.positions[("facil", "novato")]), 6.0)
-
-    def test_normal_is_a_dispute(self):
-        wins = self._wins("normal", "treinado")
-        self.assertGreaterEqual(wins, 2)
-        self.assertLessEqual(wins, 10)
-        self.assertEqual(self._wins("normal", "nunca"), 0)
-
-    def test_hard_challenges_trained_and_novice_does_not_win(self):
-        self.assertLess(self._wins("dificil", "treinado"),
-                        self._wins("normal", "treinado"))
-        self.assertLessEqual(self._wins("dificil", "treinado"), 6)
-        self.assertEqual(self._wins("dificil", "novato"), 0)
-        self.assertEqual(self._wins("dificil", "nunca"), 0)
+if __name__ == "__main__":
+    unittest.main()

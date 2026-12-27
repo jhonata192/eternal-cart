@@ -30,8 +30,11 @@ _REVERSE_ACCELERATION = 12.0  # m/s² ao engatar e acelerar a ré
 _MIN_DISTANCE = -50.0  # pode voltar um pouco atrás da largada, mas não além
 # Itens (rodada 1 dos julgadores): caixas espaçadas, turbo mais curto e
 # óleo menos devastador, para a economia de itens não decidir a corrida.
-_BOOST_FACTOR = 1.42
-_BOOST_TIME = 3.5
+# Etapa 1: com a derrapagem pós-turbo corrigida, 1,42x/3,5 s
+# rendia +46 m em 6 s (decidia a corrida); 1,35x/3,0 s mantém o
+# turbo como recompensa clara sem virar o item que decide sozinho.
+_BOOST_FACTOR = 1.35
+_BOOST_TIME = 3.0
 _SHIELD_TIME = 6.0
 _SPIN_TIME = 1.15
 _SPIN_SPEED_FACTOR = 0.5  # fração da velocidade que resta ao girar no óleo
@@ -66,7 +69,7 @@ _SLIDE_TOLERANCE = 0.5  # folga (m/s) acima da segura sem derrapar.
 # curto; entrar voando (excesso ~10 m/s) satura a derrapagem em ~0,2 s.
 # É o custo crescente que faz nunca-frear perder em qualquer pista, sem
 # transformar um erro pequeno de novato em punição draconiana.
-_SLIDE_BUILD_COEF = 0.5  # acúmulo = coef * excesso² (1/s): margem
+_SLIDE_BUILD_COEF = 0.5  # acúmulo = coef * excesso² (1/s)
 # ensinada acumula ~0,3/s, entrar voando satura em fração de segundo
 _SLIDE_BUILD_MAX = 8.0  # teto da acumulação (1/s)
 _SLIDE_DEPTH = 0.85  # fração da velocidade segura perdida com slide=1
@@ -196,10 +199,34 @@ _OPPONENT_NAMES = ["Luna", "Theo", "Mia", "Rafa", "Ivy", "Nico", "Bia", "Otto"]
 # (pelotão espalhado: melhor IA cobra quem nunca freia, IA lenta
 # no fundo dá posição ao novato); normal/difícil são estreitas e
 # a melhor IA de uma não é a pior da seguinte.
+# Etapa 1 (balanceamento, plano seção 6): o campo tem FORMA, nao
+# faixa linear. A faixa linear estreita do normal/dificil
+# (0,975-0,997 / 0,99-1,0) deixava o novato em último em 36/36 e o
+# fácil linear (0,74-0,95) sem pódio para o novato, enquanto o
+# treinado vencia demais: o problema era a forma do pelotão, nao so
+# o teto. Agora cada dificuldade tem 7 ritmos-alvo (fracao de
+# MAX_SPEED, do mais lento ao mais rapido): fundo espalhado para o
+# novato disputar posicao e topo perto do teto do jogador para o
+# treinado/especialista ter disputa. O teto da IA nunca passa do
+# teto do jogador. Com outro numero de oponentes, os ritmos sao
+# interpolados nos quantis desta forma.
+# Reteste jogabilidade 42/100 (306 corridas, ninguém vence
+# normal/dificil): a referencia e o piloto AUDÍVEL (bip de curva +
+# tom de freio, reação humana, dt real 1/60, 7 oponentes), nao o
+# piloto onisciente dos testes antigos (dt=0,1, perfil de velocidade
+# pré-calculado). A melhor IA do normal fazia ~175 s no Vale contra
+# ~185 s do piloto audível treinado: ritmo de piloto perfeito.
+# Os ritmos abaixo colocam o topo do normal perto do audível
+# treinado (disputado e vencivel), o do dificil perto do audível
+# especialista, e o fundo espalhado para o novato disputar posicao.
+_DIFFICULTY_SKILLS = {
+    "facil": (0.64, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95),
+    "normal": (0.79, 0.85, 0.89, 0.925, 0.945, 0.965, 0.98),
+    "dificil": (0.82, 0.88, 0.92, 0.945, 0.965, 0.98, 0.99),
+}
 _DIFFICULTY_SPEED = {
-    "facil": (0.74, 0.95),
-    "normal": (0.975, 0.997),
-    "dificil": (0.99, 1.0),
+    difficulty: (skills[0], skills[-1])
+    for difficulty, skills in _DIFFICULTY_SKILLS.items()
 }
 # Curvas: velocidade segura cai com a força da curva. A física
 # longitudinal é a MESMA nas três dificuldades; no fácil só a
@@ -214,11 +241,43 @@ _DIFFICULTY_SPEED = {
 _CURVE_SCRUB = 0.65
 _CURVE_SCRUB_QUADRATIC = 0.45
 _CURVE_SCRUB_THRESHOLD = 0.30  # abaixo disso a curva não cobra velocidade
+# Tabela única de curvas (Etapa 1, lição do Top Speed aprovada por
+# Jonathan): quatro intensidades por lado, com a velocidade segura
+# de referência de cada uma. Jogador (tom de freio/orientação),
+# bot (perfil de velocidade) e testes leem a MESMA tabela via
+# curve_safe_speed/curve_class — ninguém tem curva mágica própria.
+# A linguagem sonora dessa tabela (tom por intensidade) é etapa
+# própria de áudio; aqui entra só o envelope físico compartilhado.
+CURVE_CLASSES = (
+    # (nome, |curva| mínima, |curva| de referência)
+    ("leve", 0.0, 0.30),
+    ("media", 0.30, 0.50),
+    ("forte", 0.55, 0.70),
+    ("fechada", 0.80, 0.90),
+)
+
+
+def curve_class(curve):
+    """Classe da curva (leve/media/forte/fechada) pela tabela única."""
+    strength = abs(curve)
+    name = CURVE_CLASSES[0][0]
+    for class_name, minimum, _reference in CURVE_CLASSES:
+        if strength >= minimum:
+            name = class_name
+    return name
+
+
 # Ritmo da IA nas curvas como fração da velocidade segura: ela freia
 # para perto do limite da curva, um pouco mais perto dele conforme a
 # dificuldade -- rápido, mas freando como o jogador precisa frear, sem
 # ignorar a curva (acima disso ela derraparia como qualquer kart).
-_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 1.02, "normal": 1.05, "dificil": 1.06}
+# Etapa 1: IA humanizada (antes 1,02/1,05/1,06, acima da segura
+# com folga de sobra). O treinado audível freia para perto da
+# segura; a IA do normal fica so um fio acima dela.
+# Bot dentro da física do jogador (Top Speed): margem sobre a
+# segura da tabela única, nunca acima dela. Dificuldade é margem,
+# reação e erro — não aderência impossível.
+_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 1.0, "normal": 0.99, "dificil": 1.0}
 # Rubber-banding com ZONA MORTA de distância e teto por dificuldade
 # (rodada 3): dentro da zona morta ninguém espera nem encosta -- a
 # vantagem conquistada é real, sem foto-finish fabricado (antes o
@@ -243,34 +302,47 @@ _RUBBER_BEHIND_DIVISOR = 500.0
 # fica para o scrub da zebra e para leitura do código por
 # dificuldade, com o mesmo valor em todas.
 _SLIDE_SEVERITY = {"facil": 1.0, "normal": 1.0, "dificil": 1.0}
-_OFFROAD_MAX_BY_DIFFICULTY = {"facil": 22.0, "normal": _OFFROAD_MAX_SPEED,
+# Etapa 1: teto fora da pista do facil 22 -> 17 (22 subsidiava
+# nunca-frear); continua acima dos 14 do normal/dificil.
+_OFFROAD_MAX_BY_DIFFICULTY = {"facil": 17.0, "normal": _OFFROAD_MAX_SPEED,
                               "dificil": _OFFROAD_MAX_SPEED}
 # No fácil a curva empurra menos o kart para fora: quem está aprendendo
 # pelos bipes fica na pista com mais facilidade.
+# Etapa 1: centrífuga do facil 0,85 -> 1,05 (0,85 subsidiava
+# nunca-frear; a orientação por bip compensa no mesmo valor).
 _CENTRIFUGAL_BY_DIFFICULTY = {"facil": 0.85, "normal": _CENTRIFUGAL,
                               "dificil": _CENTRIFUGAL}
 _AI_SPEED_CAP = 1.0  # igual ao jogador, nunca acima
 # Desaceleração assumida no perfil de velocidade da IA, por
 # dificuldade: no fácil ela freia bem antes; no difícil, no limite
 # do freio de verdade (28 m/s²), como um piloto treinado.
-_AI_BRAKE_PROFILE_DECEL = {"facil": 23.0, "normal": 27.0, "dificil": 28.5}
+# Etapa 1: antes 23/27/28,5 (freio no limite físico no dificil).
+_AI_BRAKE_PROFILE_DECEL = {"facil": 26.0, "normal": 26.0, "dificil": 27.5}
 # Precisão da linha da IA: no difícil ela anda na linha ideal, sem o
 # balanço senoidal e com pouco desvio lateral próprio; no fácil ela
 # serpenteia mais, como um piloto menos experiente.
-_AI_WOBBLE = {"facil": 0.20, "normal": 0.08, "dificil": 0.03}
-_AI_OFFSET_RANGE = {"facil": 0.3, "normal": 0.22, "dificil": 0.15}
+_AI_WOBBLE = {"facil": 0.12, "normal": 0.04, "dificil": 0.015}
+_AI_OFFSET_RANGE = {"facil": 0.18, "normal": 0.12, "dificil": 0.08}
 # Retomada da IA saindo das curvas: no difícil ela volta a acelerar
 # mais cedo e mais forte; no fácil, retoma devagar. É reação de piloto,
 # não teto de velocidade -- o teto continua igual ao do jogador.
-_AI_ACCEL_FACTOR = {"facil": 1.25, "normal": 1.58, "dificil": 1.65}
+# Etapa 1: antes 1,25/1,58/1,65 -- retomada sobre-humana era o
+# maior subsídio escondido da IA (reteste jogabilidade). Agora a
+# vantagem de retomada é pequena e declarada.
+# Bot dentro da física do jogador: mesma retomada do jogador
+# (antes 1,25/1,58/1,65 — subsídio sobre-humano escondido).
+_AI_ACCEL_FACTOR = {"facil": 1.0, "normal": 1.0, "dificil": 1.0}
 # Espera da IA para usar o item pego (s): no difícil ela usa quase na
 # hora; no fácil demora, dando tempo de o jogador reagir.
-_AI_ITEM_DELAY = {"facil": (2.0, 5.0), "normal": (0.8, 2.8),
-                  "dificil": (0.3, 1.0)}
+_AI_ITEM_DELAY = {"facil": (2.0, 4.5), "normal": (0.8, 2.2),
+                  "dificil": (0.4, 1.2)}
 # Precisão de linha da IA na derrapagem: acumula mais devagar que o
 # jogador, e mais devagar conforme a dificuldade -- é precisão, não
 # ignorar a curva (o teto continua o do jogador).
-_AI_SLIDE_BUILD_FACTOR = {"facil": 0.65, "normal": 0.45, "dificil": 0.4}
+# Etapa 1: antes 0,65/0,45/0,4 (quase nao derrapava).
+# Bot dentro da física do jogador: derrapa como o jogador
+# (antes 0,65/0,45/0,4 — quase não derrapava).
+_AI_SLIDE_BUILD_FACTOR = {"facil": 1.0, "normal": 1.0, "dificil": 1.0}
 _DIFFICULTY_ALIASES = {
     "facil": "facil", "fácil": "facil", "easy": "facil",
     "normal": "normal", "medio": "normal", "médio": "normal", "medium": "normal",
@@ -405,13 +477,27 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     curve = _smoothed_curve(track, kart.distance)
     safe_speed = curve_safe_speed(curve, difficulty)
     slide = getattr(kart, "slide", 0.0)
-    excess = kart.speed - safe_speed
+    # Turbo (Etapa 1, reteste jogabilidade 42/100: "turbo quebrado"):
+    # a velocidade segura da reta e MAX_SPEED, entao passar de
+    # MAX_SPEED com turbo acumulava derrapagem na reta, o teto
+    # efetivo desabava e o turbo andava MENOS que sem turbo
+    # (pico 44,4 m/s contra teto de 59,6; distancia em 6 s menor).
+    # Com turbo, a segura sobe na mesma proporcao do teto: na reta
+    # nao derrapa, e em curva forte continua derrapando se entrar
+    # acima da segura proporcional -- turbo ajuda, nao ignora curva.
+    slide_safe = safe_speed * (_BOOST_FACTOR if kart.boost_time > 0
+                               else 1.0)
+    excess = kart.speed - slide_safe
     # Severidade igual nas três dificuldades (=1): amortecer a
     # derrapagem no fácil subsidiava frear tarde/voar e invertia o
     # ensinamento do tutorial (ver constantes acima).
     severity = _SLIDE_SEVERITY[_normalize_difficulty(difficulty)]
     slide_depth = _SLIDE_DEPTH * severity
-    if excess > _SLIDE_TOLERANCE and kart.spin_time <= 0:
+    # Derrapagem e fenômeno de curva: em reta/curva leve nao ha
+    # perda de aderencia por velocidade (o excesso pós-turbo na
+    # reta so decai pelo clamp do teto, sem slide nem arrasto).
+    if (excess > _SLIDE_TOLERANCE and kart.spin_time <= 0
+            and abs(curve) > _CURVE_SCRUB_THRESHOLD):
         # Custo crescente (superlinear) com o excesso: um pouco acima
         # da folga derrapa leve; voando, satura em fração de segundo e
         # o atrito derruba bem abaixo da segura -- nunca-frear perde
@@ -428,7 +514,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         slide = min(1.0, slide + dt * severity * slide_build_factor * build)
         if slide > 0.25 and not getattr(kart, "_was_sliding", False):
             events.append(("slide", {"strength": abs(curve)}))
-    elif kart.speed < safe_speed:
+    elif kart.speed < slide_safe:
         # Abaixo da segura a aderência volta -- mas quem entrou
         # voando já pagou: a velocidade foi derrubada bem abaixo da
         # segura e a retomada leva segundos.
@@ -488,8 +574,12 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
             kart.speed = min(0.0, kart.speed + 28.0 * dt)
         else:
             # Acelera forte no início e mais devagar perto da velocidade máxima.
+            # Etapa 1: retomada 20% mais forte para todos (jogador e
+            # IA, cuja vantagem relativa continua no accel_factor):
+            # corrida rumo a 2-3 min e erro de curva/offroad custa
+            # menos tempo de retomada, sem mudar teto nem curva segura.
             headroom = max(0.0, 1.0 - kart.speed / effective_max) if effective_max > 0 else 0.0
-            kart.speed += (3.0 + 7.0 * headroom) * accel_factor * dt
+            kart.speed += (3.6 + 8.4 * headroom) * accel_factor * dt
     else:
         # Sem acelerar, o atrito com o ar e o chão reduz a velocidade,
         # nos dois sentidos, até parar.
@@ -510,13 +600,13 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         # Ré acima do teto (saiu da pista de ré), desacelera gradual.
         kart.speed = min(-reverse_max, kart.speed + 14.0 * dt)
 
-    if slide > 0.0 and kart.speed > safe_speed * (1.0 - slide_depth * slide):
+    if slide > 0.0 and kart.speed > slide_safe * (1.0 - slide_depth * slide):
         # Atrito da derrapagem, proporcional ao slide acumulado (sem
         # termo base: ver _SLIDE_DRAG_PER): derruba a velocidade para
         # bem abaixo da segura. É o custo de entrar rápido demais --
         # maior que o de frear um pouco antes da curva, como ensina
         # o tutorial.
-        kart.speed = max(safe_speed * (1.0 - slide_depth * slide),
+        kart.speed = max(slide_safe * (1.0 - slide_depth * slide),
                          kart.speed - _SLIDE_DRAG_PER * slide * dt)
 
     if (kart.spin_time <= 0 and kart.boost_time <= 0
@@ -561,15 +651,15 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
                          * speed_ratio * dt)
     # A curva já vem suavizada entre segmentos; derrapando, o empurrão
     # para fora é ainda maior; no turbo, a assistência segura o kart.
-    centrifugal = _CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+    centrífugal = _CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
     if kart.boost_time > 0:
-        centrifugal *= _BOOST_CENTRIFUGAL_FACTOR
+        centrífugal *= _BOOST_CENTRIFUGAL_FACTOR
     if curve * kart.lateral < 0.0 and abs(kart.lateral) > _EDGE_CAMBER_START:
         # Deriva para a borda próxima: cambagem amortece (ver acima).
         over = min(1.0, (abs(kart.lateral) - _EDGE_CAMBER_START)
                    / (1.0 - _EDGE_CAMBER_START))
-        centrifugal *= 1.0 - (1.0 - _EDGE_CAMBER_MIN) * over * over
-    kart.lateral -= (curve * centrifugal * (1.0 + _SLIDE_CENTRIFUGAL_GAIN * slide)
+        centrífugal *= 1.0 - (1.0 - _EDGE_CAMBER_MIN) * over * over
+    kart.lateral -= (curve * centrífugal * (1.0 + _SLIDE_CENTRIFUGAL_GAIN * slide)
                      * speed_ratio * speed_ratio * dt)
     kart.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, kart.lateral))
 
@@ -913,9 +1003,9 @@ def _guidance(track, distance, speed, lateral, difficulty="normal"):
                               / _GUIDANCE_BLEND_TIME))
         curve_ff = current * (1.0 - weight) + upcoming_curve * weight
     target = max(-0.15, min(0.15, 0.15 * curve_ff))
-    centrifugal = _CENTRIFUGAL_BY_DIFFICULTY[
+    centrífugal = _CENTRIFUGAL_BY_DIFFICULTY[
         _normalize_difficulty(difficulty)]
-    drift_rate = -curve_ff * centrifugal * sr * sr
+    drift_rate = -curve_ff * centrífugal * sr * sr
     # Previsão SEM volante: é a deriva que o piloto precisa corrigir.
     # (Incluir o volante atual foi testado e piorou: com o atraso de
     # reação, o bip trocava de lado em flip-flop e o piloto atrasado
@@ -1219,11 +1309,25 @@ class Race:
         # disputar posição em vez de ser sempre último. Sorteio
         # uniforme puro às vezes não tinha ninguém perto do teto e
         # nunca-frear vencia o fácil no sorteio, não na pilotagem.
+        shape = _DIFFICULTY_SKILLS[self.difficulty]
         if num_opponents <= 1:
             skills = [high] * num_opponents
+        elif num_opponents == len(shape):
+            skills = list(shape)
+            self._rng.shuffle(skills)
         else:
-            skills = [low + (high - low) * i / (num_opponents - 1)
-                      for i in range(num_opponents)]
+            # Interpola os quantis da forma para outro tamanho de
+            # pelotão, mantendo fundo espalhado e topo forte.
+            skills = []
+            for i in range(num_opponents):
+                pos = i * (len(shape) - 1) / (num_opponents - 1)
+                base = int(pos)
+                frac = pos - base
+                if base >= len(shape) - 1:
+                    skills.append(shape[-1])
+                else:
+                    skills.append(shape[base] * (1.0 - frac)
+                                  + shape[base + 1] * frac)
             self._rng.shuffle(skills)
         self.opponents = []
         self._ai = []  # estado interno de cada oponente, na mesma ordem

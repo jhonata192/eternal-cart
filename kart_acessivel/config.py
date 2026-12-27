@@ -117,7 +117,11 @@ class Settings:
     voice_volume: float = 1.0
     fx_volume: float = 1.0
     speech_rate: int = 180
-    laps: int = 3
+    # Etapa 1: padrao de 2 voltas (corrida rumo a 2-3 min; com 3
+    # voltas a corrida mediana passava de 4 min 30 s). Quem ja
+    # salvou outra preferencia mantem a sua; o menu continua
+    # permitindo ajustar de 1 a 10 voltas.
+    laps: int = 2
     difficulty: str = "normal"
     track_index: int = 0
     keys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_KEYS))
@@ -147,7 +151,7 @@ class Settings:
                 )
             )
         )
-        self.laps = int(round(_clamp_number(self.laps, _MIN_LAPS, _MAX_LAPS, 3)))
+        self.laps = int(round(_clamp_number(self.laps, _MIN_LAPS, _MAX_LAPS, 2)))
 
         difficulty = str(self.difficulty).strip().lower() if self.difficulty else ""
         self.difficulty = difficulty if difficulty in DIFFICULTIES else "normal"

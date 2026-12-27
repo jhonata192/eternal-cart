@@ -74,11 +74,13 @@ python3 -m unittest discover -s tests -p "test_speech_queue.py" -v
   escolha (desligada = nenhuma fala de menu; ligada = menu anunciado)
   e o smoke de frames (`--smoke`) entrando na corrida e saindo com 0.
   A voz é um gravador falso: nenhum teste fala de verdade.
-- `test_balance.py` — equilíbrio no difícil: corridas completas
-  determinísticas (6 seeds, 3 voltas, piloto automático simples usando
-  itens) cobrando que o jogador não vença sempre, que a vantagem
-  mediana não passe de 3% da distância total e que os itens não
-  economizem mais de 2,5% do tempo de corrida nas mesmas seeds.
+- `test_balance.py` — equilíbrio da Etapa 1 no jogo real: piloto
+  audível (bip de curva + tom de freio, `tools/balance_etapa1.py`),
+  dt=1/60, 7 oponentes e voltas padrão (2), cobrando as metas por
+  perfil x dificuldade (fácil acolhe o novato e frear vence
+  nunca-frear; normal disputado e vencível; difícil exige
+  especialista), itens sem decidir sozinhos, turbo que realmente
+  ganha distância e duração rumo a 2–3 min.
 - `test_speech_queue.py` — fila de fala e saturação de áudio: teto de
   anúncios pendentes com descarte do mais antigo de menor prioridade,
   ordem por prioridade, coalescência por chave e de repetições

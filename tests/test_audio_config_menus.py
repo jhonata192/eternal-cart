@@ -288,7 +288,7 @@ class SettingsTest(unittest.TestCase):
         })
         self.assertEqual(settings.voice_volume, 1.0)
         self.assertEqual(settings.speech_rate, 180)
-        self.assertEqual(settings.laps, 3)
+        self.assertEqual(settings.laps, 2)  # Etapa 1: padrão 2 voltas
         self.assertEqual(settings.difficulty, "normal")
         self.assertEqual(settings.keys, DEFAULT_KEYS)
         self.assertEqual(Settings.from_dict(None), Settings())

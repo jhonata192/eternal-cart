@@ -320,7 +320,7 @@ class _FbSoundBank:
 
 
 class _FbSettings:
-    def __init__(self, voice_volume=1.0, fx_volume=1.0, speech_rate=180, laps=3,
+    def __init__(self, voice_volume=1.0, fx_volume=1.0, speech_rate=180, laps=2,
                  difficulty="normal", track_index=0, keys=None,
                  server_address="127.0.0.1", server_port=8765, player_name="Jogador",
                  accessibility_enabled=None):
