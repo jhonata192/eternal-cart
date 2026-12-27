@@ -2074,9 +2074,15 @@ class StudioRejudgment80Test(unittest.TestCase):
         for bucket in bank._POSITIONAL_ENGINE_BUCKETS:
             for factor in (1.05, 1.20, 3.15, 3.45):
                 key = (ENGINE_REAL_FILE, factor, bucket, 0)
-                self.assertIn(key, bank._engine_pcm_cache)
                 if abs(bucket) == 12:
+                    self.assertIn(key, bank._engine_pcm_cache)
                     self.assertIn(key, bank._pinned_engine_keys)
+                elif bank._positional_key_pinned(key):
+                    self.assertIn(key, bank._engine_pcm_cache)
+                else:
+                    # Etapa 2C: longe nao-fixado deriva da ancora.
+                    self.assertIsNotNone(
+                        bank._derive_engine_pcm(key))
             for factor in bank._POSITIONAL_REVERSE_FACTORS:
                 key = (ENGINE_REVERSE_FILE, factor, bucket, 0)
                 self.assertIn(key, bank._engine_pcm_cache)
