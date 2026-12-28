@@ -120,8 +120,24 @@ class PanPcmTest(unittest.TestCase):
 
 class SpeechHeadlessTest(unittest.TestCase):
     def make_silent_speech(self):
-        """Speech sem nenhum backend de TTS (pyttsx3 e comandos ausentes)."""
+        """Speech sem nenhum backend de TTS.
+
+        Todos os importadores sao mockados (Prism, ao2, speechd,
+        pyttsx3) alem dos comandos externos: numa maquina com
+        speech-dispatcher/Prism instalados, mockar so pyttsx3+
+        which deixava um backend real entrar e o teste de
+        degradacao graciosa falhava por ambiente, nao por codigo.
+        """
         with mock.patch.dict(sys.modules, {"pyttsx3": None}), \
+                mock.patch.object(Speech, "_import_prism",
+                                  return_value=None), \
+                mock.patch.object(
+                    Speech, "_import_accessible_output2",
+                    return_value=None), \
+                mock.patch.object(Speech, "_import_optional",
+                                  return_value=None), \
+                mock.patch.object(Speech, "_import_pyttsx3",
+                                  return_value=None), \
                 mock.patch("kart_acessivel.audio.shutil.which",
                            return_value=None):
             return Speech(rate=180, volume=0.8)
@@ -1623,7 +1639,12 @@ class StudioRejudgment65Test(unittest.TestCase):
         self.assertLessEqual(_ENGINE_CHANNEL_LEVEL, 0.55)
         # Camada de kart recuada: era dominante com swell de loop.
         self.assertLessEqual(_ENGINE_KART_LAYER_GAIN, 0.45)  # Etapa 3C: kart presente, sem dominar
-        self.assertGreater(T["curve"], T["brake_warning"] - 2.0)
+        # Etapa 5B: freio deliberadamente acima da correcao
+        # (alvos -11,3 x -13,6; medido no PCM -11,96 x -13,78,
+        # ~1,8 dB -- a crista do pluck nao deixa o alvo da
+        # correcao existir inteiro). Hierarquia, nao igualdade.
+        self.assertGreater(T["brake_warning"], T["curve"])
+        self.assertGreater(T["curve"], T["brake_warning"] - 2.5)
         self.assertGreaterEqual(T["brake_warning"], -16.0)
 
 

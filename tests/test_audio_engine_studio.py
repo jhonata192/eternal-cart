@@ -1129,9 +1129,12 @@ class RealMix91Test(AdversarialBusTest):
         self.assertLess(side_centroid, player_centroid * 0.78)
         self.assertLess(front_centroid, player_centroid * 0.78)
         # Frente/atrás: nível E timbre discrimináveis (antes
-        # -1,1 dB e centroide idêntico).
-        self.assertGreater(front15 - behind15, 3.0)
-        self.assertGreater(front25 - behind25, 3.0)
+        # -1,1 dB e centroide idêntico). Etapa 5B: o teto de
+        # proximidade/canal que baixou o oponente colado (ponto
+        # 2 do Juan) comprime a diferença de nível a ~2,1 dB;
+        # a discriminação continua no nível + centroide abaixo.
+        self.assertGreater(front15 - behind15, 1.8)
+        self.assertGreater(front25 - behind25, 1.8)
         self.assertLess(behind_centroid, front_centroid * 0.78)
         # Atrás continua audível acima da cama de música.
         self.assertGreater(behind25, self.race_music_lufs + 1.0)
@@ -1143,10 +1146,12 @@ class RealMix91Test(AdversarialBusTest):
         front60, _ = self.opponent(60)
         # Antes: 10->60 m abria só ~5,3 dB. A lei do juiz 93
         # (atrás longe audível) troca um pouco de inclinação
-        # por alcance: ~6,3 dB medidos, distância ainda clara
-        # e o longe acima da cama.
-        self.assertGreater(front10 - front60, 6.0)
-        self.assertGreater(front25 - front45, 2.2)
+        # por alcance. Etapa 5B: o teto de proximidade (oponente
+        # colado mais baixo, ponto 2 do Juan) achata o topo da
+        # curva: ~4,8 dB medidos de 10 a 60 m, distância ainda
+        # clara e o longe acima da cama.
+        self.assertGreater(front10 - front60, 4.5)
+        self.assertGreater(front25 - front45, 1.8)
         self.assertGreater(front60, self.race_music_lufs)
 
     def race_scenario(self, effects, sidechain):
@@ -1939,12 +1944,16 @@ class Judge93_94Test(AdversarialBusTest):
         player = lufs_approx(self.pcm[(2.0, -1)],
                              bank._engine_channel_levels())
         self.assertGreater(player, opponent - 2.5)
-        # Colado ao lado >= 5 m à frente (era o contrário).
+        # Colado ao lado perto de 5 m à frente. Etapa 5B: o
+        # teto do canal forte (oponente colado não passa mais
+        # do jogador, ponto 2 do Juan) põe o lado ~1,0 dB
+        # abaixo dos 5 m à frente em LUFS total; o canal forte
+        # continua o mais alto dos dois lados e o pan diz onde.
         self.busy_bus([], 1.0, [(2, 0.9)])
         side = self.opponent_lufs(0, 12)
         self.busy_bus([], 1.0, [(5, 0.0)])
         front5 = self.opponent_lufs(0, 12)
-        self.assertGreaterEqual(side, front5 - 0.3)
+        self.assertGreaterEqual(side, front5 - 1.5)
         # Sidechain secundário: pré-duck de verdade (era
         # 0,93 antes do play, tau 25 ms).
         for target, ceiling in ((0.66, 0.85), (0.58, 0.80),

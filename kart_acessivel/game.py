@@ -469,9 +469,11 @@ _FB_TUTORIAL_PAGES = [
     "Na corrida, seta para cima ou W acelera, seta para baixo ou S freia, e as "
     "setas laterais, ou A e D, viram o kart.",
     "Você ouve o motor o tempo todo: quanto mais agudo, mais rápido. Bip "
-    "espaçado avisa curva chegando daquele lado; bip rápido quer dizer vire "
-    "para o lado do bip agora; quando o bip parar, solte o volante; se ele "
-    "trocar de lado, corrija para o outro lado. Não segure a seta a curva inteira.",
+    "espaçado avisa curva chegando daquele lado; dentro da curva, um pulso "
+    "grave contínuo do lado dela marca o sentido da curva; bip rápido quer "
+    "dizer vire para o lado do bip agora; se ele trocar de lado, corrija "
+    "para o outro lado. Não segure a seta a curva inteira. No fim da curva, "
+    "um pluck duplo no centro avisa que ela acabou.",
     "Espaço usa o item que você pegou nas caixas de item. Tab fala sua posição, "
     "volta e velocidade. A tecla I fala qual item você tem. F3 repete a "
     "última fala e F4 cala a fala.",
@@ -848,6 +850,18 @@ _SPEECH_PAUSE_CAP_BY_KEY = {
 # alarme só um marco estritamente mais perto (colado) ou fuga
 # para o outro lado (pan novo) redispara.
 _CASCO_SOUND_COOLDOWN_S = 0.55
+# Etapa 5B (residual do re-julgamento): one-shots de oponente
+# vindos no snapshot. Depois que EU terminei (aguardando os
+# outros) ou com a corrida encerrada no servidor (finished,
+# com ou sem resultados), eles não têm mais significado para
+# quem joga de ouvido -- silêncio, coerente com o ponto 6
+# (motores/posicional já param; faltava o evento avulso).
+# player_finished (fala de quem terminou) e o meu finished
+# continuam: são a informação da espera.
+_OPPONENT_ONESHOT_CODES = frozenset({
+    "opponent_spin", "opponent_oil", "opponent_shield_block",
+    "opponent_collision", "opponent_item",
+    "opponent_drift_boost"})
 
 
 def _cap_speech_text(text):
@@ -1482,6 +1496,17 @@ class Game:
         self._positional_prev = {}
         self._item_near_last = 0.0
         self._item_near_box = None       # caixa já anunciada por voz
+        # Histerese do alinhamento com a caixa (Etapa 5B): entra
+        # alinhado a <=0,16 e só sai a >0,24 -- sem ela o ping
+        # alternava alinhado/desalinhado a cada quadro na borda
+        # do limiar 0,20 e a identidade sonora piscava.
+        self._item_aligned_state = False
+        self._item_aligned_box = None
+        # Identidade do ÚLTIMO ping da caixa (gate de antecipação
+        # da troca alinhado/desalinhado, como o lado do último
+        # pulso no curve_hold): sem ela a antecipação subtraía do
+        # relógio a cada troca e acumulava na oscilação.
+        self._item_ping_aligned = False
         self._whoosh_last = 0.0          # teto global do opponent_pass
         self._whoosh_times = []          # orçamento/janela (corr. 7)
         self._engine_keys_on = set()     # motores posicionais ligados
@@ -1489,6 +1514,12 @@ class Game:
         self._curve_beep_last = 0.0
         self._curve_beep_side = 0
         self._was_in_curve = False
+        # Etapa 5B: pulso contínuo dentro da curva + curva
+        # completa (tempo dentro dela e último sinal de saída).
+        self._curve_hold_last = 0.0
+        self._curve_hold_side = 0
+        self._in_curve_since = None
+        self._curve_end_last = 0.0
         self._offroad_beep_last = 0.0
         self._was_offroad = False
         # Acumulador do passo fixo da simulação offline (1/60):
@@ -1577,6 +1608,7 @@ class Game:
         self._online_last_position = None
         self._online_last_lap = None
         self._online_last_countdown = None
+        self._online_i_finished = False
         self._input_timer = 0.0
         self._engine_on = False
 
@@ -3055,15 +3087,26 @@ class Game:
         except Exception:
             return False
 
-    def _music(self, name):
+    def _music(self, name, force=False):
         """Música real de abertura/menu (baixa, com ducking sob a voz).
 
         Só a chamada: ganho, ducking, volume/mudo (``fx_volume``) e
         fade são do ``SoundBank.play_music`` em audio.py.
+        ``force=True`` é a transição explícita (menu principal
+        depois de resultado/pausa): sem ele o guarda do audio.py
+        absorvia o pedido e a música principal nunca voltava
+        (Etapa 5B). Banco antigo sem ``force`` recebe a chamada
+        duas vezes -- a segunda consome o guarda.
         """
         method = getattr(self.sounds, "play_music", None)
         if callable(method):
             try:
+                if force:
+                    try:
+                        return method(name, force=True)
+                    except TypeError:
+                        method(name)
+                        return method(name)
                 return method(name)
             except Exception:
                 return False
@@ -3255,13 +3298,19 @@ class Game:
     def _update_guidance_audio(self, view, now):
         """Orientação contínua: curva por proximidade e fora da pista.
 
-        Bip de orientação em malha fechada (ver cue_state): rápido =
-        vire agora para o lado do bip, espaçado = curva chegando,
-        silêncio = solte o volante, troca de lado = corrija; curvas
-        médias também orientam. Fim de curva anunciado; fora da pista
-        com som
-        contínuo panoramizado para o lado de voltar e voz dizendo o
-        lado. Só com acessibilidade ligada.
+        Hierarquia de bipes (Etapa 5B, teste do Juan), do mais
+        urgente ao fundo: bip rápido de correção = vire agora
+        para o lado do bip; bip espaçado = curva chegando,
+        prepare-se; dentro da curva e na linha, pulso grave
+        contínuo (curve_hold, a cada 0,70 s -- ritmo fora da
+        faixa da correção, 0,34-0,55 s, e ~40% menos pulsos
+        por volta que os 0,45 s originais) do lado da curva =
+        você está nela e esse é o sentido dela, sem depender só
+        da voz; pluck duplo centrado (curve_end) em toda saída =
+        curva completa. Troca de lado do bip rápido = corrija;
+        curvas médias também orientam. Fora da pista com som
+        contínuo panoramizado para o lado de voltar e voz dizendo
+        o lado. Só com acessibilidade ligada.
         """
         if view.get("race_state") != "racing":
             return
@@ -3308,15 +3357,76 @@ class Game:
             return
         in_curve = bool(cue.get("in_curve"))
         ahead = cue.get("distance")
-        if self._was_in_curve and not in_curve \
-                and not cue.get("guidance_announcing") \
-                and (ahead is None or ahead > 70.0):
-            self.play("curve_end")
-            self.speak_throttled("curve_end", "Fim da curva, reta à frente.",
-                                 8.0, priority="low")
+        # Curva completa (Etapa 5B): o sinal sonoro toca em TODA
+        # saída de curva média/forte de verdade (>= 0,8 s dentro
+        # dela, anti-flicker de borda; teto de um a cada 0,8 s --
+        # o teto original de 2 s engolia a segunda saída de uma
+        # chicane rápida, e o anti-flicker de 0,8 s dentro da
+        # curva já impede o sinal dobrado na mesma borda).
+        # Antes ele exigia também sem anúncio e próxima curva a
+        # >70 m -- em curva encadeada o fim nunca soava e o
+        # jogador dependia só da voz. A FRASE "reta à frente" é
+        # que continua condicionada: com curva logo à frente ela
+        # seria falsa, mas o pluck de "curva completa" não é.
+        if in_curve and not self._was_in_curve:
+            self._in_curve_since = now
+            # Entrada na curva: o primeiro pulso contínuo sai já
+            # no próximo bloco (sinal de entrada, sem esperar
+            # 0,70 s), salvo correção/anúncio no mesmo quadro.
+            self._curve_hold_last = 0.0
+        if self._was_in_curve and not in_curve:
+            since = getattr(self, "_in_curve_since", None)
+            self._in_curve_since = None
+            if since is not None and now - since >= 0.8 \
+                    and now - getattr(self, "_curve_end_last",
+                                      0.0) >= 0.8:
+                self._curve_end_last = now
+                self.play("curve_end", volume=1.0)
+                if not cue.get("guidance_announcing") \
+                        and (ahead is None or ahead > 70.0):
+                    self.speak_throttled(
+                        "curve_end", "Fim da curva, reta à frente.",
+                        8.0, priority="low")
         self._was_in_curve = in_curve
         interval = cue.get("beep_interval")
         if interval is None or offroad:
+            # Sem correção nem anúncio pendentes: dentro da curva
+            # o pulso contínuo direcional marca o sentido dela
+            # (Etapa 5B). Fora da pista quem manda é o som de
+            # fora-da-pista; parado na curva, silêncio.
+            if in_curve and not offroad \
+                    and (view.get("speed") or 0.0) > 3.0:
+                current = cue.get("current_curve")
+                if not isinstance(current, (int, float)) \
+                        or current == 0:
+                    current = cue.get("curve") or 0.0
+                side = 1 if current > 0 else -1
+                strength = max(0.0, min(1.0, abs(float(current))))
+                hold_side = getattr(self, "_curve_hold_side", 0)
+                since_hold = now - getattr(
+                    self, "_curve_hold_last", 0.0)
+                # Ritmo de 0,70 s: fora da faixa da correção
+                # (0,34-0,55 s) -- a 0,45 s o pulso de fundo
+                # tinha o mesmo ritmo da ordem e os dois se
+                # confundiam (re-julgamento da 5B); e são ~40%
+                # menos pulsos por volta (fadiga/bombeamento).
+                # Troca de lado (curva em S) antecipa o pulso,
+                # mas NUNCA fura a precedência: correção/anúncio
+                # reiniciam _curve_hold_last, e o atalho exige
+                # 0,30 s desde o último bip -- sem isso o pulso
+                # dobrava com a correção no quadro seguinte.
+                if since_hold >= 0.69 \
+                        or (hold_side and side != hold_side
+                            and since_hold >= 0.29):
+                    self._curve_hold_last = now
+                    self._curve_hold_side = side
+                    # Volume abaixo do pedido da correção: o
+                    # pulso é fundo de referência, a ordem é
+                    # quem soa acima (ver alvo/piso no audio.py).
+                    self.play(
+                        "curve_hold",
+                        pan=side * (0.45 + 0.45 * strength),
+                        volume=0.50 + 0.30 * strength)
             return
         # Lado/magnitude/proximidade da orientação; magnitude agora
         # é urgência da correção (não força da curva). A codificação
@@ -3348,6 +3458,10 @@ class Game:
                   else "curve", pan=pan,
                   volume=(0.45 + 0.55 * magnitude)
                   * max(0.0, min(1.0, float(proximity))))
+        # Correção/anúncio têm precedência sobre o pulso contínuo:
+        # o próximo pulso só no ritmo dele (0,70 s; troca de lado
+        # antecipa no máximo para 0,30 s), sem bip dobrado.
+        self._curve_hold_last = now
 
     def _online_difficulty(self):
         """Dificuldade da sala online (para a orientação por bipes).
@@ -3480,8 +3594,20 @@ class Game:
         """
         if self.state not in (ST_RACE, ST_ONLINE_RACE):
             return
+        # Etapa 5B: já terminei online (aguardando os outros) --
+        # nenhum som de carro pode renascer pelo polling; o fim
+        # da MINHA corrida para motores/pings na hora.
+        if getattr(self, "_online_i_finished", False):
+            return
         view = self._race_view()
         if not view or view.get("race_state") == "countdown":
+            return
+        if view.get("race_state") == "finished":
+            # Estado final sem evento tratado (snapshot/evento
+            # perdido): para os motores posicionais em vez de
+            # continuar atualizando oponente em tela de fim.
+            self._stop_positional_engines()
+            self._engine_keys_on = set()
             return
         now = time.monotonic()
         # Derrapagem é som básico (fica sem acessibilidade); o resto
@@ -3609,13 +3735,71 @@ class Game:
             if 0 < ahead <= 90.0:
                 rel_lateral = float(box.get("lateral") or 0.0) \
                     - view["lateral"]
-                interval = 0.55 if ahead <= 25 else \
-                    0.9 if ahead <= 55 else 1.4
+                # Etapa 5B (Juan: beep de poder baixo e sem dizer
+                # a centralização): alinhado com a caixa o ping
+                # é outro som, mais agudo/brilhante e centrado
+                # (item_aligned) e mais rápido -- "siga em frente
+                # que pega". Desalinhado, o ping comum soa do
+                # lado para onde virar. Volume cheio em toda a
+                # faixa (antes 0,75 longe somava com a lei de
+                # distância e o ping sumia sob os motores).
+                # Histerese em torno do limiar 0,20 (bem dentro
+                # da tolerância de coleta de 0,65): entra
+                # alinhado a <=0,16, só sai a >0,24, e troca de
+                # caixa reavalia do zero -- na borda exata o ping
+                # não alterna de identidade a cada quadro.
+                if getattr(self, "_item_aligned_box", None) \
+                        != box.get("index"):
+                    self._item_aligned_box = box.get("index")
+                    self._item_aligned_state = False
+                    # Caixa nova alinhada antecipa como antes (o
+                    # gate abaixo compara com esta identidade).
+                    self._item_ping_aligned = False
+                was_aligned = getattr(
+                    self, "_item_aligned_state", False)
+                if was_aligned:
+                    aligned = abs(rel_lateral) <= 0.24
+                else:
+                    aligned = abs(rel_lateral) <= 0.16
+                self._item_aligned_state = aligned
+                if aligned:
+                    interval = 0.40 if ahead <= 25 else \
+                        0.65 if ahead <= 55 else 1.0
+                else:
+                    interval = 0.50 if ahead <= 25 else \
+                        0.80 if ahead <= 55 else 1.15
+                # Troca de identidade é informação nova (residual
+                # do re-julgamento da 5B): com o relógio
+                # compartilhado, alinhar logo depois de um ping
+                # desalinhado longe esperava até ~1,0-1,15 s para
+                # o primeiro item_aligned -- a 30 m/s a caixa já
+                # passou. Gate como o curve_hold: compara com a
+                # identidade do ÚLTIMO ping (não com o quadro
+                # anterior) e faz clamp do vencimento em
+                # último_ping + 0,30 s (piso anti-dobra). A forma
+                # anterior subtraía intervalo-0,30 do relógio a
+                # cada troca, sem clamp: oscilação sustentada na
+                # histerese (troca a cada 0,20 s a 80 m) acumulava
+                # a subtração, gerava item_aligned a cada ~0,40 s
+                # e o desalinhado nunca soava. Com o gate, voltar
+                # à identidade do último ping cancela a
+                # antecipação e a oscilação alterna os dois pings
+                # sem furar o piso de 0,30 s -- e sem rearmar o
+                # vencimento para now+0,30 a cada troca, o que
+                # calaria os dois enquanto ela durasse.
+                if aligned != getattr(
+                        self, "_item_ping_aligned", False):
+                    interval = min(interval, 0.30)
                 if now - self._item_near_last >= interval:
                     self._item_near_last = now
+                    self._item_ping_aligned = aligned
                     self.play_positional(
-                        "item_near", ahead, rel_lateral,
-                        volume=0.95 if ahead <= 25 else 0.75,
+                        "item_aligned" if aligned else "item_near",
+                        # Alinhado soa no centro exato (a promessa
+                        # do sinal), não no pan residual da
+                        # lateral pequena que ainda está na faixa.
+                        ahead, 0.0 if aligned else rel_lateral,
+                        volume=1.0,
                         rel_velocity=view.get("speed") or 0.0,
                         object_id=f"item_box:{box.get('index')}")
                 if ahead <= 30.0 and abs(rel_lateral) > 0.35 \
@@ -3721,7 +3905,8 @@ class Game:
             self._engine_on = True
 
     def _stop_positional_engines(self):
-        method = getattr(self.sounds, "stop_positional_engines", None)
+        method = getattr(getattr(self, "sounds", None),
+                         "stop_positional_engines", None)
         if callable(method):
             try:
                 method()
@@ -3730,7 +3915,18 @@ class Game:
 
     def _engine_stop(self):
         self._stop_positional_engines()
-        if self._engine_on:
+        self._engine_keys_on = set()
+        # Loops de estado (skid/offroad) param junto (Etapa 5B):
+        # fim de corrida/pausa não deixa som de carro vazando
+        # para resultado/menu esperando o watchdog.
+        stop_loops = getattr(getattr(self, "sounds", None),
+                             "stop_state_loops", None)
+        if callable(stop_loops):
+            try:
+                stop_loops()
+            except Exception:
+                pass
+        if getattr(self, "_engine_on", False):
             try:
                 self.sounds.stop_engine()
             except Exception:
@@ -3738,6 +3934,13 @@ class Game:
             self._engine_on = False
 
     def _engine_update(self, speed, lateral=0.0):
+        # Defesa em profundidade: já terminei online e aguardo
+        # os outros -- nenhum caminho (snapshot, polling) religa
+        # o motor. O escopo é só online: a flag é resetada a
+        # cada largada e nunca pode calar a corrida offline.
+        if self.state == ST_ONLINE_RACE \
+                and getattr(self, "_online_i_finished", False):
+            return
         # Razão com sinal: negativa na ré (o audio.py tem timbre de
         # engrenagem de ré até -0,6), acima de 1 no turbo.
         ratio = max(-0.6, min(1.3, (speed or 0.0) / MAX_SPEED)) if MAX_SPEED else 0.0
@@ -3772,7 +3975,11 @@ class Game:
             # do audio.py absorveria, mas o pedido nem sai daqui).
             pass
         elif time.monotonic() >= self._intro_music_until:
-            self._music("menu")
+            # Menu principal/online é transição explícita: força
+            # a música principal mesmo vindo de resultado/pausa
+            # (o guarda do audio.py absorvia e ela nunca voltava).
+            self._music("menu",
+                        force=state in (ST_MAIN, ST_ONLINE))
         if announce and menu is not None:
             self.speak(self._menu_announcement(menu))
 
@@ -4704,6 +4911,13 @@ class Game:
 
     # -- corrida offline ------------------------------------------------------------
     def _reset_race_audio_state(self):
+        # "Já terminei online" é estado DAQUELA corrida: sem
+        # resetar aqui, a flag velha matava o áudio posicional
+        # (e o motor, pelo guarda do snapshot) da corrida
+        # seguinte -- inclusive offline, que nem online é
+        # (bloqueante do re-julgamento da 5B). Toda largada
+        # (offline e online) passa por este reset.
+        self._online_i_finished = False
         self._positional_last = {}
         self._positional_prev = {}
         self._whoosh_last = 0.0
@@ -4713,9 +4927,16 @@ class Game:
         self._curve_beep_last = 0.0
         self._curve_beep_side = 0
         self._was_in_curve = False
+        self._curve_hold_last = 0.0
+        self._curve_hold_side = 0
+        self._in_curve_since = None
+        self._curve_end_last = 0.0
         self._was_offroad = False
         self._item_near_last = 0.0
         self._item_near_box = None
+        self._item_aligned_state = False
+        self._item_aligned_box = None
+        self._item_ping_aligned = False
         self._oil_warn_key = None
         self._skid_last = 0.0
         self._skid_strength = 0.0
@@ -4851,11 +5072,18 @@ class Game:
                 use_item = False  # item é consumido no 1o passo
             for event in events:
                 self._handle_race_event(event)
-            player = getattr(self.race, "player", None)
-            if player is not None:
-                self._engine_update(getattr(player, "speed", 0.0),
-                                    getattr(player, "lateral", 0.0))
-            self._update_positional_audio()
+            # Etapa 5B: se um evento encerrou a corrida neste
+            # quadro (finished -> resultado), NÃO atualizar motor
+            # nem áudio posicional depois: update_engine religa o
+            # loop do jogador e o som do carro vazava para a tela
+            # de resultado (teste do Juan).
+            if self.state == ST_RACE:
+                player = getattr(self.race, "player", None)
+                if player is not None:
+                    self._engine_update(
+                        getattr(player, "speed", 0.0),
+                        getattr(player, "lateral", 0.0))
+                self._update_positional_audio()
         elif self.state == ST_LOBBY:
             self._poll_net()
             self._check_lobby()
@@ -5461,6 +5689,13 @@ class Game:
                                      lo=1, hi=99)
                 if position is not None and not getattr(self, "_online_i_finished", False):
                     self._online_i_finished = True
+                    # Minha corrida acabou: motores/loops param já,
+                    # mesmo aguardando os outros (Etapa 5B). O
+                    # polling posicional e o snapshot (motor +
+                    # posicional) são bloqueados por
+                    # _online_i_finished até a próxima largada
+                    # resetar a flag (_reset_race_audio_state).
+                    self._engine_stop()
                     self.play("finish")
                     self.speak(f"Você terminou em {position}º! "
                                "Aguardando os outros jogadores...",
@@ -5490,6 +5725,8 @@ class Game:
         return f"{minutes}:{secs:02d}"
 
     def _finish_offline(self, data):
+        if self.state == ST_FINISHED:
+            return  # evento repetido não re-dispara fim/música
         self._engine_stop()
         self.play("finish")
         self._music("results")
@@ -6379,9 +6616,47 @@ class Game:
         for event in events:
             if isinstance(event, dict):
                 code = event.get("code") or event.get("type")
-                self._handle_race_event((code, event))
+                normalized = (code, event)
             elif isinstance(event, (list, tuple)) and event:
-                self._handle_race_event(event)
+                code = event[0]
+                normalized = event
+            else:
+                continue
+            # Residual 5B: one-shot de oponente não soa depois
+            # do meu fim (aguardando) nem em snapshot finished
+            # (com ou sem resultados) -- a flag é relida a cada
+            # evento, então opponent_* DEPOIS do meu finished no
+            # mesmo lote também cala. O resto (meu finished,
+            # player_finished, resultado) segue tratado.
+            if code in _OPPONENT_ONESHOT_CODES and (
+                    state == "finished"
+                    or getattr(self, "_online_i_finished", False)):
+                continue
+            self._handle_race_event(normalized)
+        # Etapa 5B: evento/snapshot de fim tratado acima pode ter
+        # encerrado a corrida -- nada de engine_update/posicional
+        # depois (religava o motor na tela de resultado).
+        if self.state != ST_ONLINE_RACE:
+            return
+        if state == "finished":
+            results = _get(snapshot, "results") or getattr(self.net, "results", None)
+            if results:
+                self._finish_online(results)
+                return
+            # Corrida encerrada no servidor, resultados ainda a
+            # caminho: nada de motor/posicional a partir deste
+            # snapshot -- o _engine_update incondicional daqui
+            # religava o loop do jogador enquanto ele aguardava
+            # (bloqueante do re-julgamento da 5B). Para os
+            # motores e aguarda a mensagem de resultados.
+            self._engine_stop()
+            return
+        if getattr(self, "_online_i_finished", False):
+            # Já terminei e aguardo os outros: posição/volta do
+            # snapshot não religam motor nem áudio posicional.
+            # (Os eventos acima já foram tratados; o resultado
+            # final chega por race_finished/snapshot finished.)
+            return
         me = self._online_me()
         if me is not None:
             # lap="dois" após volta numérica levantava no >;
@@ -6404,10 +6679,6 @@ class Game:
                 _safe_float(_get(me, "lateral"), 0.0,
                             lo=-1.6, hi=1.6))
             self._update_positional_audio()
-        if state == "finished":
-            results = _get(snapshot, "results") or getattr(self.net, "results", None)
-            if results:  # sem resultados, aguarda a mensagem race_finished
-                self._finish_online(results)
 
     def _update_online_race(self, dt):
         if self.net is None:
@@ -6534,6 +6805,7 @@ class Game:
         for entry in self._lobby_state.values():
             entry["ready"] = False
         self.state = ST_LOBBY
+        self._music("menu", force=True)
         self._lobby_confirmed = True
         self._was_host = self._is_host()
         self.speak("Revanche! De volta à sala. "
