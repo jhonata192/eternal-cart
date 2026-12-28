@@ -2471,9 +2471,20 @@ def _positional_engine_level(gain, behind=False, rel_distance=None):
     10->60 m ~4,8 dB e colado ao lado abaixo de 5 m à frente em
     LUFS total (o canal forte continua sendo o lado do
     oponente). O piso atrás próprio é 0,74, subindo a 0,92 longe
-    (>45 m): baixar a faixa inteira enterrava quem vem atrás
-    sob a cama de música (juízes 93/94), então a redução é no
-    perto/canal forte e o longe/atrás continua acima da cama.
+    (rampa de 30 a 60 m): baixar a faixa inteira enterrava quem
+    vem atrás sob a cama de música (juízes 93/94), então a
+    redução é no perto/canal forte e o longe/atrás continua
+    acima da cama. A rampa começava aos 45 m e o CI do commit
+    da 5C mediu o atrás a -45 m (3º posto, corrida cheia) 0,07 dB
+    ABAIXO da margem sobre a música -- e só +0,14 dB de folga a
+    -35 m, com platô não-monotônico de nível entre 45 e 60 m.
+    Antecipar a rampa para 30 m devolve +0,35/+1,0 dB a -35/-45 m
+    (folgas de ~+0,5/+0,9 dB), sem tocar em +-15/25 m (separação
+    ~2,6-2,8 dB da 5C intacta), sem subir a frente e sem passar
+    do teto de canal forte nem do motor do jogador; longe, a
+    separação de nível cede (2,3 dB a 35 m, 1,6 dB a 45 m) e o
+    timbre escuro dos baldes -35/-65 carrega o resto, como já
+    fazia a 60 m (0,7 dB).
     O fator atrás próprio só morde com distância longitudinal
     de verdade (escala |d|/8 m): ao lado é lado, não
     meio-atrás. Com ``rel_distance`` a transição frente/atrás
@@ -2495,15 +2506,23 @@ def _positional_engine_level(gain, behind=False, rel_distance=None):
         # Atrás próprio escalado pela distância longitudinal:
         # a +-2 m (ao lado) quase não penaliza, a partir de
         # +-8 m vale o piso cheio 0,74 (Etapa 5C; 0,78 na 5B,
-        # 0,72 antes). Longe (>45 m) o piso sobe até 0,92: a
-        # -60 m o atrás continuava sob a cama mesmo com a lei
-        # nova (só +0,2 dB sobre ela na corrida cheia, juiz 94),
-        # e a discriminação frente/atrás ali já vai no timbre
-        # escuro do balde -65.
+        # 0,72 antes). Longe o piso sobe até 0,92 (rampa de 30
+        # a 60 m): a -60 m o atrás continuava sob a cama mesmo
+        # com a lei nova (só +0,2 dB sobre ela na corrida
+        # cheia, juiz 94), e a discriminação frente/atrás ali
+        # já vai no timbre escuro do balde -65. A rampa era de
+        # 45 a 60 m: o CI da 5C reprovou o atrás a -45 m por
+        # 0,07 dB sob a margem da música (folga de só +0,14 dB
+        # a -35 m) e o nível atrás tinha platô entre 45 e 60 m
+        # (longe um fio mais alto que a 45 m). Começando aos
+        # 30 m o nível atrás volta a cair monotonicamente com
+        # a distância e a zona 35-45 m ganha folga real, sem
+        # mexer no perto/médio onde a separação da 5C foi
+        # medida (+-15/25 m).
         distance = abs(float(rel_distance))
         share = _behind_share(rel_distance) * min(
             1.0, distance / 8.0)
-        floor = 0.74 + 0.18 * _clamp((distance - 45.0) / 15.0,
+        floor = 0.74 + 0.18 * _clamp((distance - 30.0) / 30.0,
                                      0.0, 1.0)
         own = 1.0 - (1.0 - floor) * share
     elif behind:

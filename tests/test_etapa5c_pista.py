@@ -285,6 +285,38 @@ class FrontBackLevelTest(unittest.TestCase):
             # Atras continua presente (nao foi enterrado).
             self.assertGreater(behind, 0.20)
 
+    def test_far_behind_level_monotonic_and_present(self):
+        # Regressao do CI da 5C (commit 3231301): com a rampa
+        # do piso atras comecando aos 45 m, o atras a -45 m
+        # (3o posto, corrida cheia) ficou 0,07 dB abaixo da
+        # margem sobre a musica no studio
+        # (test_behind_far_audible_full_race), com folga de so
+        # +0,14 dB a -35 m e plato nao-monotonico entre 45 e
+        # 60 m. A rampa antecipada (30->60 m) mantem o atras
+        # distante presente e caindo com a distancia, sem
+        # apagar a separacao frente/atras (o resto vai no
+        # timbre escuro dos baldes -35/-65).
+        levels = [self._level(-distance, lateral=0.4)
+                  for distance in (30.0, 35.0, 40.0, 45.0,
+                                   50.0, 55.0, 60.0)]
+        for nearer, farther in zip(levels, levels[1:]):
+            self.assertGreater(nearer, farther)
+        # Nivel atras na zona do teste do studio: era
+        # 0,226/0,196 a -35/-45 m; agora acima disso com
+        # folga, ainda bem abaixo da frente na mesma
+        # distancia e do canal do jogador (~0,50).
+        self.assertGreater(self._level(-35.0, lateral=0.4), 0.23)
+        self.assertGreater(self._level(-45.0, lateral=0.4), 0.21)
+        for distance, minimum in ((35.0, 2.0), (45.0, 1.5)):
+            front = self._level(distance, lateral=0.4)
+            behind = self._level(-distance, lateral=0.4)
+            separation = 20.0 * math.log10(front / behind)
+            self.assertGreaterEqual(
+                separation, minimum,
+                f"{distance} m: {separation:.2f} dB")
+            self.assertLess(behind, front)
+            self.assertLess(behind, 0.25)
+
     def test_close_opponent_still_below_player(self):
         # Hierarquia da 5B: oponente colado ao lado abaixo do
         # canal do jogador em velocidade maxima (~0,50), teto do

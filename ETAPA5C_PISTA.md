@@ -6,7 +6,7 @@ claramente onde estão". Sobre o HEAD `586b965` (5B commitada).
 Sem cliente online (a física do servidor usa o mesmo grid/caixa de
 colisão de `race.py`, sem mudança de protocolo), sem veículos
 (ponto 7 é depois). Testes novos em `tests/test_etapa5c_pista.py`
-(35 testes).
+(38 testes, incluindo a regressão do CI abaixo).
 
 Rodada de correção dos juízes da 5C (acessibilidade 95, teto de
 escuta, sem bloqueante; código 93): render da contagem importando
@@ -150,7 +150,10 @@ do contato, declarado em vez de escondido.
   fio acima (0,39, transição contínua, sem degrau no cruzamento).
   Hierarquia da 5B intacta: teto do canal forte 0,46 e oponente
   colado abaixo do canal do jogador (~0,50), repartição por
-  posto e timbre frente/atrás dos baldes sem mudança.
+  posto e timbre frente/atrás dos baldes sem mudança. A subida
+  do piso longe era uma rampa de 45 a 60 m; o CI do commit
+  `3231301` reprovou nela (ver correção abaixo) e a rampa foi
+  antecipada para **30 a 60 m**, sem tocar em ±15/25 m.
 - **Motor próprio como referência lateral** (lição do Top Speed:
   "seu motor é sua faixa"): jogo manda lateral×0,75 (antes 0,6) e
   o áudio aplica 0,55 (antes 0,35) — pan efetivo 0 no centro,
@@ -175,6 +178,57 @@ do contato, declarado em vez de escondido.
   Tutorial (menus.py) e README atualizados. A zebra gráfica do
   render continua sendo a guia fora da linha branca; a sonora
   avisa nos últimos metros antes dela.
+
+## Correção pós-commit `3231301` — CI vermelho (atrás distante)
+
+O CI da 5C reprovou deterministicamente em
+`test_behind_far_audible_full_race` (studio): oponente 45 m atrás,
+3º posto, corrida cheia (curva+skid, sidechain assentado) mediu
+**−35,012 LUFS contra −34,939 exigidos** (música + 1,0 dB) —
+falha de 0,07 dB. Reproduzido localmente com os mesmos números.
+Diagnóstico medido, não limiar mexido:
+
+- A queda do piso atrás 0,78 → 0,74 (para separar frente/atrás)
+  custou ~0,45 dB em toda a zona até 45 m, e a rampa de
+  recuperação do piso (0,74 → 0,92) só começava aos 45 m — bem
+  no ponto do teste. Folgas sobre a margem exigida antes da
+  correção: **+0,14 dB a −35 m, −0,07 dB a −45 m, +0,84 dB a
+  −60 m**. Ou seja, −35 m era a próxima reprovação esperando um
+  fio de variação.
+- A rampa tardia também criava platô não-monotônico: nível de
+  canal atrás (lateral 0,4) de 0,196 a 45 m, 0,198 a 50–55 m e
+  0,196 a 60 m — mais longe soando um fio mais alto que a 45 m.
+
+Correção no código (`_positional_engine_level`, só a rampa):
+piso atrás sobe de 0,74 a 0,92 entre **30 e 60 m** (antes 45–60).
+Nada mais muda: frente, pan por rumo, teto do canal forte 0,46,
+repartição por posto e timbre dos baldes intactos. Medido depois,
+no mesmo cenário do studio:
+
+| atrás | antes (folga) | depois (LUFS / folga) |
+|---|---|---|
+| −35 m | −33,812 / +0,14 dB | −33,470 / **+0,48 dB** |
+| −45 m | −35,012 / −0,07 dB | −34,022 / **+0,92 dB** |
+| −60 m | −35,095 / +0,84 dB | −35,095 / +0,84 dB |
+
+Separação frente/atrás de nível: ±15 m 2,80 dB e ±25 m 2,61 dB
+**sem mudança** (a zona medida da 5C); longe ela cede de forma
+gradual — 2,27 dB a 35 m, 1,62 dB a 45 m, 0,72 dB a 60 m (já era
+0,72 a 60 m) — com o timbre escuro dos baldes −35/−65 carregando
+o resto da discriminação, como o desenho já previa a 60 m. O
+nível atrás volta a cair monotonicamente de 30 a 60 m
+(0,243 → 0,235 → 0,228 → 0,220 → 0,213 → 0,205 → 0,196) e segue
+bem abaixo do motor do jogador (−9,5 a −11,2 dB no cenário).
+Regressão travada em
+`FrontBackLevelTest.test_far_behind_level_monotonic_and_present`
+(monotonicidade 30–60 m, nível mínimo atrás a −35/−45 m e
+separação mínima longe), além do teste do studio que reprovou.
+Validação local: studio completo + 5C + 5B = 130/131 (a única
+falha é o timeout de 60 s do warmup completo da 5B,
+`test_first_opponent_after_full_warmup_keeps_identity`, que
+reproduz igual no HEAD sem esta correção com a máquina sob carga
+de outras frentes — load ~19 —, não é regressão desta mudança);
+`test_audio_config_menus` 91/91. Sem commit nesta correção.
 
 ## Medição depois (simulação, piloto audível)
 
