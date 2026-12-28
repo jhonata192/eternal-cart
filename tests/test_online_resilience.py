@@ -424,8 +424,20 @@ class ResilienceTest(unittest.TestCase):
                 except OSError:
                     return
                 state["index"] += 1
-                threading.Thread(target=handler,
-                                 args=(conn, state["index"]),
+                def run_handler(conn=conn, index=state["index"]):
+                    # Fecha sempre (correção 5): handler que sai
+                    # por exceção/timeout deixava socket aberto e
+                    # ResourceWarning no fim da suíte.
+                    try:
+                        handler(conn, index)
+                    except (OSError, ConnectionError):
+                        pass
+                    finally:
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+                threading.Thread(target=run_handler,
                                  daemon=True).start()
         threading.Thread(target=accept_loop, daemon=True).start()
         self.addCleanup(state.__setitem__, "stop", True)

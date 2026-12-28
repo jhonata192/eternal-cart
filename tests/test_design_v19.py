@@ -51,15 +51,18 @@ class V19Test(unittest.TestCase):
 
     def test_item_action_never_truncates(self):
         hud = inspect.getsource(gm.Game._draw_hud)
-        self.assertIn('int(244 * scale)', inspect.getsource(gm.Game._hud_rects))  # Etapa 4C
-        self.assertIn('_draw_keycap(text_x, status_y - 6,', hud)
+        # Painel de item de 308 px (comportamento, correção 2).
+        game = gm.Game.__new__(gm.Game)
+        game.ui_scale = 1.0
+        self.assertEqual(game._hud_rects(True)["item"][2], 308)
+        self.assertIn('_draw_keycap(', hud)
         self.assertIn('"Espaço"', hud)
         self.assertNotIn('_fit_text(status', hud)
         # Tecla + "usar" cabem na coluna de texto do painel.
         font = self.game._font(27)
         key_w = max(34, font.size("Espaço")[0] + 20)
         usar_w = self.game._font(25).size("usar")[0]
-        self.assertLessEqual(88 + key_w + 10 + usar_w, 244 - 12)
+        self.assertLessEqual(88 + key_w + 10 + usar_w, 308 - 12)
 
     def test_states_one_vocabulary(self):
         cards = inspect.getsource(gm.Game._draw_choice_cards)
@@ -79,8 +82,9 @@ class V19Test(unittest.TestCase):
         for label in ('"VOLTA {lap}/{total_laps}"', '"ITEM"',
                       '"km/h"'):
             self.assertIn(label, hud)
-        self.assertEqual(gm.Game._turbo_zone_state(0)[1],
-                         "zona turbo: 151+")
+        self.assertEqual(
+            gm.Game._turbo_zone_state(0)[1],
+            "zona turbo: %d+" % round(gm.MAX_SPEED * 3.6))
         layout = self.game._speed_cluster_layout(1024, 92, "9999")
         self.assertFalse(_overlap(layout["tag"], layout["number"]))
 

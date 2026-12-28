@@ -28,7 +28,7 @@ Cliente -> servidor:
     {"type":"spectate","target_id":...}       (troca o piloto assistido)
     {"type":"ready","ready":true|false}    (sem o campo = pronto)
     {"type":"start"}                       (somente o anfitrião)
-    {"type":"input","steer":-1..1,"accelerate":bool,
+    {"type":"input","steer":-1..1,"accelerate":bool,"drift":bool,
      "brake":bool,"use_item":bool}         (reenvie periodicamente: sem
                                              input novo por 2 s o comando
                                              volta ao neutro)
@@ -373,6 +373,7 @@ _NEUTRAL_INPUT = {
     "accelerate": False,
     "brake": False,
     "use_item": False,
+    "drift": False,
 }
 
 
@@ -1860,7 +1861,11 @@ class KartServer:
             return  # linhas vazias são ignoradas (keep-alive)
         try:
             message = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (UnicodeDecodeError, json.JSONDecodeError,
+                RecursionError):
+            # JSON profundo ([[[...]]]) levanta RecursionError:
+            # linha inválida, erro ao cliente e a thread da
+            # conexão segue viva para a próxima mensagem.
             client.send_error("Mensagem inválida: envie um JSON por linha.")
             return
         if not isinstance(message, dict) or not isinstance(
@@ -1895,7 +1900,7 @@ class KartServer:
         }.get(message["type"])
         if handler is None:
             client.send_error(f"Tipo de mensagem desconhecido: "
-                              f"{message['type']!r}.")
+                              f"{message['type'][:40]!r}.")
             return
         try:
             handler(client, message)
@@ -3167,6 +3172,7 @@ class KartServer:
             "accelerate": _clean_bool(message.get("accelerate", False)),
             "brake": _clean_bool(message.get("brake", False)),
             "use_item": _clean_bool(message.get("use_item", False)),
+            "drift": _clean_bool(message.get("drift", False)),
         }
         with room.lock:
             # use_item é "apertou o botão": fica pendente até o próximo tick

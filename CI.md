@@ -23,12 +23,13 @@ A configuração fica em [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ## Em quais sistemas roda
 
-São 4 combinações, todas rodando em paralelo:
+São 4 combinações principais mais o job de similaridade, todos rodando em paralelo:
 
 | Sistema | Python |
 | --- | --- |
 | Linux (`ubuntu-latest`) | 3.11 e 3.12 |
 | Windows (`windows-latest`) | 3.11 e 3.12 |
+| Similaridade (`ubuntu-latest`) | 3.12, com numpy + ffmpeg |
 
 Cada combinação tem no máximo 15 minutos para terminar (na prática leva
 poucos minutos). Se um sistema falhar, os outros continuam até o fim, para
@@ -40,7 +41,7 @@ não altera código, não cria commit e não publica nada.
 
 ## O que o CI roda, passo a passo
 
-Em cada uma das 4 combinações, nesta ordem:
+Em cada uma das 4 combinações principais, nesta ordem:
 
 1. **Baixa o código** do commit ou do pull request.
 2. **Instala o Python** da versão da combinação, com cache do pip para as
@@ -55,6 +56,13 @@ Em cada uma das 4 combinações, nesta ordem:
    pygame. As dependências opcionais (`accessible-output2`, `pyttsx3`)
    ficam de fora, como já acontece no `requirements.txt`.
 6. **Roda os testes automatizados**: `python -m unittest discover -s tests -v`.
+   O job separado de similaridade instala numpy e ffmpeg e roda os
+   testes de similaridade/presença de áudio das correções 2 a 6 da
+   5A (`SimilaridadeTest`, `SimilaridadeResidualTest`,
+   `SimilaridadeDoisMetodosTest`, `PresencaAudioTest` e
+   `SimilaridadePresencaTest`) sem skip: o job **falha se qualquer
+   teste pular** (antes eles pulavam silenciosamente sem essas
+   ferramentas, e as correções 2/3 nem entravam no job).
    É a suíte descrita em [`tests/README.md`](tests/README.md): pistas,
    corrida, áudio, configurações, menus, acessibilidade e o modo online
    (servidor e clientes em `localhost`, com portas temporárias).

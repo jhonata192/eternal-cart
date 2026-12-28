@@ -59,16 +59,25 @@ class SpeechFallbackTest(unittest.TestCase):
         env = {"PATH": tmp.name}
         if extra_env:
             env.update(extra_env)
-        with mock.patch.dict(os.environ, env), \
+        # O PATH falso fica valendo o teste inteiro (addCleanup),
+        # não só na construção: _refresh_system_commands reprocura
+        # spd-say/espeak-ng a cada fala e, com o PATH real de
+        # volta, um spd-say real da máquina entrava na frente do
+        # espeak-ng falso (falha só onde há spd-say instalado e
+        # não há espeak-ng -- ambiente, não código).
+        for patcher in (
+                mock.patch.dict(os.environ, env),
                 mock.patch.object(Speech, "_import_prism",
-                                  return_value=None), \
+                                  return_value=None),
                 mock.patch.object(Speech, "_import_accessible_output2",
-                                  return_value=None), \
+                                  return_value=None),
                 mock.patch.object(Speech, "_import_pyttsx3",
-                                  return_value=None), \
+                                  return_value=None),
                 mock.patch.object(Speech, "_import_optional",
-                                  return_value=None):
-            speech = Speech()
+                                  return_value=None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        speech = Speech()
         self.addCleanup(speech.shutdown)
         return speech, log
 

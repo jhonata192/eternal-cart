@@ -1093,12 +1093,23 @@ class GameSoundDispatchTest(unittest.TestCase):
         game._handle_race_event(("shield_block", {"name": "Você"}))
         game._handle_race_event(("spin", {"name": "Você"}))
         game._handle_race_event(("opponent_oil", {"name": "Rival"}))
+        # Correção 5: teto compartilhado suprime a rajada; para
+        # conferir o timbre de cada categoria, zera o teto entre
+        # eventos (a supressão é provada no teste da correção 5).
+        game._opponent_sound_cooldowns = {}
+        game._opponent_sound_last = -1e9
         game._handle_race_event(("opponent_spin", {"name": "Rival"}))
+        game._opponent_sound_cooldowns = {}
+        game._opponent_sound_last = -1e9
         game._handle_race_event(
             ("opponent_shield_block", {"name": "Rival"}))
         names = [name for name, _d, _lat, _v in self.positional]
+        # Correção 3 da 5A: item de oponente tem identidade própria
+        # em tom grave (opponent_oil/opponent_shield), não o som do
+        # jogador; o spin do rival segue no splash da categoria.
         self.assertEqual(names, ["shield", "oil", "turbo", "shield",
-                                 "oil", "oil", "oil", "shield"])
+                                 "oil", "opponent_oil", "oil",
+                                 "opponent_shield"])
         # Nada de collision/item_used genérico nesses eventos.
         self.assertNotIn("collision", names)
         self.assertNotIn("item_used", names)

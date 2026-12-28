@@ -35,6 +35,7 @@ __all__ = [
     "online_menu",
     "settings_menu",
     "TUTORIAL_PAGES",
+    "TUTORIAL_DETAIL_PAGES",
     "TUTORIAL_TEXT",
 ]
 
@@ -157,7 +158,7 @@ def accessibility_menu() -> Menu:
                     "desligar por engano e ficar sem voz, aperte F2 em "
                     "qualquer tela depois desta para religar, ou feche e "
                     "abra o jogo e, no menu principal, aperte a seta "
-                    "para baixo três vezes, Enter e Enter de novo: isso "
+                    "para baixo quatro vezes, Enter e Enter de novo: isso "
                     "abre as Configurações e religa a acessibilidade, "
                     "que é o primeiro item de lá."
                 ),
@@ -207,7 +208,12 @@ def main_menu() -> Menu:
             MenuItem(
                 "Tutorial",
                 "tutorial",
-                description="Aprenda os controles, os sons e as regras do jogo.",
+                description="O essencial antes da primeira corrida, em poucas páginas.",
+            ),
+            MenuItem(
+                "Tutorial detalhado",
+                "tutorial_detalhado",
+                description="Todos os sons, modos e configurações, página a página.",
             ),
             MenuItem(
                 "Configurações",
@@ -424,7 +430,79 @@ def settings_menu(settings: Any) -> Menu:
 # ----------------------------------------------------------------------
 # Tutorial falado (página a página)
 # ----------------------------------------------------------------------
+# Essencial (correção 2 da 5A): o que é preciso antes da primeira
+# corrida. O detalhe completo fica sob demanda em
+# TUTORIAL_DETAIL_PAGES (menu "Tutorial detalhado") -- antes eram
+# 13 páginas e ~10,5 mil caracteres falados antes de correr.
 TUTORIAL_PAGES: list[str] = [
+    (
+        "Bem-vindo ao Eternal Cart! Este é o tutorial essencial: "
+        "seta para a direita avança de página, esquerda volta e "
+        "Escape sai. O objetivo é completar as voltas antes dos "
+        "adversários. Você não precisa enxergar a tela: motor, "
+        "bipes e voz contam tudo. Jogar offline é contra o "
+        "computador; online, contra outros jogadores. O tutorial "
+        "detalhado, no menu "
+        "principal, explica cada som e modo quando você quiser."
+    ),
+    (
+        "Controles. Seta para cima ou W acelera; para baixo ou S "
+        "freia e, parado, engata a ré. Esquerda e direita, ou A e "
+        "D, viram o volante. Espaço usa o item. Shift ou C, "
+        "segurado na curva, carrega o drift. Tab fala sua "
+        "situação, I lembra o item, P pausa no offline, R "
+        "reinicia a corrida offline e Escape abre a pausa."
+    ),
+    (
+        "Curva é freio mais drift, juntos. Bip espaçado de um "
+        "lado: curva chegando, prepare-se. O tom de freio, um "
+        "zumbido triplo descendo do lado da curva, quer dizer "
+        "freie já: você está rápido demais para ela. Bip "
+        "rápido: vire para esse lado agora; quando parar, solte "
+        "o volante. Frear sem drift perde tempo, e drift sem "
+        "frear não salva quem entra voando: freie antes, segure "
+        "Shift seguindo os bipes e solte na saída para o "
+        "impulso. Dois plucks de madeira subindo: nível 1 "
+        "pronto. Vidro brilhante que desce e sobe: nível 2, "
+        "impulso maior. Um buzz duplo descendo quer dizer que o "
+        "drift não engatou, e a voz diz o motivo."
+    ),
+    (
+        "Itens. Sem item, um ping agudo anuncia a caixa se "
+        "aproximando: o ping soa do lado onde a caixa está e "
+        "acelera conforme você chega nela; vire para o lado do "
+        "ping para pegá-la. Caixa de item anuncia o que você "
+        "pegou: turbo "
+        "para a reta, escudo de proteção, óleo para deixar "
+        "atrás, casco para lançar em quem vai à frente, "
+        "recuperação e raio, que só vem para quem está atrás e "
+        "deixa a frente lenta. Recuperação rodando ou derrapando "
+        "devolve o controle; saudável, vira mini-aderência com "
+        "mini-impulso, então use sem medo de bloquear a caixa. "
+        "Item de oponente soa mais grave que o seu: é de outro "
+        "kart. Se um casco vier atrás, alarme e voz dizem para "
+        "que lado fugir: fuja para esse lado, ou use o escudo."
+    ),
+    (
+        "Vácuo e pista. Atrás de outro kart, alinhado, um vento "
+        "crescente avisa o vácuo: sustente atrás dele e o vento "
+        "sobe até o impulso de ultrapassagem. Fora do asfalto "
+        "começa um ronco grave de terra: ele soa do lado do "
+        "asfalto, então vire para o lado do ronco, não contra "
+        "ele, até o ronco parar e você estar de volta à pista. "
+        "O motor no centro dos fones é o kart na linha certa."
+    ),
+    (
+        "Para começar. Na primeira abertura o jogo pergunta se "
+        "quer acessibilidade, com leitor de tela já falando; a "
+        "escolha fica salva e F2 liga e desliga a qualquer hora. "
+        "Comece no fácil, freie ao ouvir curva forte e faça "
+        "freio e drift andarem juntos. Boa corrida!"
+    ),
+]
+
+#: Detalhe sob demanda: o tutorial completo de 13 páginas.
+TUTORIAL_DETAIL_PAGES: list[str] = [
     (
         "Bem-vindo ao Eternal Cart! "
         "Este tutorial é todo falado: seta para a direita ou para baixo "
@@ -451,7 +529,7 @@ TUTORIAL_PAGES: list[str] = [
         "aperte F2 em qualquer tela depois desta: ele liga e desliga "
         "a acessibilidade e a voz volta confirmando. Sem o F2, o "
         "caminho contável é: feche e abra o jogo, no menu principal "
-        "aperte a seta para baixo três vezes, Enter e Enter de novo, "
+        "aperte a seta para baixo quatro vezes, Enter e Enter de novo, "
         "e o segundo Enter religa a acessibilidade, primeiro item "
         "das Configurações."
     ),
@@ -462,6 +540,9 @@ TUTORIAL_PAGES: list[str] = [
         "Setas para a esquerda e para a direita, ou A e D, viram o "
         "volante. "
         "Barra de espaço usa o item que você estiver carregando. "
+        "Segurar Shift, ou a tecla C, durante uma curva carrega o "
+        "drift: solte na saída da curva para ganhar um impulso. "
+        "Drift não salva quem entra voando: freie antes da curva. "
         "Na corrida offline, P pausa, R reinicia e Escape abre a "
         "pausa; na corrida online não há pausa e o Escape avisa uma "
         "vez e sai da corrida se apertado de novo. "
@@ -550,9 +631,18 @@ TUTORIAL_PAGES: list[str] = [
     (
         "Itens. "
         "Ao passar por uma caixa de item, você ouve um som de prêmio e "
-        "a voz anuncia o item que pegou: turbo para acelerar, escudo "
-        "para se proteger ou óleo para deixar atrás de você e fazer "
-        "quem passar por ele rodar. "
+        "a voz anuncia o item que pegou. São seis itens, cada um com "
+        "o seu som: turbo para acelerar forte na reta, escudo para se "
+        "proteger de óleo, casco, raio e colisão, óleo para deixar "
+        "atrás de você e fazer quem passar por ele rodar, casco para "
+        "lançar à frente em quem vai na sua frente, recuperação para "
+        "recuperar o controle depois de um erro e, saudável, virar "
+        "mini-aderência com mini-impulso sem bloquear a caixa, e raio, que só aparece para quem está atrás e "
+        "deixa quem está à frente mais lento por alguns segundos. "
+        "Quem lidera recebe mais itens de defesa, e quem está atrás "
+        "recebe mais ajuda para disputar. Se um casco vier atrás de "
+        "você, a voz diz para que lado fugir: fuja para esse "
+        "lado para desviar, ou use o escudo. "
         "Quando você está sem item e uma caixa se aproxima, pings "
         "agudos avisam que ela está chegando: o ping soa do lado "
         "onde a caixa está em relação a você, esquerda, centro ou "
@@ -560,10 +650,41 @@ TUTORIAL_PAGES: list[str] = [
         "chega nela, então vire para o lado do ping para pegá-la. "
         "Se a caixa estiver bem deslocada para um lado, a voz também "
         "avisa, dizendo caixa de item à esquerda ou à direita. "
+        "Item de oponente soa na mesma categoria, mas em tom mais "
+        "grave: é de outro kart, não seu. "
         "Aperte a barra de espaço para usar o item e a tecla I para "
         "lembrar qual item você tem. "
         "Guarde o turbo para as retas e use o escudo quando ouvir um "
-        "adversário colado atrás de você."
+        "adversário colado atrás de você. As caixas aparecem com "
+        "frequência, mais ou menos a cada vinte segundos de corrida: "
+        "use o item e já fique de olho, ou melhor, de ouvido, na "
+        "próxima caixa."
+    ),
+    (
+        "Drift e vácuo. "
+        "Drift é parte inseparável da curva, junto com o freio: "
+        "frear sem drift perde tempo, e drift sem frear não salva "
+        "quem entra voando. Ao entrar numa curva média ou forte, "
+        "freie antes, segure Shift, ou a tecla C, e continue "
+        "seguindo os bipes de direção normalmente, sem segurar a "
+        "seta a curva inteira. Dois plucks de madeira subindo "
+        "avisam que o primeiro nível de carga está pronto; um "
+        "vidro brilhante que desce e sobe avisa o segundo nível. "
+        "Um buzz duplo descendo avisa que o drift não engatou, e "
+        "a voz diz o motivo: recarregando, freando, fora da pista "
+        "ou outro. Solte o Shift na saída da curva para "
+        "disparar o impulso: quanto maior o nível, maior o impulso. "
+        "Enquanto carrega, o kart perde um pouquinho de velocidade, "
+        "e se você sair da pista ou rodar, perde a carga. "
+        "Vácuo é a técnica de reta: fique atrás de outro kart, "
+        "alinhado com ele, ouvindo o motor dele bem à frente. Um "
+        "vento crescente, subindo de volume, e a voz avisam que "
+        "você entrou no vácuo: seu kart acelera mais e anda um "
+        "pouco mais rápido. Sustente o vácuo por cerca de dois "
+        "segundos, ouvindo o vento subir, para ganhar um "
+        "impulso de saída e ultrapassar, mas cuidado para não "
+        "bater em quem vai na frente. Sair do alinhamento perde o "
+        "vácuo."
     ),
     (
         "Colisões. "

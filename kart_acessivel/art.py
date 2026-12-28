@@ -117,6 +117,8 @@ COLORS = {
     "asphalt": (58, 60, 70),       # asfalto claro (faixa)     #3A3C46
     "asphalt_dark": (46, 48, 58),  # asfalto escuro (faixa)    #2E303A
     "line": (250, 232, 140),       # faixa central da pista    #FAE88C
+    "pink": (255, 90, 180),        # item recuperação          #FF5AB4
+    "yellow": (250, 210, 40),      # item raio                 #FAD228
 }
 
 #: Cor da carroceria de cada kart (índice 0 = jogador; demais, oponentes).
@@ -188,12 +190,15 @@ def pilot_identity(name):
 
 
 #: Itens do jogo, nos nomes internos usados pela lógica da corrida.
-ITEM_NAMES = ("turbo", "escudo", "oleo")
+ITEM_NAMES = ("turbo", "escudo", "oleo", "casco", "recuperacao", "raio")
 
 _ITEM_ALIASES = {
     "turbo": "turbo", "boost": "turbo", "cogumelo": "turbo",
     "escudo": "escudo", "shield": "escudo", "estrela": "escudo",
     "oleo": "oleo", "óleo": "oleo", "oil": "oleo", "banana": "oleo",
+    "casco": "casco", "shell": "casco",
+    "recuperacao": "recuperacao", "recuperação": "recuperacao",
+    "raio": "raio", "lightning": "raio",
 }
 
 #: Frase de assinatura do logo.
@@ -353,7 +358,9 @@ def get_font(size, bold=True):
 
     Pilha do sistema (ver ``FONT_STACK``), sem baixar nem embutir
     fonte de terceiros; sem nenhuma da pilha, cai para a embutida do
-    pygame no tamanho nominal original. O cache é invalidado
+    pygame no MESMO tamanho real (0,68x do nominal, correção 3 da
+    5A: o fallback em tamanho nominal cheio vazava dos painéis
+    calibrados para a pilha). O cache é invalidado
     automaticamente no ``pygame.quit()`` (ver
     ``_invalidate_font_cache``).
     """
@@ -365,13 +372,13 @@ def get_font(size, bold=True):
             found = pygame.font.match_font(FONT_STACK, bold=bool(bold))
         except Exception:
             found = None
+        real = max(9, int(round(size * _FONT_SCALE)))
         if found:
-            real = max(9, int(round(size * _FONT_SCALE)))
             _FONT_CACHE[key] = pygame.font.SysFont(
                 FONT_STACK, real, bold=bool(bold))
         else:
             _FONT_CACHE[key] = pygame.font.SysFont(
-                None, size, bold=bool(bold))
+                None, real, bold=bool(bold))
     return _FONT_CACHE[key]
 
 
@@ -1733,7 +1740,10 @@ def draw_item_icon(surface, rect, item, panel=True):
         pygame.draw.rect(surface, COLORS["navy"], rect,
                          border_radius=max(4, size // 7))
         border = {"turbo": COLORS["gold"], "escudo": COLORS["cyan"],
-                  "oleo": COLORS["purple"]}.get(name, COLORS["text_soft"])
+                  "oleo": COLORS["purple"], "casco": COLORS["green"],
+                  "recuperacao": COLORS["pink"],
+                  "raio": COLORS["yellow"]}.get(
+                      name, COLORS["text_soft"])
         pygame.draw.rect(surface, border, rect, max(2, size // 26),
                          border_radius=max(4, size // 7))
 
@@ -1788,6 +1798,43 @@ def draw_item_icon(surface, rect, item, panel=True):
                                (cx + int(size * dx) - 2,
                                 cy + int(size * dy) - 2),
                                max(1, int(size * r * 0.4)))
+    elif name == "casco":
+        # Casco verde com espiral: projétil à frente.
+        pygame.draw.circle(surface, COLORS["green"], (cx, cy),
+                           int(size * 0.34))
+        pygame.draw.circle(surface, ink, (cx, cy), int(size * 0.34),
+                           max(2, size // 26))
+        for r in (0.24, 0.15, 0.07):
+            pygame.draw.circle(surface, COLORS["white"], (cx, cy),
+                               int(size * r), max(2, size // 30))
+    elif name == "recuperacao":
+        # Cruz de reparo rosa sobre círculo: controle de volta.
+        pygame.draw.circle(surface, COLORS["white"], (cx, cy),
+                           int(size * 0.34))
+        pygame.draw.circle(surface, ink, (cx, cy), int(size * 0.34),
+                           max(2, size // 26))
+        arm = max(4, int(size * 0.13))
+        pygame.draw.rect(surface, COLORS["pink"],
+                         (cx - arm // 2, cy - int(size * 0.24),
+                          arm, int(size * 0.48)))
+        pygame.draw.rect(surface, COLORS["pink"],
+                         (cx - int(size * 0.24), cy - arm // 2,
+                          int(size * 0.48), arm))
+    elif name == "raio":
+        # Nuvem com raio amarelo: cai sobre quem está à frente.
+        for dx, r in ((-0.18, 0.20), (0.02, 0.26), (0.22, 0.18)):
+            pygame.draw.circle(
+                surface, COLORS["text_soft"],
+                (cx + int(size * dx), cy - int(size * 0.18)),
+                int(size * r))
+        bolt = [(cx + int(size * 0.08), cy - int(size * 0.02)),
+                (cx - int(size * 0.14), cy + int(size * 0.24)),
+                (cx + int(size * 0.0), cy + int(size * 0.24)),
+                (cx - int(size * 0.08), cy + int(size * 0.44)),
+                (cx + int(size * 0.24), cy + int(size * 0.10)),
+                (cx + int(size * 0.10), cy + int(size * 0.10))]
+        pygame.draw.polygon(surface, COLORS["yellow"], bolt)
+        pygame.draw.polygon(surface, ink, bolt, max(2, size // 30))
     else:
         font = get_font(max(14, int(size * 0.62)), bold=True)
         mark = _outlined_text(pygame, "?", font, COLORS["text_soft"],

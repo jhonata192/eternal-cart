@@ -8,9 +8,14 @@ Serra com veu de neblina de verdade (sem faixas diagonais/
 horizontal/festao, lua sem disco); caixa "?" com ponto branco
 visivel e topo curto; pneu sem sulco em seta.
 """
+import importlib.util
 import inspect
 import os
 import unittest
+
+# Correção 4 da 5A: guarda de pygame (antes o teste do feixe
+# importava pygame sem guarda e quebrava sem ele instalado).
+_HAS_PYGAME = importlib.util.find_spec("pygame") is not None
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -30,6 +35,7 @@ def _colors(mesh, material):
     return {f.color for f in mesh.faces if f.material == material}
 
 
+@unittest.skipUnless(_HAS_PYGAME, "pygame ausente")
 class V26SteeringTest(unittest.TestCase):
     def test_complete_low_ring_torso_gloves_chevron_column(self):
         for lod in (0, 1, 2):
@@ -104,6 +110,7 @@ class V26SteeringTest(unittest.TestCase):
         self.assertGreater(rim_right - rim_left, 95)
 
 
+@unittest.skipUnless(_HAS_PYGAME, "pygame ausente")
 class V26BeamSerraTest(unittest.TestCase):
     def test_beam_gaussian_curved_no_hard_top_edge(self):
         import pygame
@@ -152,6 +159,7 @@ class V26BeamSerraTest(unittest.TestCase):
         self.assertGreaterEqual(light["fog_max"], 0.96)
 
 
+@unittest.skipUnless(_HAS_PYGAME, "pygame ausente")
 class V26RessalvasTest(unittest.TestCase):
     def test_question_short_top_visible_white_dot(self):
         mesh = render3d.build_item_box_mesh()

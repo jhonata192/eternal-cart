@@ -118,6 +118,97 @@ _CLOSE_BUDGET_SECONDS = 1.2
 # Ping de medição de latência durante a corrida (estados chegam a
 # 20 Hz, então o ping de ociosidade nunca dispararia sozinho).
 _LATENCY_PING_SECONDS = 2.0
+# Correção 6 da 5A (fronteira): tetos físicos do que vem do
+# servidor -- listas no tamanho de uma corrida, textos/ids
+# truncados, latência em faixa plausível. Servidor hostil/
+# quebrado não acumula memória nem fala gigante no cliente.
+_MAX_PLAYERS = 32
+_MAX_EVENTS = 64
+_MAX_RESULTS = 32
+
+
+def _safe_text(value, cap=120):
+    return value.strip()[:cap] if isinstance(value, str) else ""
+
+
+def _safe_id(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        return value.strip()[:64] or None
+    if isinstance(value, int):
+        return max(-10 ** 12, min(10 ** 12, value))
+    return None
+
+
+def _safe_float(value, lo=None, hi=None):
+    if isinstance(value, bool) or not isinstance(
+            value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(number):
+        return None
+    if lo is not None:
+        number = max(lo, number)
+    if hi is not None:
+        number = min(hi, number)
+    return number
+
+
+def _cap_snapshot(snapshot):
+    """Corta listas do snapshot nos tetos físicos (no lugar)."""
+    if not isinstance(snapshot, dict):
+        return snapshot
+    for field, cap in (("players", _MAX_PLAYERS),
+                       ("karts", _MAX_PLAYERS),
+                       ("pools", 64), ("oil_pools", 64),
+                       ("oil", 64), ("projectiles", 64),
+                       ("events", _MAX_EVENTS),
+                       ("results", _MAX_RESULTS)):
+        value = snapshot.get(field)
+        if isinstance(value, list) and len(value) > cap:
+            snapshot[field] = value[:cap]
+    return snapshot
+
+
+def _safe_results(value):
+    """Results do servidor: lista capada de dicts, ou None.
+
+    Correção 7 da 5A: results hostil (string/dict/gigante) era
+    guardado cru em self.results e reemitido; agora só lista
+    (<=32) de entradas dict sobrevive, o resto vira None --
+    o jogo já trata None como "aguardando resultados".
+    """
+    if not isinstance(value, list):
+        return None
+    return [entry for entry in value[:_MAX_RESULTS]
+            if isinstance(entry, dict)] or None
+
+
+def _safe_dnf(value):
+    """DNF: lista capada de ids seguros, ou []."""
+    if not isinstance(value, list):
+        return []
+    out = []
+    for entry in value[:_MAX_RESULTS]:
+        safe = _safe_id(entry)
+        if safe is not None:
+            out.append(safe)
+    return out
+
+
+def _cap_room(room):
+    if isinstance(room, dict):
+        players = room.get("players")
+        if isinstance(players, list) and len(players) > _MAX_PLAYERS:
+            room["players"] = players[:_MAX_PLAYERS]
+        members = room.get("members")
+        if isinstance(members, list) and len(members) > _MAX_PLAYERS:
+            room["members"] = members[:_MAX_PLAYERS]
+    return room
 
 
 def _enable_keepalive(sock: socket.socket) -> None:
@@ -478,10 +569,15 @@ class NetClient:
         self.connected = False
         self.reconnecting = False
         sock, self._socket = self._socket, None
+        shutdown_thread = None
         if sock is not None:
             # Shutdown pode travar no caso patológico: thread
-            # daemon, sem segurar o prazo do close().
-            self._spawn(lambda: self._shutdown_quietly(sock))
+            # daemon, sem segurar o prazo do close(). Guardada e
+            # juntada dentro do orçamento abaixo: sem isso o
+            # socket podia ser coletado sem close() explícito
+            # (ResourceWarning) se a thread atrasasse.
+            shutdown_thread = self._spawn(
+                lambda: self._shutdown_quietly(sock))
         abandon_thread = None
         if not leave_confirmed and abandon is not None:
             remaining = close_deadline - time.monotonic()
@@ -506,6 +602,9 @@ class NetClient:
         if abandon_thread is not None:
             abandon_thread.join(timeout=max(
                 0.0, close_deadline - time.monotonic()))
+        if shutdown_thread is not None:
+            shutdown_thread.join(timeout=max(
+                0.0, close_deadline - time.monotonic()))
         # Sessão encerrada de propósito: token/episódio não servem
         # mais (um close() repetido não abandona vaga alheia).
         self.resume_token = None
@@ -527,6 +626,13 @@ class NetClient:
             sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+    @staticmethod
+    def _close_quietly(sock: socket.socket) -> None:
         try:
             sock.close()
         except OSError:
@@ -677,7 +783,7 @@ class NetClient:
         self._send({"type": "start"})
 
     def send_input(self, steer: float, accelerate: bool, brake: bool,
-                   use_item: bool) -> bool:
+                   use_item: bool, drift: bool = False) -> bool:
         """Envia o comando de direção deste instante da corrida.
 
         ``steer`` vai de -1 (tudo para a esquerda) a 1 (tudo para a
@@ -703,6 +809,7 @@ class NetClient:
                 "accelerate": bool(accelerate),
                 "brake": bool(brake),
                 "use_item": bool(use_item),
+                "drift": bool(drift),
             })
         except NetError:
             return False
@@ -920,6 +1027,10 @@ class NetClient:
                 while True:
                     if (self._closing and not self._awaiting_left) \
                             or generation != self._generation:
+                        # Fecha o socket da sessão: sem isto ele
+                        # era coletado sem close() (ResourceWarning)
+                        # quando a receptora saía por fechamento.
+                        self._close_quietly(sock)
                         return
                     try:
                         chunk = sock.recv(65536)
@@ -927,6 +1038,7 @@ class NetClient:
                         if (self._closing
                                 and not self._awaiting_left) \
                                 or generation != self._generation:
+                            self._close_quietly(sock)
                             return
                         now = time.monotonic()
                         silence = now - self._last_received_at
@@ -966,8 +1078,12 @@ class NetClient:
             except (OSError, ConnectionError):
                 pass  # queda de rede ou close() durante a leitura
             if self._closing or generation != self._generation:
+                self._close_quietly(sock)
                 return
             buffer = b""
+            # Conexão morta: fecha o socket antigo antes de
+            # reconectar (senão ele vazava sem close()).
+            self._close_quietly(sock)
             resumed = self._try_reconnect(generation)
             if resumed is None:
                 if not self._closing and generation == self._generation:
@@ -1227,9 +1343,14 @@ class NetClient:
             return
         try:
             message = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return  # linha quebrada não pode derrubar o jogo
-        if not isinstance(message, dict) or "type" not in message:
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            # JSON profundo ([[[...]]]) levanta RecursionError no
+            # parser: linha inválida é ignorada e a thread de
+            # leitura segue viva para a próxima (reconexão incl.).
+            return
+        if not isinstance(message, dict) or not isinstance(
+                message.get("type"), str) \
+                or len(message["type"]) > 40:
             return
         if self._is_legacy_hello_error(message):
             # Servidor antigo, sem handshake: ele recusou o "hello" como
@@ -1254,6 +1375,20 @@ class NetClient:
                     self.send_ping()
                 except NetError:
                     pass
+        if isinstance(message.get("snapshot"), dict):
+            _cap_snapshot(message["snapshot"])
+        if isinstance(message.get("room"), dict):
+            _cap_room(message["room"])
+        if isinstance(message.get("events"), list):
+            message["events"] = message["events"][:_MAX_EVENTS]
+        if "results" in message:
+            message["results"] = _safe_results(message.get("results"))
+        if "dnf" in message:
+            message["dnf"] = _safe_dnf(message.get("dnf"))
+        if isinstance(message.get("message"), str):
+            message["message"] = message["message"][:200]
+        if isinstance(message.get("name"), str):
+            message["name"] = message["name"][:40]
         self._update_state(message)
         if (message.get("type") == "error"
                 and message.get("code") in ("resume_in_progress",
@@ -1267,22 +1402,23 @@ class NetClient:
             # resultados no resumed; reemite como race_finished para
             # o jogo mostrar a classificação pelo caminho normal.
             self._enqueue({"type": "race_finished",
-                           "results": message["results"],
+                           "results": _safe_results(
+                               message.get("results")),
                            "snapshot": message.get("snapshot"),
-                           "dnf": message.get("dnf") or []})
+                           "dnf": _safe_dnf(message.get("dnf"))})
 
     def _is_legacy_hello_error(self, message: dict) -> bool:
         if message.get("type") != "error" or self.server_version is not None:
             return False
-        text = str(message.get("message") or "").lower()
+        text = _safe_text(message.get("message"), 200).lower()
         return "hello" in text and ("desconhecido" in text
                                     or "unknown" in text)
 
     def _apply_room(self, room: dict) -> None:
         """Atualiza sala/pista/voltas/anfitrião a partir do estado da sala."""
-        self.room = room
+        self.room = _cap_room(room)
         if isinstance(room.get("code"), str):
-            self.room_code = room["code"]
+            self.room_code = room["code"].strip()[:12]
         self._apply_track_fields(room)
         players = room.get("players")
         if isinstance(players, list) and self.player_id is not None:
@@ -1300,24 +1436,26 @@ class NetClient:
                 self.is_host = False
                 self.is_ready = False
                 self.ready = False
-        host_id = room.get("host_id")
+        host_id = _safe_id(room.get("host_id"))
         if host_id is not None and self.player_id is not None:
             self.is_host = host_id == self.player_id
 
     def _apply_track_fields(self, data: dict) -> None:
         """Guarda track_index/laps/difficulty vindos da sala ou snapshot."""
         track_index = data.get("track_index")
-        if isinstance(track_index, int) and not isinstance(track_index, bool):
-            self.room_track_index = track_index
+        if isinstance(track_index, int) \
+                and not isinstance(track_index, bool):
+            self.room_track_index = max(-1000, min(1000, track_index))
         laps = data.get("laps")
         if isinstance(laps, int) and not isinstance(laps, bool):
-            self.room_laps = laps
-        difficulty = data.get("difficulty")
-        if isinstance(difficulty, str) and difficulty:
+            # Anúncio de voltas limitado: 1..10.
+            self.room_laps = max(1, min(10, laps))
+        difficulty = _safe_text(data.get("difficulty"), 24)
+        if difficulty:
             self.room_difficulty = difficulty
 
     def _apply_snapshot(self, snapshot: dict) -> None:
-        self.snapshot = snapshot
+        self.snapshot = _cap_snapshot(snapshot)
         self._apply_track_fields(snapshot)
 
     @staticmethod
@@ -1325,7 +1463,11 @@ class NetClient:
         """Float finito > 0 com teto; inf/NaN/lixo viram None."""
         if isinstance(raw, bool) or not isinstance(raw, (int, float)):
             return None
-        value = float(raw)
+        try:
+            value = float(raw)
+        except OverflowError:
+            return _MAX_RECONNECT_BUDGET_SECONDS \
+                if raw > 0 else None
         if not math.isfinite(value) or value <= 0:
             return None
         return min(value, _MAX_RECONNECT_BUDGET_SECONDS)
@@ -1373,7 +1515,8 @@ class NetClient:
                 self.server_version = version
             if self.server_version != PROTOCOL_VERSION:
                 text = (f"Versão do protocolo incompatível: o servidor "
-                        f"usa a versão {message.get('version')!r} e o "
+                        f"usa a versão "
+                        f"{str(message.get('version'))[:24]!r} e o "
                         f"jogo usa a versão {PROTOCOL_VERSION}. Atualize "
                         "o jogo (ou o servidor) para a mesma versão.")
                 self.last_error = text
@@ -1390,7 +1533,18 @@ class NetClient:
             stamp = message.get("t")
             if isinstance(stamp, (int, float)) \
                     and not isinstance(stamp, bool):
-                rtt = max(0.0, (time.monotonic() - float(stamp)) * 1000)
+                try:
+                    stamp_value = float(stamp)
+                except OverflowError:
+                    stamp_value = None
+                # Latência em faixa física: carimbo velho/hostil
+                # não vira "latência de 10^15 ms" na fala.
+                rtt = _safe_float(
+                    (time.monotonic() - stamp_value) * 1000,
+                    lo=0.0, hi=10000.0) \
+                    if stamp_value is not None else None
+                if rtt is None:
+                    return
                 if self.latency_ms is None:
                     self.latency_ms = rtt
                     self.jitter_ms = 0.0
@@ -1401,9 +1555,9 @@ class NetClient:
         elif kind == "resumed":
             self._resume_result = True
             if "player_id" in message:
-                self.player_id = message["player_id"]
+                self.player_id = _safe_id(message["player_id"])
             if "code" in message:
-                self.room_code = message["code"]
+                self.room_code = _safe_text(message["code"], 12)
             if "is_host" in message:
                 self.is_host = bool(message["is_host"])
             if isinstance(message.get("resume_token"), str):
@@ -1415,14 +1569,14 @@ class NetClient:
                 self._last_snapshot_seq = None
                 self._apply_snapshot(message["snapshot"])
             if message.get("results"):
-                self.results = message["results"]
+                self.results = _safe_results(message.get("results"))
             elif message.get("state") == "racing":
                 self.results = None  # revanche já rolando: limpa o velho
         elif kind in ("room_created", "joined"):
             if "player_id" in message:
-                self.player_id = message["player_id"]
+                self.player_id = _safe_id(message["player_id"])
             if "code" in message:
-                self.room_code = message["code"]
+                self.room_code = _safe_text(message["code"], 12)
             if "is_host" in message:
                 self.is_host = bool(message["is_host"])
             version = message.get("version")
@@ -1452,11 +1606,12 @@ class NetClient:
         elif kind == "race_finished":
             if self.player_id is not None:
                 if "results" in message:
-                    self.results = message["results"]
+                    self.results = _safe_results(
+                        message.get("results"))
                 if isinstance(message.get("snapshot"), dict):
                     self._apply_snapshot(message["snapshot"])
         elif kind == "error":
-            self.last_error = str(message.get("message") or "")
+            self.last_error = _safe_text(message.get("message"), 200)
             if self.reconnecting:
                 # Código estável do servidor; texto só como reserva
                 # para servidor antigo. rate_limited NÃO encerra a
@@ -1479,12 +1634,10 @@ class NetClient:
                             ("retry_after", "_resume_retry_after"),
                             ("resume_deadline_in",
                              "_resume_deadline_in")):
-                        value = message.get(field)
-                        if isinstance(value, (int, float)) \
-                                and not isinstance(value, bool) \
-                                and math.isfinite(float(value)) \
-                                and float(value) >= 0:
-                            setattr(self, attr, float(value))
+                        value = self._finite_positive(
+                            message.get(field))
+                        if value is not None:
+                            setattr(self, attr, value)
                 elif code in ("resume_expired",
                               "version_mismatch") or (
                         code is None and "retomar" in self.last_error):

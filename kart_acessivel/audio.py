@@ -155,6 +155,14 @@ ver também ``SOUND_DESCRIPTIONS`` e ``SOUND_FILES``):
 - ``"brake_warning"``: zumbido triplo descendente -- frear já
   (curva forte à frente acima da velocidade segura); ver
   ``SoundBank.brake_warning(pan, urgency)``.
+- Etapa 5A, um som por significado novo: ``"casco"`` (whoosh
+  agudo de lançamento), ``"casco_hit"`` (baque+clang de acerto),
+  ``"recuperacao"`` (jingle de retomada), ``"raio"`` (estalo com presença + bong harmônico
+  tremulado), ``"drift_charge"`` (dois plucks subindo: nível de
+  carga do drift), ``"drift_boost"`` (whoosh curto de saída do
+  drift, mais agudo/curto que o turbo) e ``"slipstream"`` (vento
+  crescente do vácuo). Derivações de gravações CC0 já creditadas;
+  ver ``CREDITOS_AUDIO.md``.
 
 Música (um compositor só, Juhani Junkala, CC0): tema de título na
 abertura (``"intro"``) e no menu (``"menu"``, o mesmo tema mais baixo),
@@ -312,6 +320,40 @@ _MAX_SAMPLE = 32767
 _PEAK_LIMIT = 0.44
 _PEAK_SAMPLE = int(_PEAK_LIMIT * _MAX_SAMPLE)
 
+#: Identidade de "outro" (correção 2 da 5A): item usado por
+#: OPONENTE toca a mesma categoria reconhecível, mas 0,80x de tom
+#: (cerca de 3 semitons abaixo) e um pouco mais baixo -- antes
+#: turbo/escudo/raio/casco do oponente eram idênticos ao próprio,
+#: só mudava posição/volume, e o jogador cego não sabia de quem
+#: era o item. Declarado no mapa semântico (opponent_*).
+OPPONENT_PITCH = 0.80  # quantizado exato no cache do mixer
+# Correção 3 da 5A: óleo e recuperação de oponente a 0,80x ainda
+# colidiam espectralmente (opponent_oil x oil 0,93 -- respingo é
+# ruído de banda larga, tom desloca pouco; opponent_recuperacao x
+# casco_incoming 0,81). Esses dois descem mais: categoria ainda
+# reconhecível, identidade de "outro" inequívoca também no timbre.
+# Correção 4 da 5A: tons recalibrados nos dois métodos com os
+# sons redesenhados -- identidade próprio x oponente entre 0,51
+# e 0,77 (espectral) e oponente x casco_incoming <= 0,76. Escudo
+# a 0,80x perdia a identidade (0,15: clang estreito muda de
+# banda); a 0,90x é 0,76, ainda ~2 semitons abaixo + posicional/
+# mais baixo = escudo DE OUTRO. Casco de oponente desce a 0,70x
+# para não colidir com o novo alarme (0,86 a 0,80x). Óleo novo
+# (splash) a 0,80x já se separa (antes 0,45x pelo respingo
+# antigo de banda larga).
+OPPONENT_PITCHES = {"opponent_oil": 0.80,
+                    "opponent_recuperacao": 0.85,
+                    "opponent_turbo": 0.75,
+                    "opponent_shield": 0.90,
+                    "opponent_casco": 0.70,
+                    "opponent_raio": 0.90,
+                    "opponent_drift_boost": 0.80}
+OPPONENT_ITEM_SOUNDS = {
+    "turbo": "opponent_turbo", "escudo": "opponent_shield",
+    "oleo": "opponent_oil", "casco": "opponent_casco",
+    "recuperacao": "opponent_recuperacao", "raio": "opponent_raio",
+}
+
 #: Descrição de cada som, em português, para tutorial/README.
 SOUND_DESCRIPTIONS = {
     "menu_move": "Clique deslizante curto: mover o foco no menu.",
@@ -349,7 +391,7 @@ SOUND_DESCRIPTIONS = {
         "distância."
     ),
     "shield": "Clang metálico: escudo ativado ou bloqueando impacto.",
-    "oil": "Respingo de líquido: óleo derramado ou kart escorregando na poça.",
+    "oil": "Splash sintetizado (glug grave + gotas): óleo em campo, derramado ou escorregando na poça.",
     "skid": "Pneu cantando: derrapagem na curva, repita enquanto derrapar.",
     "reverse_beep": "Bip duplo grave: aviso de ré (só na ré, nunca item).",
     "back_on_track": "Confirmação com nota aguda: voltou para a pista.",
@@ -363,12 +405,35 @@ SOUND_DESCRIPTIONS = {
         "Zumbido triplo descendente, panorâmica para o lado da curva: "
         "frear já, velocidade acima da segura para a curva forte à frente."
     ),
+    "casco": "Whir girando grave com hiss agudo: casco lançado à frente.",
+    "casco_incoming": "Alarme warble grave-médio com hiss tremulado atrás: casco vindo, mude de lado já.",
+    "drift_charge2": "Vidro desce-e-sobe brilhante: drift nível 2 pronto.",
+    "drift_charging": "Tick grave com clique de presença (1800-3500 Hz): drift carregando.",
+    "drift_lost": "Vidro descendo: você perdeu a carga do drift.",
+    "drift_fail": "Buzz duplo descendo com presença: o drift não engatou.",
+    "slipstream_boost": "Vento arejado alto subindo: impulso do vácuo, ultrapasse.",
+    "casco_hit": "Baque com clang: o casco acertou um kart.",
+    "recuperacao": "Jingle de retomada: recuperação ativada, controle de volta.",
+    "raio": "Estalo com presença e bong harmônico: raio caiu sobre quem está à frente.",
+    "drift_charge": "Dois plucks subindo: nível de carga do drift pronto.",
+    "drift_boost": "Cantada de pneu soltando com baque: impulso de saída do drift.",
+    "slipstream": "Vento crescente: você entrou no vácuo de outro kart.",
+    "opponent_turbo": "Turbo de oponente: mesmo whoosh, tom mais grave (0,75x).",
+    "opponent_shield": "Escudo de oponente: mesmo clang, tom mais grave (0,90x).",
+    "opponent_oil": "Óleo de oponente: mesmo respingo, tom mais grave (0,80x).",
+    "opponent_casco": "Casco de oponente lançado: mesmo whir, tom mais grave (0,70x).",
+    "opponent_recuperacao": "Recuperação de oponente: mesmo jingle, tom mais grave (0,85x).",
+    "opponent_raio": "Raio de oponente: mesmo bong, tom mais grave (0,90x).",
+    "opponent_drift_boost": "Impulso de drift de oponente: mesma cantada, tom mais grave (0,80x).",
+    "casco_pass": "Passagem curta descendo ao lado: o casco cruzou fora da sua linha, você desviou.",
 }
 
 #: Aliases em português aceitos por ``play``/``play_positional``.
 SOUND_ALIASES = {"escudo": "shield", "oleo": "oil", "óleo": "oil",
                  "derrapagem": "skid", "freio": "brake_warning",
-                 "aviso_freio": "brake_warning"}
+                 "aviso_freio": "brake_warning",
+                 "recuperação": "recuperacao", "vacuo": "slipstream",
+                 "vácuo": "slipstream", "drift": "drift_boost"}
 
 #: Arquivo real (em ``assets/audio/``) de cada efeito. Fonte, autor e
 #: licença de cada um estão em ``CREDITOS_AUDIO.md`` na raiz do projeto
@@ -402,6 +467,29 @@ SOUND_FILES = {
     "curve_end": "curve_end.ogg",
     "curve_announce": "curve_announce.ogg",
     "brake_warning": "brake_warning.ogg",
+    "casco": "casco.ogg",
+    "casco_hit": "casco_hit.ogg",
+    "recuperacao": "recuperacao.ogg",
+    "raio": "raio.ogg",
+    "drift_charge": "drift_charge.ogg",
+    "drift_boost": "drift_boost.ogg",
+    "slipstream": "slipstream.ogg",
+    "casco_incoming": "casco_incoming.ogg",
+    "drift_charge2": "drift_charge2.ogg",
+    "drift_charging": "drift_charging.ogg",
+    "drift_lost": "drift_lost.ogg",
+    "drift_fail": "drift_fail.ogg",
+    "slipstream_boost": "slipstream_boost.ogg",
+    # Oponente: mesmo arquivo da categoria, identidade pelo tom
+    # fixo OPPONENT_PITCH no mixer (sem asset novo).
+    "opponent_turbo": "turbo.ogg",
+    "opponent_shield": "shield.ogg",
+    "opponent_oil": "oil.ogg",
+    "opponent_casco": "casco.ogg",
+    "opponent_recuperacao": "recuperacao.ogg",
+    "opponent_raio": "raio.ogg",
+    "opponent_drift_boost": "drift_boost.ogg",
+    "casco_pass": "casco_pass.ogg",
 }
 
 #: Mapa semântico oficial (Etapa 3A): um significado importante, um
@@ -454,6 +542,90 @@ SOUND_SEMANTIC_MAP = {
             "distinguir_de": ("finish", "position_up")},
     "finish": {"significado": "fim da corrida", "urgencia": 2,
                "distinguir_de": ("lap", "go")},
+    "turbo": {"significado": "turbo de item ativado", "urgencia": 2,
+              "distinguir_de": ("drift_boost", "slipstream")},
+    "casco": {"significado": "casco lançado à frente", "urgencia": 2,
+              "distinguir_de": ("turbo", "drift_boost")},
+    "casco_hit": {"significado": "casco acertou um kart", "urgencia": 3,
+                  "distinguir_de": ("collision", "shield")},
+    "recuperacao": {"significado": "recuperação ativada", "urgencia": 2,
+                    "distinguir_de": ("lap", "item_box")},
+    "raio": {"significado": "raio sobre quem está à frente",
+             "urgencia": 3, "distinguir_de": ("countdown", "error")},
+    "drift_charge": {"significado": "nível de carga do drift pronto",
+                     "urgencia": 2,
+                     "distinguir_de": ("curve", "curve_announce")},
+    "drift_boost": {"significado": "impulso de saída do drift",
+                    "urgencia": 2, "distinguir_de": ("turbo", "casco")},
+    "slipstream": {"significado": "entrou no vácuo de outro kart",
+                   "urgencia": 2,
+                   "distinguir_de": ("opponent_pass", "turbo")},
+    "casco_incoming": {"significado": "casco vindo atrás, mude de lado",
+                       "urgencia": 3,
+                       "distinguir_de": ("casco", "curve", "brake_warning")},
+    "drift_charge2": {"significado": "drift nível 2 pronto",
+                      "urgencia": 2,
+                      "distinguir_de": ("drift_charge", "curve")},
+    "drift_charging": {"significado": "drift carregando",
+                       "urgencia": 1,
+                       "distinguir_de": ("curve", "drift_charge")},
+    "drift_lost": {"significado": "perdeu a carga do drift",
+                   "urgencia": 2, "distinguir_de": ("error", "drift_fail")},
+    "drift_fail": {"significado": "drift não engatou",
+                   "urgencia": 2, "distinguir_de": ("error", "drift_lost")},
+    "slipstream_boost": {"significado": "impulso do vácuo, ultrapasse",
+                         "urgencia": 2,
+                         "distinguir_de": ("drift_boost", "turbo")},
+    # Família intencional "item de oponente": mesma categoria do
+    # item próprio, tom 0,80x = é de outro kart, não seu.
+    "opponent_turbo": {"significado": "oponente usou turbo (tom grave)",
+                       "urgencia": 2, "distinguir_de": ("turbo", "curve")},
+    "opponent_shield": {"significado": "oponente usou escudo (tom grave)",
+                        "urgencia": 2,
+                        "distinguir_de": ("shield", "curve")},
+    "opponent_oil": {"significado": "oponente derramou óleo (tom bem grave)",
+                     "urgencia": 2, "distinguir_de": ("oil", "curve")},
+    "opponent_casco": {"significado": "oponente lançou casco (tom grave)",
+                       "urgencia": 3,
+                       "distinguir_de": ("casco", "casco_incoming")},
+    "opponent_recuperacao": {
+        "significado": "oponente usou recuperação (tom bem grave)",
+        "urgencia": 1, "distinguir_de": ("recuperacao", "lap")},
+    "opponent_raio": {"significado": "oponente usou raio (tom grave)",
+                      "urgencia": 3,
+                      "distinguir_de": ("raio", "casco_incoming")},
+    "opponent_drift_boost": {
+        "significado": "oponente saiu do drift com impulso (tom grave)",
+        "urgencia": 1, "distinguir_de": ("drift_boost", "turbo")},
+    "casco_pass": {"significado": "casco cruzou fora da linha: você desviou",
+                   "urgencia": 2,
+                   "distinguir_de": ("casco_incoming", "curve",
+                                    "opponent_pass")},
+    # Correção 3 da 5A: mapa completo (48/48 sons). Menu, posição,
+    # pausa, erro e passagem de oponente eram legado fora do mapa;
+    # agora têm significado/urgência declarados como os demais.
+    "menu_move": {"significado": "foco do menu moveu",
+                  "urgencia": 1,
+                  "distinguir_de": ("menu_select", "menu_back")},
+    "menu_select": {"significado": "opção do menu confirmada",
+                    "urgencia": 1,
+                    "distinguir_de": ("menu_move", "item_used")},
+    "menu_back": {"significado": "voltou no menu",
+                  "urgencia": 1,
+                  "distinguir_de": ("menu_move", "error")},
+    "position_up": {"significado": "ganhou uma posição",
+                    "urgencia": 2,
+                    "distinguir_de": ("position_down", "lap")},
+    "position_down": {"significado": "perdeu uma posição",
+                      "urgencia": 2,
+                      "distinguir_de": ("position_up", "error")},
+    "pause": {"significado": "jogo pausado ou retomado",
+              "urgencia": 1, "distinguir_de": ("menu_select", "error")},
+    "error": {"significado": "ação inválida",
+              "urgencia": 2, "distinguir_de": ("drift_fail", "menu_back")},
+    "opponent_pass": {"significado": "oponente passando ao lado",
+                      "urgencia": 2,
+                      "distinguir_de": ("slipstream", "casco_pass")},
 }
 
 #: Variantes reais em rodízio (round-robin) por evento: a cada disparo
@@ -549,6 +721,17 @@ SOUND_TARGET_RMS_DB = {
     "reverse_beep": -15.0, "back_on_track": -16.5, "curve_end": -17.0,
     "curve_announce": -15.6,
     "brake_warning": -11.8,
+    # Etapa 5A: confirmações de ação na mesma faixa do item.
+    "casco": -14.5, "casco_hit": -13.5, "recuperacao": -14.5,
+    "raio": -13.5, "drift_charge": -14.0, "drift_boost": -14.5,
+    "slipstream": -15.5, "casco_incoming": -13.0,
+    "drift_charge2": -13.5, "drift_charging": -14.5,
+    "drift_lost": -15.0, "drift_fail": -16.0,
+    "slipstream_boost": -14.5,
+    "opponent_turbo": -16.5, "opponent_shield": -15.8,
+    "opponent_oil": -16.4, "opponent_casco": -15.5,
+    "opponent_recuperacao": -15.5, "opponent_raio": -14.5,
+    "opponent_drift_boost": -15.5, "casco_pass": -14.5,
 }
 
 #: Ganho fino de mixagem sobre o arquivo já masterizado (só corrige o
@@ -579,7 +762,14 @@ _SOUND_RMS_NORMALIZE = frozenset(
      # (RMS -17,3/-18,5, centroide baixo, mascarados pelo
      # motor). Normalizar casa as variantes no alvo novo.
      "curve", "item_near", "item_used", "oil", "curve_announce",
-     "countdown", "reverse_beep"})
+     "countdown", "reverse_beep",
+     # Etapa 5A: derivados renormalizados no alvo, como os demais.
+     "casco", "casco_hit", "recuperacao", "raio", "drift_charge",
+     "drift_boost", "slipstream", "casco_incoming", "drift_charge2",
+     "drift_charging", "drift_lost", "drift_fail",
+     "slipstream_boost", "opponent_turbo", "opponent_shield",
+     "opponent_oil", "opponent_casco", "opponent_recuperacao",
+     "opponent_raio", "opponent_drift_boost", "casco_pass"})
 
 #: Shelf de presença (clareza) aplicado antes da renormalização
 #: nos sinais que o jogador cego precisa separar do motor:
@@ -617,6 +807,18 @@ SOUND_PRIORITY = {
     "back_on_track": 72, "reverse_beep": 66, "curve_end": 64,
     "curve_announce": 68,
     "brake_warning": 92,
+    "casco": 78, "casco_hit": 86, "recuperacao": 80, "raio": 88,
+    # drift_charge ABAIXO do bip de curva (72): não mascara a
+    # orientação (correção 5A; antes 74, acima do bip).
+    "drift_charge": 68, "drift_boost": 78, "slipstream": 66,
+    "casco_incoming": 90, "drift_charge2": 70,
+    "drift_charging": 62, "drift_lost": 66, "drift_fail": 64,
+    "slipstream_boost": 76,
+    # Oponente abaixo do próprio: informação, não confirmação.
+    "opponent_turbo": 60, "opponent_shield": 62,
+    "opponent_oil": 60, "opponent_casco": 66,
+    "opponent_recuperacao": 56, "opponent_raio": 70,
+    "opponent_drift_boost": 58, "casco_pass": 74,
 }
 
 #: Tetos de vozes simultâneas por categoria: orientação no máximo duas
@@ -636,7 +838,15 @@ _SOUND_CATEGORY = {
 _EVENT_CAPS = {"collision": 2, "shield": 2, "oil": 2, "turbo": 1,
                "brake_warning": 1,
                "opponent_pass": 1, "item_near": 1, "curve": 2,
-               "curve_announce": 1}
+               "curve_announce": 1, "casco": 1, "raio": 1,
+               "drift_charge": 1, "drift_boost": 1, "slipstream": 1,
+               "casco_incoming": 1, "drift_charge2": 1,
+               "drift_charging": 1, "drift_lost": 1, "drift_fail": 1,
+               "slipstream_boost": 1, "opponent_turbo": 1,
+               "opponent_shield": 1, "opponent_oil": 1,
+               "opponent_casco": 1, "opponent_recuperacao": 1,
+               "opponent_raio": 1, "opponent_drift_boost": 1,
+               "casco_pass": 1}
 
 #: Anti-saturação no mixer: intervalo mínimo (s) entre repetições do
 #: mesmo evento quando nada mudou (mesmo lado/pan/volume parecido) e
@@ -658,6 +868,15 @@ _SOUND_THROTTLE = {
     # 0,9/1,4/2,0 s por proximidade): throttle de 2,0 s fazia o
     # whoosh sumir justamente na ultrapassagem (0,47/s audível).
     "opponent_pass": (0.42, 0.30),
+    # Vento do vácuo: o jogo pede a cada 0,9 s subindo até o
+    # impulso em 2,0 s; throttle de 2,5 s coalescia tudo num
+    # vento só (correção 2 da 5A). 0,8 s deixa passar os pedidos
+    # de 0/0,9/1,8 s antes do impulso, sem metralhar.
+    "slipstream": (0.8, 0.8),
+    "drift_charge": (0.4, 0.4),
+    "drift_charge2": (0.4, 0.4),
+    "drift_charging": (0.4, 0.4),
+    "drift_fail": (1.2, 1.2),
     "menu_move": (0.07, 0.07),
     "brake_warning": (0.85, 0.45),
     "curve_announce": (0.75, 0.40),
@@ -713,7 +932,7 @@ _GUIDANCE_SOUNDS = frozenset(
 #: sidechain forte sobre motor/música/oponentes.
 _CRITICAL_SOUNDS = frozenset(
     {"collision", "brake_warning", "go", "countdown", "finish",
-     "error"})
+     "error", "casco_incoming"})
 #: Loops de estado (derrapando/fora da pista): são a informação
 #: contínua de aderência do jogador cego; piso de compensação
 #: próprio e sidechain brando enquanto ativos, em vez de caírem
@@ -727,7 +946,13 @@ _STATE_LOOP_SOUNDS = frozenset({"skid", "offroad"})
 #: ultrapassagem/item. Piso próprio, abaixo da orientação.
 _SECONDARY_SOUNDS = frozenset(
     {"opponent_pass", "turbo", "item_box", "item_used", "shield",
-     "oil", "position_up", "position_down", "lap", "finish"})
+     "oil", "position_up", "position_down", "lap", "finish",
+     "casco", "casco_hit", "recuperacao", "raio", "drift_charge",
+     "drift_boost", "slipstream", "casco_incoming", "drift_charge2",
+     "drift_charging", "drift_lost", "drift_fail",
+     "slipstream_boost", "opponent_turbo", "opponent_shield",
+     "opponent_oil", "opponent_casco", "opponent_recuperacao",
+     "opponent_raio", "opponent_drift_boost", "casco_pass"})
 #: Sidechain (fator sobre motor/música/oponentes) e duração por
 #: classe de evento: crítico abre espaço de verdade, orientação
 #: abre menos, loop de estado segura um espaço brando contínuo.
@@ -811,6 +1036,18 @@ _PITCH_STEPS = {
     "turbo": (1.0, 0.97, 1.04),
     "item_box": (1.0, 0.98, 1.03),
     "item_used": (1.0, 0.98, 1.03),
+    "casco": (1.0, 0.97, 1.04),
+    "drift_boost": (1.0, 0.98, 1.03),
+    "slipstream": (1.0, 0.98, 1.02),
+    # Identidade de oponente: tom fixo 0,80x, sem rodízio (o
+    # rodízio apagaria a diferença próprio x outro).
+    "opponent_turbo": (OPPONENT_PITCHES["opponent_turbo"],),
+    "opponent_shield": (OPPONENT_PITCHES["opponent_shield"],),
+    "opponent_oil": (OPPONENT_PITCHES["opponent_oil"],),
+    "opponent_casco": (OPPONENT_PITCHES["opponent_casco"],),
+    "opponent_recuperacao": (OPPONENT_PITCHES["opponent_recuperacao"],),
+    "opponent_raio": (OPPONENT_PITCHES["opponent_raio"],),
+    "opponent_drift_boost": (OPPONENT_PITCHES["opponent_drift_boost"],),
 }
 #: Microvariação de volume (dB) em rodízio, junto do tom.
 _VOLUME_STEPS_DB = (0.0, -1.0, 0.7, -0.5, 0.4)
@@ -1873,7 +2110,23 @@ POSITIONAL_MAX_DISTANCE = 100.0
 #: barramento cheio, enterrada sob o motor. Motores posicionais têm
 #: lei própria (``_positional_engine_level``).
 _POSITIONAL_ALERT_EXPONENT = {"item_near": 0.65, "opponent_pass": 0.60,
-                              "collision": 0.55}
+                              "collision": 0.55,
+                              # Correção 3 da 5A: item de oponente
+                              # com compressão tipo ping -- a lei
+                              # genérica + volume do jogo somavam
+                              # -26,3 dB a 50 m (inaudível além de
+                              # ~35 m apesar do gate de 70 m). Com
+                              # expoente 0,55 e sem a dupla
+                              # atenuação no game.py: -10,6 dB a
+                              # 50 m à frente, -13,4 atrás, -14,3
+                              # a 70 m à frente (relativos).
+                              "opponent_turbo": 0.55,
+                              "opponent_shield": 0.55,
+                              "opponent_oil": 0.55,
+                              "opponent_casco": 0.55,
+                              "opponent_recuperacao": 0.55,
+                              "opponent_raio": 0.55,
+                              "opponent_drift_boost": 0.55}
 
 #: Quanto um som atrás do jogador é atenuado em relação ao mesmo som à
 #: frente, na mesma distância (atrás é mais baixo, mas ainda perceptível).
@@ -7008,7 +7261,8 @@ class SoundBank:
         elif name in _GUIDANCE_SOUNDS:
             self._trigger_guidance_duck()
         elif name in ("item_used", "item_box", "turbo",
-                      "shield", "oil", "opponent_pass"):
+                      "shield", "oil", "opponent_pass", "casco",
+                      "recuperacao", "raio", "drift_boost"):
             # opponent_pass junto da ação: whoosh distante
             # enterrava sob o motor com o sidechain secundário
             # genérico (0,66) -- passagem é aviso espacial.

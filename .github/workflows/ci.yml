@@ -107,3 +107,45 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path $env:USERPROFILE | Out-Null
           python main.py --smoke
+
+  similaridade:
+    # Correção 5/6 da 5A: os testes de similaridade/presença
+    # pulavam sem numpy/ffmpeg no CI (skip silencioso) e as
+    # classes das correções 2/3 ficavam fora do job. Este job
+    # provisiona os dois, roda TODAS as classes de
+    # similaridade/presença (correções 2-6) e FALHA se qualquer
+    # teste pular (skip neste job é defeito, não ausência).
+    name: similaridade (numpy + ffmpeg)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v4
+      - name: Instalar o Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar ffmpeg e dependencias
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt numpy
+      - name: Rodar similaridade nos dois metodos (sem skip)
+        run: |
+          python - <<'PY'
+          import sys, unittest
+          names = [
+              "tests.test_etapa5a_correcao2.SimilaridadeTest",
+              "tests.test_etapa5a_correcao3.SimilaridadeResidualTest",
+              "tests.test_etapa5a_correcao4.SimilaridadeDoisMetodosTest",
+              "tests.test_etapa5a_correcao5.PresencaAudioTest",
+              "tests.test_etapa5a_correcao6.SimilaridadePresencaTest",
+          ]
+          suite = unittest.TestLoader().loadTestsFromNames(names)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.skipped:
+              print("SKIP no job de similaridade:", result.skipped)
+              sys.exit(1)
+          sys.exit(0 if result.wasSuccessful() else 1)
+          PY

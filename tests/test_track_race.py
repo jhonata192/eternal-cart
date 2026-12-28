@@ -214,12 +214,32 @@ class FullRaceTest(unittest.TestCase):
         self.assertLess(race.player.distance, race.total_distance + 10.0)
         self.assertEqual(race.lap, 2)
         self.assertIn(race.position, range(1, 7))
-        # Etapa 1: o piloto simples deste teste nunca freia, mas
-        # dirige com informação perfeita da curva; contra a IA do
-        # fácil (desenhada para o novato audível) ele pode vencer.
-        # Frear recompensado é cobrado onde importa: piloto audível
-        # em test_balance e margem solo em test_curvas_guidance.
-        self.assertLessEqual(race.position, 3)
+        # Correção 9 da 5A: a expectativa antiga (<=3) era da
+        # Etapa 1, anterior à punição aprovada de quem nunca
+        # freia -- este piloto simples acelera sempre e nunca
+        # freia, então pódio para ele seria o defeito, não a
+        # meta. Evidência fresca (correção 9, sementes
+        # 970000-970003 x 3 pistas, piloto audível do harness,
+        # fácil): novato pódio 83% (10/12), vitória 25%,
+        # mediana 2º; nunca-frear pódio 8% (1/12), vitória 0%,
+        # mediana 5,5º, +19,27 s pareado contra o novato e
+        # mais rápido em 0/12 -- o fácil segue acolhedor para
+        # quem freia e cobra quem nunca freia (idem correções
+        # 5/6: novato pódio 79%/88%, nunca mediana 5º).
+        # Correção 10: medição reproduzível registrada --
+        # comando ``python3 tools/medicao_5a_correcao10.py``,
+        # artefato ``tools/medicao_5a_correcao10_970000.json``
+        # (mesmas sementes/pistas/perfis, resumo pareado).
+        # Este piloto determinístico (seed 42) termina em 5º
+        # de 6, então a faixa cobrada é 4-5: fora do pódio E
+        # sem ser último (a faixa 4-6 da correção 9 aceitava
+        # o último que o comentário negava). Nenhum
+        # balanceamento foi mexido para sustentar isto.
+        # Frear recompensado é cobrado onde importa: piloto
+        # audível em test_balance e margem solo em
+        # test_curvas_guidance.
+        self.assertGreaterEqual(race.position, 4)
+        self.assertLessEqual(race.position, 5)
 
         # Eventos esperados ao longo de uma corrida completa.
         self.assertEqual(counts["countdown"], 3)

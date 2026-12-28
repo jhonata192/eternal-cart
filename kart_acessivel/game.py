@@ -35,6 +35,7 @@ volta ao desenho interno equivalente.
 from __future__ import annotations
 
 import gc
+import hashlib
 import inspect
 import json
 import math
@@ -408,7 +409,8 @@ def _fb_main_menu():
     return _FbMenu("Menu principal", [
         _FbMenuItem("Jogar offline", "play_offline", description="Corrida contra o computador"),
         _FbMenuItem("Jogar online", "play_online", description="Criar ou entrar em uma sala"),
-        _FbMenuItem("Tutorial", "tutorial", description="Aprenda os comandos"),
+        _FbMenuItem("Tutorial", "tutorial", description="O essencial antes da primeira corrida"),
+        _FbMenuItem("Tutorial detalhado", "tutorial_detalhado", description="Todos os sons, modos e configurações"),
         _FbMenuItem("Configurações", "settings", description="Voz, sons e corrida"),
         _FbMenuItem("Sair", "quit"),
     ])
@@ -545,6 +547,8 @@ pause_menu = getattr(_menus_mod, "pause_menu", None) or _fb_pause_menu
 online_menu = getattr(_menus_mod, "online_menu", None) or _fb_online_menu
 settings_menu = getattr(_menus_mod, "settings_menu", None) or _fb_settings_menu
 TUTORIAL_PAGES = getattr(_menus_mod, "TUTORIAL_PAGES", None) or _FB_TUTORIAL_PAGES
+TUTORIAL_DETAIL_PAGES = (getattr(_menus_mod, "TUTORIAL_DETAIL_PAGES", None)
+                         or TUTORIAL_PAGES)
 NetClient = getattr(_net_mod, "NetClient", None) or _FbNetClient
 NetError = getattr(_net_mod, "NetError", None) or _FbNetError
 
@@ -555,6 +559,19 @@ ITEM_NAMES = {
     "bomb": "bomba", "bomba": "bomba", "lightning": "raio", "raio": "raio",
     "coin": "moeda", "moeda": "moeda", "ghost": "fantasma",
     "escudo": "escudo", "oleo": "óleo", "óleo": "óleo",
+    "casco": "casco", "recuperacao": "recuperação",
+    "recuperação": "recuperação",
+}
+
+#: Explicação falada na primeira vez que cada item é pego (Etapa 5A:
+#: seis itens, cada um com função clara ensinada na hora).
+ITEM_DESCRIPTIONS = {
+    "turbo": "acelera forte por alguns segundos; guarde para a reta",
+    "escudo": "protege de óleo, casco, raio e colisão por alguns segundos",
+    "óleo": "deixe atrás de você para quem passar por ele rodar",
+    "casco": "lança um casco à frente; quem vai na frente pode desviar",
+    "recuperação": "recupera o controle, zera a derrapagem e retoma a velocidade",
+    "raio": "deixa quem está à frente mais lento por alguns segundos",
 }
 
 
@@ -565,6 +582,21 @@ def item_name(item):
     return ITEM_NAMES.get(key, key.replace("_", " "))
 
 
+#: Os seis itens da 5A. Item fora desta lista (snapshot de versão
+#: nova, dado corrompido, tipo não-hashável) é "sem item" em TODO
+#: lugar -- HUD, ícone, held 3D e fala (correção 4 da 5A: antes o
+#: painel dizia "Banana" com tecla Espaço, o ícone caía no alias
+#: de óleo e o held 3D sumia: três respostas para o mesmo dado).
+KNOWN_ITEMS = frozenset(
+    ("turbo", "escudo", "oleo", "casco", "recuperacao", "raio"))
+
+
+def known_item(item):
+    """Item válido dos seis, ou None (nunca levanta)."""
+    return item if isinstance(item, str) and item in KNOWN_ITEMS \
+        else None
+
+
 def _get(obj, key, default=None):
     """Lê ``key`` de dict ou objeto, sem levantar exceção."""
     if obj is None:
@@ -572,6 +604,278 @@ def _get(obj, key, default=None):
     if isinstance(obj, dict):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+# -- fronteira snapshot (correção 5 da 5A) --------------------------------
+# Snapshot/evento online é dado externo: tipo errado NÃO pode
+# derrubar o jogo nem desligar o 3D. Antes, distance=[10]/"rapido",
+# players=123, pools=123 e time=[1] levantavam TypeError/ValueError
+# em _race_view FORA do try do render (derrubava o jogo, não só o
+# 3D), events=123 e lap="dois" após volta numérica levantavam em
+# _apply_snapshot, e inteiro gigante (10**400) levantava
+# OverflowError no float() de _finite/num/_race_view. Toda leitura
+# de snapshot/evento passa por estes ajudantes: float seguro com
+# OverflowError, lista/dict seguros, int seguro p/ lap/countdown/
+# posição e item só via known_item. Nunca levantam.
+
+def _safe_float(value, default=0.0, lo=None, hi=None):
+    """Float finito de dado externo, ou ``default`` (nunca levanta).
+
+    Bool não é número aqui (JSON distingue); string numérica é
+    aceita, "rapido" não; inteiro gigante/inf/NaN viram default.
+    ``lo``/``hi`` limitam a faixa física do campo.
+    """
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    if lo is not None:
+        number = max(lo, number)
+    if hi is not None:
+        number = min(hi, number)
+    return number
+
+
+def _safe_int(value, default=None, lo=None, hi=None):
+    """Int de dado externo (lap/countdown/posição), ou default.
+
+    Float finito vira int truncado; string numérica inteira é
+    aceita; "dois", lista, dict, bool e gigante viram default
+    (ou o teto, se ``hi`` limita e o valor é int gigante positivo).
+    """
+    if isinstance(value, bool) or value is None:
+        return default
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            return default
+        number = int(value)
+    elif isinstance(value, str):
+        try:
+            number = int(value.strip())
+        except ValueError:
+            return default
+    else:
+        return default
+    if lo is not None and number < lo:
+        return default if hi is None else max(lo, min(hi, number))
+    if hi is not None and number > hi:
+        return hi
+    return number
+
+
+# Correção 6 da 5A (escala/fronteira): tetos físicos de toda
+# fronteira externa, no tamanho real de uma corrida (8 karts,
+# itens a cada ~21 s). Snapshot/lobby/eventos hostis com dezenas
+# de milhares de players/pools/projéteis/eventos não podem virar
+# trabalho quadrático nem fala/render sem fim: corta-se no teto
+# ANTES de iterar, e strings de id/nome/estado são truncadas.
+_MAX_PLAYERS = 32
+_MAX_OPPONENTS = 31
+_MAX_POOLS = 64
+_MAX_PROJECTILES = 64
+_MAX_EVENTS = 64
+_MAX_LOBBY_PLAYERS = 32
+
+# Correção 7 da 5A (cama opponent_pass): orçamento por janela
+# além do intervalo global. A cauda (novato/nunca disputando o
+# pelotão) chegava a ~50 whoosh/corrida, gap mediano 2,42 s,
+# arquivo de 0,95 s em nível cheio = ~24% da corrida sob a
+# cama. Janela móvel de 60 s: no máximo 8 no total, e quem
+# NÃO está passando de verdade só usa 5 -- 3 vagas ficam
+# reservadas para passagem real (orientação de quem cruza a
+# linha do jogador). Motores posicionais dos 3 mais próximos
+# (até 60 m) não são afetados: presença perto segue audível.
+_WHOOSH_WINDOW_S = 60.0
+_WHOOSH_WINDOW_CAP = 8
+_WHOOSH_WINDOW_CAP_NEAR = 5
+
+
+def _safe_list(value, cap=None):
+    """Lista/tupla de snapshot (cortada em ``cap``), ou []."""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return list(value[:cap]) if cap is not None else list(value)
+
+
+def _safe_text(value, cap=120, default=""):
+    """Texto externo truncado (nunca str() de lista/dict gigante)."""
+    if isinstance(value, str):
+        return value.strip()[:cap]
+    return default
+
+
+def _safe_name(value, default="Piloto"):
+    """Nome de piloto de snapshot: só string não-vazia, truncada."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()[:40]
+    return default
+
+
+def _safe_projectile_id(value):
+    """Id de projétil preservando DISTINÇÃO (correções 7/8/9 da 5A).
+
+    Servidor novo manda uid sequencial pequeno (int, escopo da
+    corrida/sala -- correção 9). Servidor antigo mandava
+    id(proj) ~1,35e14: clampá-lo a 1e12 fundia todos os cascos
+    num id só e o 2º/3º sumia como escalada. Int de até 63 bits
+    vira a própria string decimal (distinta, <=19 chars, hash
+    O(1)); gigante hostil (>63 bits) vira None -- nunca str()
+    de 10**400 nem clamp que funde identidades. Float integral
+    seguro (<=2**53, ex.: id antigo 1,35e14 que atravessou
+    JSON/JS como float) vira o int exato: valores float
+    distintos seguem distintos; distinção já perdida na
+    serialização float não é inventada.
+
+    Correção 9: string numérica inteira normaliza para o MESMO
+    id do int (``5``, ``"5"``, ``"005"`` e ``5.0`` são o mesmo
+    projétil -- servidor que serializa o uid como string não
+    inventa um segundo casco). String não numérica ganha o
+    prefixo de namespace ``s:`` e string longa vira hash
+    ``h:`` + SHA-256 truncado: um id literal ``"h:<digest>"``
+    vira ``"s:h:<digest>"`` e nunca colide com o hash de um id
+    longo (correção 8: truncar em 64 fundia ids com o mesmo
+    prefixo de 64).
+
+    Correção 10: a normalização numérica vem ANTES do hash e
+    sem teto de comprimento do padding -- ``"000...005"`` com
+    100 (ou 10000) zeros é o mesmo projétil 5, não um segundo
+    casco hasheado. Os zeros à esquerda saem antes de qualquer
+    ``int()`` (sem conversão gigante hostil); numérico com
+    mais de 19 dígitos significativos hasheia a forma canônica
+    (sinal + dígitos sem padding, ``-0`` == ``0``), então
+    variantes de padding do mesmo gigante coincidem e
+    gigantes distintos seguem distintos.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        sign = ""
+        digits = text
+        if text[:1] in ("+", "-"):
+            sign, digits = text[0], text[1:]
+        if digits and digits.isascii() and digits.isdigit():
+            significant = digits.lstrip("0") or "0"
+            if significant == "0":
+                return 0
+            if len(significant) <= 19:
+                value = int(sign + significant)
+            else:
+                canonical = ("-" if sign == "-" else "") + significant
+                digest = hashlib.sha256(
+                    ("num:" + canonical).encode("ascii")).hexdigest()
+                return "h:" + digest[:40]
+        elif len(text) <= 64:
+            return "s:" + text
+        else:
+            digest = hashlib.sha256(
+                text.encode("utf-8", "surrogatepass")).hexdigest()
+            return "h:" + digest[:40]
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer() \
+                or abs(value) > 2 ** 53:
+            return None
+        value = int(value)
+    if isinstance(value, int):
+        if value.bit_length() <= 63:
+            return value if abs(value) <= 10 ** 12 else str(value)
+        return None
+    return None
+
+
+# Correção 9 da 5A (spam/memória da fala): tetos duros da fila
+# do cliente. Texto de fala capado em caracteres E bytes (nome
+# hostil/texto gigante não vira fila nem estimativa sem fim);
+# fila com no máximo 6 pendentes; ids de casco fundidos só os
+# últimos 8 (busca O(1) prático, contagem "vários" preservada);
+# chaves de throttle no máximo 64 (a mais antiga sai).
+_SPEECH_TEXT_MAX_CHARS = 1200
+_SPEECH_TEXT_MAX_BYTES = 2400
+_SPEECH_QUEUE_CAP = 6
+_SPEECH_LAST_KEY_CAP = 64
+_CASCO_IDS_CAP = 8
+_CASCO_COUNT_CAP = 99
+# Renovação máxima de max_age por espera atrás de fala/fila
+# (correção 9): a idade não corre enquanto o pendente está
+# bloqueado, mas a cauda é capada -- spam de urgentes não
+# mantém um aviso vivo para sempre.
+_SPEECH_MAX_AGE_RENEWAL_CAP = 12.0
+# Pausa da fila ao desligar a acessibilidade (correção 9):
+# pendente não-casco (raio) sobrevive ao toggle off->on, com a
+# idade pausada por no máximo isto; desligado por mais tempo,
+# o aviso envelhece e expira em vez de falar velho ao religar.
+_SPEECH_PAUSE_CAP = 10.0
+# Correção 10 (atualidade por tipo): idade ABSOLUTA máxima de
+# um pendente, contada da chegada, que a renovação por espera
+# atrás de fala/fila (e a pausa do toggle) NÃO estende. Aviso
+# direcional velho (fora da pista/curva/óleo) pode mandar para
+# o lado errado: teto de 6 s preserva o triple da correção 9
+# (fora da pista falando a 5,05 s de idade, atrás de
+# casco+raio+volta) e expira o que esperou mais que isso.
+# Raio/volta/posição envelhecem um pouco mais devagar; menu/
+# lobby não têm teto absoluto (anúncio de tela, defensável
+# após toggle longo) e countdown já expira em <=1,2 s.
+_SPEECH_ABSOLUTE_MAX_AGE = {
+    "offroad": 6.0, "curve_speech": 6.0, "collision": 6.0,
+    "spin": 6.0, "oil_ahead": 6.0, "opponent_oil": 6.0,
+    "position": 8.0, "raio_hit": 8.0, "lap": 10.0,
+    "item": 10.0,
+}
+# Correção 10 (toggle longo): pausa da idade ao desligar a
+# acessibilidade, por tipo. Raio pendente preservado num
+# toggle rápido (off->on em ~1 s) continua falando; desligado
+# por 14-15 s, o raio (efeito já passado) expira em vez de
+# anunciar velho ao religar. Menu/lobby pausam por muito mais
+# (a tela continua lá); o resto usa _SPEECH_PAUSE_CAP.
+_SPEECH_PAUSE_CAP_BY_KEY = {
+    "raio_hit": 3.0, "offroad": 2.0, "curve_speech": 2.0,
+    "collision": 2.0, "spin": 2.0, "oil_ahead": 3.0,
+    "position": 3.0, "lap": 5.0, "item": 5.0,
+    "menu": 60.0, "lobby": 60.0,
+}
+# Correção 10 (som do casco): casco_incoming.ogg dura 0,55 s
+# com teto de 1 voz no mixer -- cada disparo REINICIA o alarme
+# e mascara a fala. O som coalesce com a fusão: evento que a
+# fala fundiu em silêncio não toca, e dentro da duração do
+# alarme só um marco estritamente mais perto (colado) ou fuga
+# para o outro lado (pan novo) redispara.
+_CASCO_SOUND_COOLDOWN_S = 0.55
+
+
+def _cap_speech_text(text):
+    """Texto de fala capado em chars/bytes, sem quebrar UTF-8."""
+    text = str(text)
+    if len(text) > _SPEECH_TEXT_MAX_CHARS:
+        text = text[:_SPEECH_TEXT_MAX_CHARS - 1].rstrip() + "…"
+    encoded = text.encode("utf-8", "surrogatepass")
+    if len(encoded) > _SPEECH_TEXT_MAX_BYTES:
+        text = encoded[:_SPEECH_TEXT_MAX_BYTES - 3].decode(
+            "utf-8", "ignore").rstrip() + "…"
+    return text
+
+
+def _safe_id(value):
+    """Id/dono de snapshot: str truncada/int seguro, ou None.
+
+    Correção 6: id string gigante vira chave de cache/dict com
+    hash O(n) a cada frame; truncar em 64 mantém o custo O(1)
+    prático e int gigante é limitado à faixa de id plausível.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        return value.strip()[:64] or None
+    if isinstance(value, int):
+        return max(-10 ** 12, min(10 ** 12, value))
+    return None
 
 
 def _load_settings():
@@ -1179,6 +1483,7 @@ class Game:
         self._item_near_last = 0.0
         self._item_near_box = None       # caixa já anunciada por voz
         self._whoosh_last = 0.0          # teto global do opponent_pass
+        self._whoosh_times = []          # orçamento/janela (corr. 7)
         self._engine_keys_on = set()     # motores posicionais ligados
         # Orientação contínua (curva/fora da pista/óleo).
         self._curve_beep_last = 0.0
@@ -1200,6 +1505,10 @@ class Game:
         # descartada em vez de atrasar avisos importantes.
         self._speech_busy_until = 0.0
         self._speech_pending = None      # dict(text, priority, key, at, force)
+        # Correção 8 da 5A: fila segura atrás do pendente -- a
+        # fusão de cascos (e interrupções urgentes) não apaga
+        # mais um pendente não-casco (raio/volta/fora da pista).
+        self._speech_pending_queue = []
         self._speech_last_by_key = {}
         # Piso/hierarquia entre urgentes: nenhum urgente é cortado em
         # fragmentos; quem perde a hierarquia espera o piso e fala depois.
@@ -1207,6 +1516,23 @@ class Game:
         self._speech_floor_until = 0.0
         self._speech_current_rank = 0
         self._speech_current_key = None
+        self._speech_current_text = ""
+        # Estado do casco falando (contagem/base/ids/urgência da
+        # base), limpo por inteiro no reset de corrida.
+        self._speech_casco_count = 0
+        self._speech_casco_base = None
+        self._speech_casco_ids = ()
+        self._speech_casco_urgency = None
+        # Correção 9: instante em que a acessibilidade desligou
+        # com pendente não-casco preservado (idade pausada).
+        self._speech_paused_at = None
+        # Correção 10: último alarme de casco tocado (instante,
+        # lado de fuga, marco) para coalescer o som com a fala
+        # fundida -- spam de casco_incoming não reinicia o
+        # alarme de 1 voz por cima da frase.
+        self._casco_sound_last_at = None
+        self._casco_sound_escape = None
+        self._casco_sound_mark = None
         self._items_announced = set()    # item já explicado uma vez
         self._track_announced_at = 0.0   # p/ não cortar o anúncio da pista
         self._countdown_spoken = set()
@@ -1280,7 +1606,14 @@ class Game:
                     return _art_mod.get_font(nominal, bold=bold)
                 except Exception:
                     pass
-            return pygame.font.SysFont(None, nominal, bold=bold)
+            # Correção 4 da 5A: sem art, o fallback usa o MESMO
+            # tamanho real 0,68x do nominal (art._FONT_SCALE) --
+            # o nominal cheio vazava dos painéis calibrados.
+            scale = getattr(_art_mod, "_FONT_SCALE", 0.68) \
+                if _art_mod is not None else 0.68
+            return pygame.font.SysFont(
+                None, max(9, int(round(nominal * scale))),
+                bold=bold)
 
         self.font_huge = make(190, 220)
         self.font_title = make(84, 96)
@@ -1381,7 +1714,8 @@ class Game:
         defaults = {
             "accelerate": ["up", "w"], "brake": ["down", "s"],
             "steer_left": ["left", "a"], "steer_right": ["right", "d"],
-            "use_item": ["space"], "pause": ["p"], "restart": ["r"],
+            "use_item": ["space"], "drift": ["lshift", "rshift", "c"],
+            "pause": ["p"], "restart": ["r"],
             "confirm": ["return"], "back": ["escape"],
             "menu_up": ["up", "w"], "menu_down": ["down", "s"],
             "speak_status": ["tab"], "speak_item": ["i"],
@@ -1429,8 +1763,45 @@ class Game:
         except Exception:
             pass
 
+    def _clear_speech_current_state(self):
+        """Limpa a fala ATUAL (busy/piso/chave/casco falando).
+
+        Correção 9: o mesmo estado que F4 e o reset de corrida
+        limpam. Sem isto, desligar e religar a acessibilidade
+        (F2 off->on) mantinha contagem/base/ids do casco que
+        estava falando e o primeiro casco novo fundia falso
+        ("Dois cascos" de uma corrida que já silenciou).
+        """
+        self._speech_busy_until = 0.0
+        self._speech_floor_until = 0.0
+        self._speech_started_at = 0.0
+        self._speech_current_rank = 0
+        self._speech_current_key = None
+        self._speech_current_text = ""
+        self._speech_casco_count = 0
+        self._speech_casco_base = None
+        self._speech_casco_ids = ()
+        self._speech_casco_urgency = None
+        # Correção 10: o alarme coalescido também reseta --
+        # casco novo após F4/toggle/reset soa sem esperar o
+        # cooldown do episódio anterior.
+        self._casco_sound_last_at = None
+        self._casco_sound_escape = None
+        self._casco_sound_mark = None
+
     def _set_accessibility(self, enabled, save=True):
-        """Grava a escolha (settings + disco) e aplica na fala."""
+        """Grava a escolha (settings + disco) e aplica na fala.
+
+        Correção 9: desligar limpa o estado do casco FALANDO
+        (como F4/reset) e descarta casco/countdown PENDENTES
+        (ameaça/contagem de um instante que já passou não fala
+        ao religar), mas PRESERVA os demais pendentes (raio,
+        volta, menu...): toggle F2 off->on rápido não perde o
+        raio que esperava atrás do casco. A idade dos
+        preservados pausa enquanto desligado (teto
+        ``_SPEECH_PAUSE_CAP``); desligado por muito tempo, eles
+        expiram em vez de falar velhos.
+        """
         self.accessibility_enabled = bool(enabled)
         try:
             self.settings.accessibility_enabled = bool(enabled)
@@ -1440,8 +1811,28 @@ class Game:
             _save_settings(self.settings)
         self._apply_speech_enabled()
         if not enabled:
-            self._speech_pending = None
+            self._clear_speech_current_state()
+            keep = [item for item in self._speech_queue_items()
+                    if item.get("key") not in (
+                        "casco_incoming", "countdown")]
+            self._speech_queue_store(keep)
+            if getattr(self, "_speech_paused_at", None) is None:
+                self._speech_paused_at = time.monotonic()
             self._stop_positional_engines()
+        else:
+            paused_at = getattr(self, "_speech_paused_at", None)
+            self._speech_paused_at = None
+            if paused_at is not None:
+                elapsed = max(0.0, time.monotonic() - paused_at)
+                for item in self._speech_queue_items():
+                    if item.get("force"):
+                        continue
+                    # Correção 10: pausa por tipo -- raio só
+                    # pausa 3 s (toggle longo expira o aviso
+                    # velho), menu pausa 60 s (tela continua).
+                    cap = _SPEECH_PAUSE_CAP_BY_KEY.get(
+                        item.get("key"), _SPEECH_PAUSE_CAP)
+                    item["at"] = item.get("at", 0.0) + min(cap, elapsed)
 
     def _make_settings_menu(self):
         """Menu de configurações garantindo o item de acessibilidade."""
@@ -1529,12 +1920,23 @@ class Game:
 
     # -- fala e sons ---------------------------------------------------------
     def _speech_estimate(self, text):
-        """Segundos estimados da fala (p/ não enfileirar aviso velho)."""
+        """Segundos estimados da fala (p/ não enfileirar aviso velho).
+
+        Correção 5 da 5A: a estimativa antiga superestimava ~70%
+        ("Fuja para a esquerda! Casco atrás!", 34 caracteres:
+        2,43 s estimados contra ~1,4 s reais a 180 ppm) e, sem
+        backend que reporte o fim da fala (Prism/leitor sem
+        is_speaking), o Tab/status esperava a estimativa inteira
+        depois da frase do casco. Calibrado para ~24 caracteres/s
+        a 180 ppm (0,15 + len/24 = 1,57 s na frase do casco, com
+        margem sobre o real sem atrasar o pedido seguinte).
+        """
         rate = getattr(self.settings, "speech_rate", 180)
-        chars_per_second = 15.0
-        if isinstance(rate, (int, float)) and rate > 20:
-            chars_per_second = max(7.0, min(34.0, rate / 60.0 * 5.2))
-        return 0.25 + len(str(text)) / chars_per_second
+        chars_per_second = 24.0
+        if isinstance(rate, (int, float)) \
+                and not isinstance(rate, bool) and rate > 20:
+            chars_per_second = max(8.0, min(44.0, rate / 60.0 * 8.0))
+        return 0.15 + len(str(text)) / chars_per_second
 
     def _speech_is_busy(self, now):
         checker = getattr(self.speech, "is_speaking", None)
@@ -1552,21 +1954,377 @@ class Game:
     #: Hierarquia entre urgentes (maior interrompe menor, após o piso).
     _URGENT_RANKS = {
         "countdown": 90, "finished": 88, "repeat": 85, "status": 85,
-        "item_query": 85, "menu": 82, "lap": 72, "spin": 68,
+        "item_query": 85, "menu": 82,
+        # Correção 5A: casco vindo e raio são urgentes de verdade
+        # (posto >= 70): antes caíam no padrão 50 e esperavam
+        # atrás de curva/fora-da-pista/volta, comendo a janela
+        # de desvio de ~2 s.
+        "casco_incoming": 78, "raio_hit": 76,
+        "lap": 72, "spin": 68,
         "offroad": 64, "collision": 62, "curve_speech": 58,
         "position": 40,
     }
+
+    #: Pedidos que NUNCA descartam um casco pendente nem cortam
+    #: o casco falando (correções 4/8 da 5A): status/item_query
+    #: (Tab/I), repeat (F3), menu e countdown. Antes, Tab 0,2 s
+    #: depois do casco pendente (posto 85 > 78) apagava o
+    #: pendente e a frase nunca saía; countdown (90) fazia o
+    #: mesmo. O casco fala primeiro e o pedido espera na fila.
+    _CASCO_PROTECTED_FROM = frozenset(
+        ("status", "item_query", "repeat", "menu", "countdown"))
 
     def _urgent_rank(self, key, force=False):
         if force:
             return 100
         return self._URGENT_RANKS.get(str(key or ""), 50)
 
+    @staticmethod
+    def _casco_base_text(text):
+        """Frase de fuga sem o prefixo de contagem (dois/três/...)."""
+        text = str(text or "")
+        for prefix in ("Dois cascos atrás! ", "Três cascos atrás! ",
+                       "Vários cascos atrás! "):
+            if text.startswith(prefix):
+                return text[len(prefix):]
+        return text
+
+    @classmethod
+    def _casco_merged_text(cls, count, base):
+        base = cls._casco_base_text(base)
+        if count >= 4:
+            return f"Vários cascos atrás! {base}"
+        if count == 3:
+            return f"Três cascos atrás! {base}"
+        if count == 2:
+            return f"Dois cascos atrás! {base}"
+        return base
+
+    @staticmethod
+    def _casco_urgency(distance=None, time_to_hit=None, mark=None):
+        """Urgência comparável do casco: (distância, tempo até
+        acertar, marco), cada um float seguro ou None.
+
+        Correção 8 da 5A: speak() só recebia casco_id e a fusão
+        mantinha a fuga do PRIMEIRO casco, não do mais próximo
+        (longe 55 m fuga esquerda falando + colado 18 m fuga
+        direita virava "Dois cascos! Fuja para a esquerda!
+        Casco vindo atrás!" -- direção e urgência erradas).
+        Agora o handler passa distância/time_to_hit/marco e a
+        base fundida é a do casco mais próximo (distância manda;
+        tempo até acertar desempata distâncias iguais -- um
+        casco colado fechando devagar pelo cap dinâmico segue
+        sendo a ameaça nomeada, como na correção 7). Sem nenhum
+        campo válido (chamada direta antiga), devolve None e a
+        fusão mantém a primeira base, como antes.
+        """
+        # Correção 10: valor negativo é DESCONHECIDO (None),
+        # não 0 clampado -- distância -5 de servidor hostil/
+        # snapshot velho não é "casco colado" nem vence a base
+        # conhecida na fusão.
+        def _nonnegative(value, hi):
+            number = _safe_float(value, None, hi=hi)
+            return number if number is not None and number >= 0 \
+                else None
+
+        values = (
+            _nonnegative(distance, 1e6),
+            _nonnegative(time_to_hit, 3600.0),
+            _nonnegative(mark, 1e6))
+        if all(value is None for value in values):
+            return None
+        return values
+
+    @staticmethod
+    def _casco_more_urgent(new, old):
+        """True se ``new`` acerta antes que ``old`` (estrito).
+
+        Compara distância, depois tempo até acertar, depois
+        marco -- o primeiro campo presente nos dois decide.
+        Empate ou campo incomparável mantém a base atual (sem
+        flip quando o primeiro já é o mais próximo).
+        """
+        if not new or not old:
+            return False
+        for new_value, old_value in zip(new, old):
+            if new_value is None or old_value is None:
+                continue
+            if new_value < old_value - 1e-9:
+                return True
+            if new_value > old_value + 1e-9:
+                return False
+        return False
+
+    @classmethod
+    def _merge_casco(cls, count, base, ids, urgency, text,
+                     casco_id, new_urgency):
+        """Funde um casco novo no estado (pendente ou falando).
+
+        Devolve (count, base, ids, urgency) ou None se nada deve
+        ser falado/atualizado. Projétil distinto conhecido conta
+        (dois/três/vários) e a base passa a ser a do mais
+        urgente; marco do mesmo projétil ou id desconhecido
+        NUNCA inventa contagem, mas se for estritamente mais
+        urgente que a base atual, atualiza fuga/urgência sem
+        contar (a direção certa importa mais que o número).
+        """
+        count = max(1, min(_CASCO_COUNT_CAP, int(count or 1)))
+        # Correção 9: só os últimos ids ficam guardados (teto
+        # _CASCO_IDS_CAP, busca O(1) prático). Servidor hostil
+        # mandando milhares de ids distintos não faz a tupla --
+        # nem a busca nela -- crescer sem fim; a contagem
+        # "vários" (>=4) e a base mais urgente se preservam.
+        # Marco antigo fora da janela pode contar de novo, mas
+        # a frase "Vários..." idêntica não é repetida (speak()).
+        ids = tuple(ids or ())[-_CASCO_IDS_CAP:]
+        base = base or cls._casco_base_text(text)
+        # Correção 9: urgência CONHECIDA vence desconhecida;
+        # desconhecida nunca vence conhecida (handler sem
+        # distância não inventa 40 m e não inverte a base).
+        more_urgent = new_urgency is not None and (
+            urgency is None
+            or cls._casco_more_urgent(new_urgency, urgency))
+        if casco_id is None or None in ids or casco_id in ids:
+            if not more_urgent:
+                return None
+            return (count, cls._casco_base_text(text), ids,
+                    new_urgency)
+        if more_urgent:
+            base = cls._casco_base_text(text)
+            urgency = new_urgency
+        return (min(_CASCO_COUNT_CAP, count + 1), base,
+                (ids + (casco_id,))[-_CASCO_IDS_CAP:], urgency)
+
+    # -- fila segura de pendentes (correções 8/9 da 5A) --------------
+    #: Chaves que o overflow genérico nunca descarta se houver
+    #: qualquer outro candidato (correção 9): ameaça (casco),
+    #: raio, rastro de óleo à frente e o anúncio do menu.
+    _SPEECH_PROTECTED_KEYS = frozenset(
+        ("casco_incoming", "raio_hit", "oil_ahead",
+         "opponent_oil", "menu"))
+
+    def _speech_queue_items(self):
+        """[pendente] + fila, sem os None (invariante da fila)."""
+        items = []
+        pending = getattr(self, "_speech_pending", None)
+        if pending is not None:
+            items.append(pending)
+        queue = getattr(self, "_speech_pending_queue", None)
+        if isinstance(queue, list):
+            items.extend(item for item in queue
+                         if isinstance(item, dict))
+        return items
+
+    def _speech_queue_store(self, items):
+        self._speech_pending = items[0] if items else None
+        self._speech_pending_queue = list(items[1:])
+
+    def _renew_speech_queue(self, seconds):
+        """Pausa a idade de quem espera atrás da fala atual.
+
+        Correção 9: ``max_age`` de urgente/normal não corre
+        enquanto o pendente está bloqueado atrás do casco ou
+        da fila (triple casco+raio+volta+fora da pista: os três
+        falam, em ordem, sem o último expirar esperando os
+        anteriores). Cada fala que começa renova quem espera
+        pela estimativa dela, com teto acumulado
+        ``_SPEECH_MAX_AGE_RENEWAL_CAP`` -- spam não mantém
+        aviso vivo para sempre. Countdown nunca renova:
+        número velho expira (não fala "2" após 1,9 s). Low
+        também não: é descartável por desenho.
+        """
+        seconds = _safe_float(seconds, 0.0, lo=0.0, hi=60.0)
+        if seconds <= 0:
+            return
+        for item in self._speech_queue_items():
+            if item.get("key") == "countdown" \
+                    or item.get("priority") == "low":
+                continue
+            renewed = _safe_float(item.get("_renewed"), 0.0,
+                                  lo=0.0, hi=3600.0)
+            add = min(seconds,
+                      max(0.0, _SPEECH_MAX_AGE_RENEWAL_CAP - renewed))
+            if add > 0:
+                item["max_age"] = _safe_float(
+                    item.get("max_age"), 4.0, lo=0.0, hi=3600.0) + add
+                item["_renewed"] = renewed + add
+
+    def _queue_speech_pending(self, item, front=False):
+        """Guarda ``item`` na fila sem apagar quem já espera.
+
+        Ordem (correção 9): casco na frente dos não-cascos;
+        urgente à frente de normal/low FRESCOS (raio não espera
+        frase de item), atrás dos urgentes que já esperam
+        (FIFO entre urgentes); normal atrás de urgente/normal,
+        à frente de low; low na cauda. Anti-starvation: normal
+        que já foi pulado 2 vezes (ou espera há >=3 s) não é
+        pulado de novo por urgente não-casco -- ele fala antes
+        do próximo urgente, então spam de urgentes não o
+        apaga nem o adia sem fim. Mesmo key (exceto casco)
+        substitui o antigo (status/posição/menu novos valem).
+
+        Teto de 6 itens (correção 10): o overflow NÃO derrota
+        o anti-starvation. Normal envelhecido (pulado >=2 vezes
+        ou esperando >=3 s) é protegido como casco/raio/óleo/
+        menu -- antes, item pendente pulado por raio+volta era
+        evictado pela colisão que enchia a fila, e o countdown
+        seguinte evictava a posição. Urgente genérico novo
+        (colisão/curva/spin/posição/spam de chaves distintas)
+        não evicta normal (fresco ou envelhecido) nem urgente
+        que já espera: entre urgentes vale FIFO, e quem não
+        cabe é o novo. Só sai candidato ``low`` para dar lugar
+        a normal/urgente. Item novo de posto alto/protegido
+        (casco/raio/menu/countdown/finished/status/repeat/
+        force) pode evictar o não-protegido de menor
+        prioridade/posto (posição velha sai para o countdown,
+        nunca o item envelhecido nem raio/óleo/menu). Texto
+        capado em chars/bytes e ``max_age`` estendido pela
+        espera estimada atrás da fala atual + fila (idade não
+        corre bloqueado; teto de renovação em
+        _renew_speech_queue). Devolve True se o item ficou
+        na fila.
+        """
+        item = dict(item)
+        item["text"] = _cap_speech_text(item.get("text", ""))
+        if item.get("key") is not None:
+            item["key"] = str(item["key"])[:64]
+        now = time.monotonic()
+        item.setdefault("at", now)
+        items = self._speech_queue_items()
+        key = item.get("key")
+        if key and key != "casco_incoming":
+            items = [existing for existing in items
+                     if existing.get("key") != key]
+        # Espera estimada: resto da fala atual + frases à frente.
+        if key != "countdown" and item.get("priority") != "low":
+            wait = max(0.0, getattr(self, "_speech_busy_until", 0.0)
+                       - now)
+            wait += sum(self._speech_estimate(existing.get("text", ""))
+                        for existing in items
+                        if existing.get("priority") == "urgent")
+            add = min(wait, _SPEECH_MAX_AGE_RENEWAL_CAP)
+            if add > 0:
+                item["max_age"] = _safe_float(
+                    item.get("max_age"), 4.0, lo=0.0,
+                    hi=3600.0) + add
+                item["_renewed"] = add
+        priority = item.get("priority")
+        if front or key == "casco_incoming":
+            index = 0
+            if key == "casco_incoming" and not front:
+                # Atrás de casco que já espera (repeat), à frente
+                # de todo o resto: ameaça primeiro.
+                while index < len(items) and items[index].get(
+                        "key") == "casco_incoming":
+                    index += 1
+        elif priority == "urgent":
+            index = len(items)
+            for pos, existing in enumerate(items):
+                if existing.get("priority") == "urgent":
+                    continue
+                aged = (
+                    existing.get("priority") == "normal"
+                    and (existing.get("_bypassed", 0) >= 2
+                         or now - existing.get("at", now) >= 3.0))
+                if aged:
+                    continue  # não pula de novo: anti-starvation
+                index = pos
+                break
+            for existing in items[index:]:
+                if existing.get("priority") in ("normal", "low"):
+                    existing["_bypassed"] = \
+                        existing.get("_bypassed", 0) + 1
+        elif priority == "normal":
+            index = len(items)
+            for pos, existing in enumerate(items):
+                if existing.get("priority") == "low":
+                    index = pos
+                    break
+        else:  # low: cauda
+            index = len(items)
+        items.insert(index, item)
+        while len(items) > _SPEECH_QUEUE_CAP:
+            order = {"low": 0, "normal": 1, "urgent": 2}
+
+            def _aged_normal(existing):
+                return (
+                    existing.get("priority") == "normal"
+                    and (existing.get("_bypassed", 0) >= 2
+                         or now - existing.get("at", now) >= 3.0))
+
+            def _protected(existing):
+                return (
+                    existing.get("key")
+                    in self._SPEECH_PROTECTED_KEYS
+                    or _aged_normal(existing))
+
+            # Correção 10: posto alto/protegido novo (countdown,
+            # raio, casco, menu, status/repeat do jogador,
+            # force) pode evictar o não-protegido de menor
+            # prioridade/posto. Genérico novo (urgente comum,
+            # normal, low, spam de chaves distintas) só evicta
+            # ``low`` que já espera -- nunca normal (o
+            # anti-starvation não morre no overflow) nem
+            # urgente anterior (FIFO entre urgentes); se não há
+            # low para sair, quem não entra é o novo.
+            high = (
+                key in self._SPEECH_PROTECTED_KEYS
+                or key in ("countdown", "finished", "status",
+                           "item_query", "repeat")
+                or item.get("force")
+                or (item.get("rank", 0) or 0) >= 82)
+            candidates = [
+                pos for pos, existing in enumerate(items)
+                if existing is not item
+                and not _protected(existing)
+                and (high
+                     or (priority != "low"
+                         and existing.get("priority") == "low"))]
+            if not candidates:
+                # Só protegidos/envelhecidos: o novo protegido
+                # ainda pode evictar óleo/menu mais velho;
+                # casco, raio e normal envelhecido nunca saem
+                # por overflow.
+                if key in self._SPEECH_PROTECTED_KEYS:
+                    candidates = [
+                        pos for pos, existing in enumerate(items)
+                        if existing is not item
+                        and existing.get("key") in (
+                            "oil_ahead", "opponent_oil", "menu")]
+                if not candidates:
+                    items.remove(item)
+                    self._speech_queue_store(items)
+                    return False
+            drop = min(
+                candidates,
+                key=lambda pos: (
+                    order.get(items[pos].get("priority"), 1),
+                    items[pos].get("rank", 0),
+                    items[pos].get("at", 0.0)))
+            items.pop(drop)
+        self._speech_queue_store(items)
+        return True
+
+    def _take_speech_pending(self):
+        """Remove e devolve o pendente da frente, promovendo a fila."""
+        items = self._speech_queue_items()
+        if not items:
+            self._speech_queue_store([])
+            return None
+        head, rest = items[0], items[1:]
+        self._speech_queue_store(rest)
+        return head
+
     def _speak_now(self, text, interrupt, force, priority=None,
-                   key=None, max_age=None, rank=None):
+                   key=None, max_age=None, rank=None,
+                   casco_count=1, casco_base=None, casco_ids=(),
+                   casco_urgency=None):
+        text = _cap_speech_text(text)
+        if key is not None:
+            key = str(key)[:64]
         # Última fala de verdade (para a tecla F3 repetir): pendentes
         # descartados pelo escalonador não entram aqui.
-        self._last_speech_text = str(text)
+        self._last_speech_text = text
         available = getattr(self.speech, "available", True)
         if not available:
             print(f"[voz] {text}", flush=True)
@@ -1605,9 +2363,29 @@ class Game:
         self._speech_current_rank = rank if rank is not None else \
             self._urgent_rank(key, force)
         self._speech_current_key = key
+        self._speech_current_text = text
+        # Correções 6/8: contagem/base/urgência do casco FALANDO,
+        # para o segundo/terceiro fundir mantendo a fuga do mais
+        # urgente (não simplesmente a do primeiro, correção 8).
+        self._speech_casco_count = (
+            max(1, min(_CASCO_COUNT_CAP, int(casco_count or 1)))
+            if key == "casco_incoming" else 0)
+        self._speech_casco_base = (
+            casco_base or self._casco_base_text(text)
+            if key == "casco_incoming" else None)
+        self._speech_casco_ids = (
+            tuple(casco_ids or ())[-_CASCO_IDS_CAP:]
+            if key == "casco_incoming" else ())
+        self._speech_casco_urgency = casco_urgency if key == \
+            "casco_incoming" else None
+        # Correção 9: quem espera atrás desta fala não envelhece
+        # enquanto ela dura (renovação capada; countdown fora).
+        self._renew_speech_queue(estimate)
 
     def speak(self, text, interrupt=True, force=False, priority=None,
-              key=None, max_age=4.0):
+              key=None, max_age=4.0, casco_id=None,
+              casco_distance=None, casco_time_to_hit=None,
+              casco_mark=None):
         """Fala ``text`` respeitando a escolha de acessibilidade.
 
         Prioridades (o cliente coalesce/descarta fala velha mesmo se o
@@ -1616,127 +2394,589 @@ class Game:
           mas respeitando o piso mínimo e a hierarquia entre urgentes
           (contagem/chegada > volta > fora da pista/colisão/curva >
           posição): quem chega durante o piso de um urgente de posto
-          igual ou maior espera como pendente e fala logo depois, em
-          vez de cortar o anterior em fragmentos;
-        - ``normal``: se a voz está ocupada, guarda só o pendente mais
-          novo (avisos do mesmo ``key`` substituem o anterior) e fala
-          quando liberar, se ainda estiver fresco (``max_age``);
-        - ``low``: só fala se a voz estiver livre; senão vira pendente
-          descartável, que qualquer aviso normal/urgente substitui.
+          igual ou maior espera na fila segura e fala logo depois, em
+          vez de cortar o anterior em fragmentos ou apagar quem já
+          esperava (correção 8 da 5A);
+        - ``normal``: se a voz está ocupada, espera na fila segura
+          atrás dos urgentes (correção 9: urgente pendente não
+          apaga normal -- menu/item falam depois; mesmo ``key``
+          substitui o anterior) e fala se ainda estiver fresco;
+        - ``low``: só fala já se a voz estiver livre e a fila
+          vazia; senão vira pendente descartável na cauda.
+        Urgente passa à frente de normal fresco (raio não espera
+        frase de item), sem starvation: normal pulado 2 vezes
+        (ou esperando >=3 s) fala antes do próximo urgente
+        não-casco. ``max_age`` não corre atrás de fala/fila
+        (renovação capada), exceto countdown, que expira em
+        <=1,2 s para nunca falar número velho.
         Desligada: nenhum anúncio, exceto com ``force=True``.
+        ``casco_distance``/``casco_time_to_hit``/``casco_mark``
+        dizem a urgência do casco para a fusão manter a fuga do
+        mais próximo, não a do primeiro (correção 8 da 5A);
+        urgência desconhecida nunca vence a conhecida.
+
+        Correção 10: devolve ``True`` se algo audível foi
+        falado/enfileirado/atualizado, ``False`` se fundiu em
+        silêncio (``Vários...`` idêntico, marco do mesmo
+        projétil, overflow descartou) e ``"coalesced"`` se a
+        escalada de cascos foi coalescida para a frase final.
+        O handler do casco amarra o som a este retorno: evento
+        fundido em silêncio não reinicia o alarme.
         """
         if not text:
-            return
-        text = str(text)
+            return False
+        text = _cap_speech_text(text)
+        if key is not None:
+            key = str(key)[:64]
         if getattr(self, "state", None) == ST_ACCESSIBILITY:
             force = True
         if not force and not self.accessibility_on:
-            return
+            return False
         if priority is None:
             priority = "urgent" if interrupt else "normal"
         now = time.monotonic()
+        max_age = _safe_float(max_age, 4.0, lo=0.0, hi=3600.0)
+        if key == "countdown":
+            # Correção 9: número de contagem velho não fala.
+            # Pendente atrás do casco expira em <=1,2 s (o piso
+            # de 3 s dos urgentes não vale aqui) e o número novo
+            # substitui o velho na fila (mesmo key). "Vai!"
+            # tolera um pouco mais, mas também não envelhece.
+            max_age = min(max_age,
+                          1.5 if text == "Vai!" else 1.2)
+        urgent_max_age = max_age if key == "countdown" \
+            else max(max_age, 3.0)
+        urgency = self._casco_urgency(
+            casco_distance, casco_time_to_hit, casco_mark) \
+            if key == "casco_incoming" else None
         if priority == "urgent" or force:
             rank = self._urgent_rank(key, force)
             floor_until = getattr(self, "_speech_floor_until", 0.0)
             current_rank = getattr(self, "_speech_current_rank", 0)
             started = getattr(self, "_speech_started_at", 0.0)
-            # Pedido do próprio jogador (F3/Tab/menu) e força total
-            # interrompem na hora; contagem pode cortar após 0,45 s;
-            # o resto espera o piso se não superar o posto atual.
+            # Correção 3 da 5A: Tab/F3 (status/item_query, posto
+            # 85) atrasava o aviso de casco (78) em 1,42 s. Casco
+            # interrompe status/item_query/repeat/menu/countdown
+            # (correção 8: countdown também) após 0,55 s do início
+            # deles: começa a <=0,6 s da chegada.
+            casco_urgent = (
+                key == "casco_incoming"
+                and getattr(self, "_speech_current_key", None)
+                in ("status", "item_query", "repeat", "menu",
+                    "countdown", "finished", "casco_incoming")
+                and now - started >= 0.55)
             may_interrupt = (
                 force or rank >= 82 or now >= floor_until
+                or casco_urgent
                 or (rank > current_rank and now - started >= 0.55)
                 or not self._speech_is_busy(now))
+            items = self._speech_queue_items()
+            casco_pending = next(
+                (item for item in items
+                 if item.get("key") == "casco_incoming"
+                 and not item.get("casco_repeat")), None)
+            # Correções 4/8 da 5A: casco PENDENTE nunca é apagado
+            # por outro urgente (Tab/F3/menu/countdown/raio/volta
+            # -- antes só Tab/F3/menu eram protegidos e countdown
+            # ou volta após o piso apagavam o casco). O casco fala
+            # já e o pedido novo espera na fila segura.
+            if key != "casco_incoming" \
+                    and casco_pending is not None \
+                    and (self.accessibility_on
+                         or casco_pending.get("force")):
+                items.remove(casco_pending)
+                self._speech_queue_store(items)
+                self._speak_now(
+                    casco_pending["text"], interrupt=True,
+                    force=casco_pending.get("force", False),
+                    priority="urgent", key="casco_incoming",
+                    rank=casco_pending.get("rank", 78),
+                    casco_count=casco_pending.get("casco_count", 1),
+                    casco_base=casco_pending.get("casco_base"),
+                    casco_ids=casco_pending.get("casco_ids", ()),
+                    casco_urgency=casco_pending.get("casco_urgency"))
+                self._queue_speech_pending({
+                    "text": text, "priority": "urgent", "key": key,
+                    "at": now, "force": force, "rank": rank,
+                    "max_age": urgent_max_age})
+                return True
+            # Casco FALANDO não é cortado por pedido protegido nem
+            # por urgente de posto menor (raio/volta/fora da
+            # pista): eles esperam a frase terminar na fila, sem
+            # apagar quem já esperava (correção 8).
+            if key != "casco_incoming" \
+                    and getattr(self, "_speech_current_key", None) \
+                    == "casco_incoming" \
+                    and self._speech_is_busy(now) \
+                    and (key in self._CASCO_PROTECTED_FROM
+                         or (rank < 78 and not force)):
+                return self._queue_speech_pending({
+                    "text": text, "priority": "urgent", "key": key,
+                    "at": now, "force": force, "rank": rank,
+                    "max_age": urgent_max_age})
+            # Correção 9 (anti-starvation): normal pulado 2x ou
+            # esperando >=3 s fala antes do próximo urgente
+            # não-casco -- spam de urgentes não o adia sem fim.
+            # Casco/countdown/force são exceção sempre (ameaça,
+            # tempo real que expira sozinho em <=1,2 s, pedido
+            # explícito da tela de acessibilidade). Correção
+            # 10: menu/status/item_query/repeat só são exceção
+            # até o normal ser pulado 4x ou esperar >=6 s --
+            # spam de Tab/F3/menu não faz o item expirar sem
+            # falar; o pedido do jogador espera atrás dele e
+            # fala logo depois (garantia, não só documento).
+            aged_normal = any(
+                item.get("priority") == "normal"
+                and (item.get("_bypassed", 0) >= 2
+                     or now - item.get("at", now) >= 3.0)
+                for item in items)
+            strong_normal = any(
+                item.get("priority") == "normal"
+                and (item.get("_bypassed", 0) >= 4
+                     or now - item.get("at", now) >= 6.0)
+                for item in items)
+            if key not in ("casco_incoming", "countdown") \
+                    and not force and (
+                        strong_normal
+                        or (aged_normal and key not in (
+                            "menu", "status", "item_query",
+                            "repeat"))):
+                return self._queue_speech_pending({
+                    "text": text, "priority": "urgent", "key": key,
+                    "at": now, "force": force, "rank": rank,
+                    "max_age": urgent_max_age})
+            # Correções 5/6/8 da 5A: segundo casco NÃO substitui o
+            # primeiro (pendente OU falando) em silêncio. Funde
+            # numa frase ("Dois/Três/Vários cascos atrás! Fuja...")
+            # mantendo a fuga/urgência do casco MAIS URGENTE
+            # (correção 8: antes era sempre a do primeiro, mesmo
+            # com o segundo colado do outro lado). Marco do mesmo
+            # projétil/sem id não conta, mas atualiza a base se
+            # for estritamente mais urgente.
+            if key == "casco_incoming" \
+                    and casco_pending is not None:
+                merged_state = self._merge_casco(
+                    casco_pending.get("casco_count", 1),
+                    casco_pending.get("casco_base")
+                    or self._casco_base_text(
+                        casco_pending.get("text")),
+                    casco_pending.get("casco_ids", ()),
+                    casco_pending.get("casco_urgency"),
+                    text, casco_id, urgency)
+                if merged_state is None:
+                    # Correção 9: sem id e/ou sem urgência
+                    # comparável no PENDENTE, não dá para provar
+                    # que é o mesmo casco: repete a frase após
+                    # 0,55 s (not_before), sem inventar "dois" --
+                    # como já fazia o casco falando. Um repeat
+                    # só: spam sem id não enfileira repetições.
+                    if urgency is None or casco_pending.get(
+                            "casco_urgency") is None:
+                        if not any(item.get("casco_repeat")
+                                   for item in items):
+                            return self._queue_speech_pending({
+                                "text": casco_pending["text"],
+                                "priority": "urgent", "key": key,
+                                "at": now, "force": force,
+                                "rank": rank,
+                                "max_age": urgent_max_age,
+                                "not_before": now + 0.55,
+                                "casco_repeat": True,
+                                "casco_count": casco_pending.get(
+                                    "casco_count", 1),
+                                "casco_base": casco_pending.get(
+                                    "casco_base"),
+                                "casco_ids": tuple(
+                                    casco_pending.get(
+                                        "casco_ids", ())),
+                                "casco_urgency": casco_pending.get(
+                                    "casco_urgency")})
+                    return False
+                count, base, ids, merged_urgency = merged_state
+                merged = self._casco_merged_text(count, base)
+                if merged == casco_pending.get("text") \
+                        and count >= 4:
+                    # Correção 9: casco extra longe com a frase
+                    # "Vários..." idêntica (contagem/fuga sem
+                    # mudar) atualiza o estado em silêncio, sem
+                    # repetir a frase nem renovar a idade.
+                    casco_pending["casco_count"] = count
+                    casco_pending["casco_base"] = base
+                    casco_pending["casco_ids"] = ids
+                    casco_pending["casco_urgency"] = merged_urgency
+                    return False
+                # Correção 10 (escalada coalescida): pendente
+                # adiado de uma rajada de cascos com a MESMA
+                # base só atualiza o texto -- a frase final
+                # fala uma vez, sem gaguejar 1/dois/três/vários
+                # reiniciando. Base nova (outra fuga ou colado)
+                # cancela o adiamento e fala já.
+                deferred = (
+                    _safe_float(casco_pending.get("not_before"),
+                                0.0, lo=0.0, hi=1e12) > now
+                    and getattr(self, "_speech_current_key", None)
+                    == "casco_incoming"
+                    and self._speech_is_busy(now))
+                if deferred and base == casco_pending.get(
+                        "casco_base"):
+                    casco_pending["text"] = merged
+                    casco_pending["casco_count"] = count
+                    casco_pending["casco_ids"] = ids
+                    casco_pending["casco_urgency"] = merged_urgency
+                    return "coalesced"
+                if may_interrupt or deferred:
+                    items = [item for item in items
+                             if item is not casco_pending
+                             and not item.get("casco_repeat")]
+                    self._speech_queue_store(items)
+                    self._speak_now(
+                        merged, interrupt=True, force=force,
+                        priority=priority, key=key, rank=rank,
+                        casco_count=count, casco_base=base,
+                        casco_ids=ids,
+                        casco_urgency=merged_urgency)
+                else:
+                    casco_pending["text"] = merged
+                    casco_pending["casco_count"] = count
+                    casco_pending["casco_base"] = base
+                    casco_pending["casco_ids"] = ids
+                    casco_pending["casco_urgency"] = merged_urgency
+                    casco_pending["at"] = now
+                return True
+            if key == "casco_incoming" \
+                    and getattr(self, "_speech_current_key", None) \
+                    == "casco_incoming" \
+                    and self._speech_is_busy(now):
+                current_count = getattr(
+                    self, "_speech_casco_count", 1) or 1
+                current_base = getattr(
+                    self, "_speech_casco_base", None) \
+                    or self._casco_base_text(
+                        getattr(self, "_speech_current_text", text))
+                current_ids = getattr(self, "_speech_casco_ids", ())
+                current_urgency = getattr(
+                    self, "_speech_casco_urgency", None)
+                merged_state = self._merge_casco(
+                    current_count, current_base, current_ids,
+                    current_urgency, text, casco_id, urgency)
+                if merged_state is None:
+                    if (urgency is None or current_urgency is None) \
+                            and not any(
+                                item.get("casco_repeat")
+                                for item in items):
+                        # Sem urgência comparável (chamada direta
+                        # antiga/sem distância): não dá para provar
+                        # que é o mesmo casco, então repete o aviso
+                        # após 0,55 s (flush), sem inventar "dois"
+                        # (correção 3: segundo casco simultâneo
+                        # começa a <=0,6 s). Com distância dos dois
+                        # lados e empate/menos urgente, silencia.
+                        return self._queue_speech_pending({
+                            "text": self._casco_merged_text(
+                                current_count, current_base),
+                            "priority": "urgent", "key": key,
+                            "at": now, "force": force, "rank": rank,
+                            "max_age": urgent_max_age,
+                            "casco_count": current_count,
+                            "casco_base": current_base,
+                            "casco_ids": tuple(current_ids),
+                            "casco_urgency": current_urgency,
+                            # 0,55 s do INÍCIO da frase falando
+                            # (começa a <=0,6 s da chegada).
+                            "not_before": started + 0.55,
+                            "casco_repeat": True},
+                            front=True)
+                    return False
+                count, base, ids, merged_urgency = merged_state
+                merged = self._casco_merged_text(count, base)
+                if merged == getattr(
+                        self, "_speech_current_text", None) \
+                        and count >= 4:
+                    # Correção 9: "Vários..." idêntico não repete;
+                    # estado (contagem/ids capados) atualiza só.
+                    self._speech_casco_count = count
+                    self._speech_casco_base = base
+                    self._speech_casco_ids = ids
+                    self._speech_casco_urgency = merged_urgency
+                    return False
+                # Correção 10 (escalada coalescida): rajada de
+                # cascos com a MESMA base a <0,12 s do início da
+                # frase não reinicia a fala a cada contagem --
+                # a frase final fundida entra pendente para
+                # 0,55 s do início e os seguintes só atualizam
+                # o texto dela. Base nova (outra fuga/colado)
+                # ou chegada mais espaçada fala já, como antes.
+                if base == current_base and now - started < 0.12:
+                    queued = self._queue_speech_pending({
+                        "text": merged, "priority": "urgent",
+                        "key": key, "at": now, "force": force,
+                        "rank": rank, "max_age": urgent_max_age,
+                        "not_before": started + 0.55,
+                        "casco_count": count, "casco_base": base,
+                        "casco_ids": ids,
+                        "casco_urgency": merged_urgency},
+                        front=True)
+                    if queued:
+                        return "coalesced"
+                # Repeat pendente ficou obsoleto: a frase fundida
+                # nova já diz a ameaça atualizada.
+                self._speech_queue_store([
+                    item for item in self._speech_queue_items()
+                    if not item.get("casco_repeat")])
+                # Correção 8: NÃO apagar o pendente não-casco
+                # (raio/volta/fora da pista esperando atrás do
+                # casco falando): ele segue na fila e fala depois
+                # da frase fundida, sem atrasar o casco.
+                self._speak_now(
+                    merged, interrupt=True, force=force,
+                    priority=priority, key=key, rank=rank,
+                    casco_count=count, casco_base=base,
+                    casco_ids=ids, casco_urgency=merged_urgency)
+                return True
             if may_interrupt:
-                self._speech_pending = None
-                self._speak_now(text, interrupt=True, force=force,
-                                priority=priority, key=key, rank=rank)
-                return
-            pending = self._speech_pending
-            if pending is not None \
-                    and pending.get("priority") == "urgent" \
-                    and pending.get("rank", 0) > rank:
-                return  # já há urgente de posto maior esperando
-            self._speech_pending = {
+                # Correção 9: interromper não apaga quem espera
+                # (normal/low inclusive -- menu/item não somem
+                # porque um urgente falou); mesmo key é
+                # substituído e repeat de casco obsoleto sai.
+                # Normal pulado conta o salto (anti-starvation).
+                keep = []
+                for item in items:
+                    if item.get("key") == key \
+                            or (item.get("casco_repeat")
+                                and key == "casco_incoming"):
+                        continue
+                    if item.get("priority") in ("normal", "low"):
+                        item["_bypassed"] = \
+                            item.get("_bypassed", 0) + 1
+                    keep.append(item)
+                self._speech_queue_store(keep)
+                self._speak_now(
+                    text, interrupt=True, force=force,
+                    priority=priority, key=key, rank=rank,
+                    casco_count=1,
+                    casco_base=self._casco_base_text(text),
+                    casco_ids=(casco_id,),
+                    casco_urgency=urgency)
+                return True
+            # Não pode interromper: espera na fila segura. Casco
+            # passa na frente dos não-cascos (ameaça primeiro);
+            # os demais entram atrás, sem apagar ninguém.
+            return self._queue_speech_pending({
                 "text": text, "priority": "urgent", "key": key,
                 "at": now, "force": force, "rank": rank,
-                "max_age": max(max_age, 3.0)}
-            return
-        if not self._speech_is_busy(now) and self._speech_pending is None:
+                "max_age": urgent_max_age,
+                "casco_count": 1,
+                "casco_base": self._casco_base_text(text),
+                "casco_ids": (casco_id,),
+                "casco_urgency": urgency},
+                front=(key == "casco_incoming"))
+        if not self._speech_is_busy(now) \
+                and not self._speech_queue_items():
             self._speak_now(text, interrupt=False, force=force,
                             priority=priority, key=key, max_age=max_age)
-            return
-        pending = self._speech_pending
-        if pending is not None and pending["priority"] in ("normal", "urgent") \
-                and priority == "low":
-            return  # não deixa aviso fraco atropelar um normal/urgente
-        if pending is not None and pending["priority"] == "urgent":
-            return  # urgente esperando o piso tem precedência
-        self._speech_pending = {"text": text, "priority": priority,
-                                "key": key, "at": now, "force": force,
-                                "max_age": max_age}
+            return True
+        # Correção 9: normal/low esperam atrás de urgente
+        # pendente em vez de serem descartados (menu principal
+        # após sair do online com casco pendente, item atrás do
+        # raio). A fila ordena e o overflow protege o essencial;
+        # max_age não corre atrás da fila (renovação capada).
+        return self._queue_speech_pending({
+            "text": text, "priority": priority, "key": key,
+            "at": now, "force": force, "max_age": max_age,
+            "rank": self._urgent_rank(key, force)})
+
 
     def speak_throttled(self, key, text, interval, priority="normal",
                         max_age=4.0):
-        """Fala no máximo uma vez por ``interval`` segundos por chave."""
+        """Fala no máximo uma vez por ``interval`` segundos por chave.
+
+        Correção 9 (spam/memória): chave capada em 64 chars e o
+        mapa de últimas falas tem teto de 64 chaves (a mais
+        antiga sai) -- spam de chaves distintas não cresce sem
+        fim. Atualizar o pendente throttlado renova a idade só
+        até 2 s após a primeira chegada (cauda capada): texto
+        novo vale, mas o aviso não fica vivo para sempre
+        empurrando o próprio ``max_age`` a cada chamada.
+        """
+        key = str(key)[:64]
+        interval = _safe_float(interval, 0.0, lo=0.0, hi=3600.0)
         now = time.monotonic()
-        if now - self._speech_last_by_key.get(key, -1e9) < interval:
+        last_by_key = getattr(self, "_speech_last_by_key", None)
+        if not isinstance(last_by_key, dict):
+            last_by_key = self._speech_last_by_key = {}
+        if now - last_by_key.get(key, -1e9) < interval:
             # Mesmo throttlado, um aviso normal atualiza o pendente da
-            # mesma chave (vale o valor mais novo, ex.: posição).
-            pending = self._speech_pending
-            if pending is not None and pending.get("key") == key:
-                pending["text"] = str(text)
-                pending["at"] = now
+            # mesma chave (vale o valor mais novo, ex.: posição),
+            # esteja ele na frente ou atrás na fila segura.
+            for pending in self._speech_queue_items():
+                if pending.get("key") == key:
+                    pending["text"] = _cap_speech_text(text)
+                    first_at = pending.get(
+                        "_first_at", pending.get("at", now))
+                    pending["_first_at"] = first_at
+                    pending["at"] = min(now, first_at + 2.0)
+                    break
             return False
-        self._speech_last_by_key[key] = now
+        last_by_key[key] = now
+        while len(last_by_key) > _SPEECH_LAST_KEY_CAP:
+            oldest = min(last_by_key, key=last_by_key.get)
+            del last_by_key[oldest]
         self.speak(text, interrupt=(priority == "urgent"),
                    priority=priority, key=key, max_age=max_age)
         return True
 
     def _flush_pending_speech(self):
-        """Fala o pendente quando a voz libera; descarta se envelheceu."""
-        pending = self._speech_pending
+        """Fala o pendente quando a voz libera; descarta se envelheceu.
+
+        Correção 8 da 5A: a fila segura atrás do pendente é
+        promovida item a item (pendente expirado não bloqueia o
+        próximo) e nenhum pendente corta a frase do casco
+        falando antes dela terminar -- o piso de 55% cortaria
+        justamente a palavra da direção na frase fundida longa.
+
+        Correção 9: expiração varre a fila inteira (countdown
+        velho atrás de outro pendente também sai, sem falar
+        número velho); ``max_age`` de urgente/normal já vem
+        renovado pelo tempo bloqueado atrás de fala/fila
+        (teto de renovação), então triple casco+raio+volta+
+        fora da pista fala inteiro em ordem; repeat sem id
+        respeita ``not_before`` (0,55 s); pendente preservado
+        com a acessibilidade desligada pausa (não é descartado
+        no flush) e só expira após o teto de pausa -- pedido
+        ``force`` atrás dele (F3) ainda fala.
+        """
+        now = time.monotonic()
+        items = self._speech_queue_items()
+        if not items:
+            self._speech_queue_store([])
+            return
+        paused = (not self.accessibility_on
+                  and getattr(self, "_speech_paused_at", None)
+                  is not None)
+        fresh = []
+        for item in items:
+            age = now - item.get("at", now)
+            max_age = _safe_float(item.get("max_age"), 4.0,
+                                  lo=0.0, hi=3600.0)
+            # Correção 10: teto absoluto por tipo -- renovação
+            # por espera e pausa do toggle não mantêm aviso
+            # direcional/raio velho vivo (fora da pista a
+            # 5,05 s do triple passa; a >6 s expira). Pausa do
+            # toggle também é por tipo (raio 3 s, menu 60 s).
+            absolute = _SPEECH_ABSOLUTE_MAX_AGE.get(item.get("key"))
+            if absolute is not None and age > absolute and not (
+                    paused and not item.get("force")
+                    and age <= absolute + _SPEECH_PAUSE_CAP_BY_KEY.get(
+                        item.get("key"), _SPEECH_PAUSE_CAP)):
+                continue
+            if age > max_age and not (
+                    paused and not item.get("force")
+                    and item.get("key") != "countdown"
+                    and age <= max_age
+                    + _SPEECH_PAUSE_CAP_BY_KEY.get(
+                        item.get("key"), _SPEECH_PAUSE_CAP)):
+                continue  # expirado: sai sem bloquear os demais
+            fresh.append(item)
+        items = fresh
+        self._speech_queue_store(items)
+        if not items:
+            return
+        # Cabeça da fila; com a acessibilidade desligada e fila
+        # pausada, só pedido force fala (os demais esperam o
+        # religar ou expirar pelo teto de pausa).
+        pending = None
+        for item in items:
+            if paused and not item.get("force"):
+                continue
+            pending = item
+            break
         if pending is None:
             return
-        now = time.monotonic()
-        if now - pending["at"] > pending.get("max_age", 4.0):
-            self._speech_pending = None
-            return
+        if now < _safe_float(pending.get("not_before"), 0.0,
+                             lo=0.0, hi=1e12):
+            return  # repeat sem id: ainda não deu 0,55 s
         if pending.get("priority") == "urgent":
             # Esperou o piso do urgente anterior: agora interrompe,
             # mesmo que a estimativa da fala anterior ainda não acabou.
-            if now < getattr(self, "_speech_floor_until", 0.0) \
+            # Correção 2 da 5A: posto MAIOR interrompe após 0,55 s
+            # do início da fala atual também no flush -- antes o
+            # flush só olhava o piso (0,9-1,5 s) e o aviso de casco
+            # chegando durante fala de curva/fora-da-pista só
+            # começava a ~1,0 s, com o acerto a 1,1 s.
+            started = getattr(self, "_speech_started_at", 0.0)
+            higher_rank_ready = (
+                pending.get("rank", 0)
+                > getattr(self, "_speech_current_rank", 0)
+                and now - started >= 0.55)
+            # Correções 3/8 da 5A: casco pendente também interrompe
+            # status/item_query/repeat/menu/countdown/finished e
+            # um segundo casco após 0,55 s, no flush e não só na
+            # chegada (começa a <=0,6 s da chegada).
+            if (pending.get("key") == "casco_incoming"
+                    and getattr(self, "_speech_current_key", None)
+                    in ("status", "item_query", "repeat", "menu",
+                        "countdown", "finished", "casco_incoming")
+                    and now - started >= 0.55):
+                higher_rank_ready = True
+            # Pendente NÃO corta o casco falando: protegido
+            # (Tab/F3/menu/countdown) e posto menor (raio/volta/
+            # fora da pista preservados pela correção 8) esperam
+            # a frase do casco terminar (estimativa de fala).
+            if (getattr(self, "_speech_current_key", None)
+                    == "casco_incoming"
+                    and pending.get("key") != "casco_incoming"
+                    and self._speech_is_busy(now)
+                    and (pending.get("key")
+                         in self._CASCO_PROTECTED_FROM
+                         or (pending.get("rank", 0) < 78
+                             and not pending.get("force")))):
+                return
+            if not higher_rank_ready \
+                    and now < getattr(self, "_speech_floor_until", 0.0) \
                     and self._speech_is_busy(now):
                 return
         elif self._speech_is_busy(now):
             return
-        self._speech_pending = None
-        if not pending["force"] and not self.accessibility_on:
+        items = [item for item in self._speech_queue_items()
+                 if item is not pending]
+        self._speech_queue_store(items)
+        if not pending.get("force") and not self.accessibility_on:
+            # Sem pausa registrada (desligou por outro caminho):
+            # pendente velho não fala; com pausa, já retornamos
+            # acima sem descartar.
             return
         self._speak_now(pending["text"], interrupt=True,
-                        force=pending["force"],
-                        priority=pending["priority"],
+                        force=pending.get("force", False),
+                        priority=pending.get("priority"),
                         key=pending.get("key"),
                         max_age=pending.get("max_age"),
-                        rank=pending.get("rank"))
+                        rank=pending.get("rank"),
+                        casco_count=pending.get("casco_count", 1),
+                        casco_base=pending.get("casco_base"),
+                        casco_ids=pending.get("casco_ids", ()),
+                        casco_urgency=pending.get("casco_urgency"))
 
     def _repeat_last_speech(self):
         """F3: repete a última fala (consulta barata, padrão audiogame).
 
-        Sempre com ``force=True``: mesmo com a acessibilidade desligada
+        Com a acessibilidade desligada vai com ``force=True``:
         dá para reouvir a última fala — em especial o anúncio de
-        desligamento com o caminho de recuperação (F2 religa). É um
-        pedido explícito do jogador, não um anúncio automático.
+        desligamento com o caminho de recuperação (F2 religa).
+        Ligada, sem force (correção 10): spam de F3 não derrota
+        o anti-starvation do normal envelhecido. É um pedido
+        explícito do jogador, não um anúncio automático.
         Tab continua sendo a consulta de posição/volta.
         """
+        force = not self.accessibility_on
         text = getattr(self, "_last_speech_text", "")
         if text:
-            self.speak(text, priority="urgent", key="repeat", force=True)
+            self.speak(text, priority="urgent", key="repeat",
+                       force=force)
         else:
             self.speak("Nada para repetir ainda. F3 repete a última "
                        "fala e F4 cala a fala. F2 liga e desliga a "
                        "acessibilidade.", priority="urgent",
-                       key="repeat", force=True)
+                       key="repeat", force=force)
 
     def _silence_speech(self):
         """F4: cala a fala atual e descarta o pendente do cliente.
@@ -1746,9 +2986,9 @@ class Game:
         parar, que é a própria confirmação.
         """
         self._speech_pending = None
-        self._speech_busy_until = 0.0
-        self._speech_floor_until = 0.0
-        self._speech_current_rank = 0
+        self._speech_pending_queue = []
+        self._speech_paused_at = None
+        self._clear_speech_current_state()
         stop = getattr(self.speech, "stop", None)
         if callable(stop):
             try:
@@ -1757,6 +2997,52 @@ class Game:
                 pass
         self._notice_text = "Fala calada. F3 repete a última fala."
         self._notice_until = time.monotonic() + 2.5
+
+    @staticmethod
+    def _casco_warning_text(data, view_lateral=0.0):
+        """Frase do casco com a DIREÇÃO DE FUGA (correção 4).
+
+        Antes: "Mude de lado! Casco atrás, à direita!" -- quem
+        fugia para o lado do casco acertava. Agora a ação nomeia
+        o lado certo: "Fuja para a esquerda! Casco atrás!"
+        (escape_side vem do race.py; sem ele, deriva do lado do
+        casco; no centro, o lado com mais pista).
+        """
+        data = data if isinstance(data, dict) else {}
+        # Correção 10: marco/distância negativos são
+        # desconhecidos (reserva de 40 m, "vindo atrás"), nunca
+        # clampados a 0 = "colado".
+        mark = _safe_float(data.get("mark")
+                           or data.get("distance"), None, hi=1e6)
+        if mark is None or mark < 0:
+            mark = 40.0
+        escape = data.get("escape_side")
+        if escape == "centro":
+            # Sem lado seguro (correção 5 da 5A): frase honesta,
+            # nunca mandar para a borda sem saída. Frear não
+            # ajuda (o cap dinâmico acompanha); acelerar e
+            # segurar a linha é a melhor chance, escudo bloqueia.
+            if mark <= 18.0:
+                return "Segure a linha e acelere! Casco colado!"
+            return "Segure a linha e acelere! Casco atrás!"
+        if escape not in ("esquerda", "direita"):
+            lateral = _safe_float(view_lateral, 0.0)
+            side = str(data.get("side") or "centro")
+            if abs(lateral) >= 0.65:
+                # Perto da borda, a fuga é para o centro mesmo
+                # sem escape_side do servidor (snapshot antigo).
+                escape = "esquerda" if lateral > 0 else "direita"
+            elif side == "direita":
+                escape = "esquerda"
+            elif side == "esquerda":
+                escape = "direita"
+            else:
+                escape = "direita" if lateral <= 0 else "esquerda"
+        if mark <= 18.0:
+            return f"Fuja para a {escape} agora! Casco colado!"
+        if mark <= 35.0:
+            return f"Fuja para a {escape}! Casco atrás!"
+        return f"Fuja para a {escape}! Casco vindo atrás!"
 
     def play(self, name, pan=0.0, volume=1.0):
         try:
@@ -1807,14 +3093,9 @@ class Game:
         volume atenuado pela distância. Com a acessibilidade desligada
         vira efeito básico centrado, sem posicionamento.
         """
-        try:
-            rel_distance = float(rel_distance or 0.0)
-        except (TypeError, ValueError):
-            rel_distance = 0.0
-        try:
-            rel_lateral = float(rel_lateral or 0.0)
-        except (TypeError, ValueError):
-            rel_lateral = 0.0
+        rel_distance = _safe_float(rel_distance, 0.0,
+                                   lo=-1e6, hi=1e6)
+        rel_lateral = _safe_float(rel_lateral, 0.0)
         # Contrato do áudio posicional: lateral relativa em -1..1.
         rel_lateral = max(-1.0, min(1.0, rel_lateral))
         if not self.accessibility_on:
@@ -1869,6 +3150,56 @@ class Game:
         if rel_distance < 0:
             level *= 0.6
         return self.play(name, pan=pan, volume=max(0.0, min(1.0, level)))
+
+    def _opponent_sound_allowed(self, key, per_key_interval=6.0,
+                                global_interval=2.5):
+        """Teto compartilhado dos sons de oponente (correção 5).
+
+        Antes só ``opponent_item`` tinha cooldown: o drift-boost
+        de oponente soava 9-23x/corrida sem cooldown (gate de
+        70 m fora da conta declarada), o óleo de oponente soava
+        duas vezes no mesmo frame (item + poça) e spin/shield de
+        oponente somavam sem teto -- total audível 2-4x o
+        declarado (14-27/corrida nos gamers). Agora TODOS os
+        opponent_* de evento passam por este teto: cooldown por
+        (oponente, categoria) e cooldown global compartilhado
+        entre categorias. O harness (tools/balance_etapa1.py)
+        conta todos com as mesmas regras.
+        """
+        now = time.monotonic()
+        cooldowns = getattr(self, "_opponent_sound_cooldowns", None)
+        if cooldowns is None:
+            cooldowns = self._opponent_sound_cooldowns = {}
+        if len(cooldowns) > 256:
+            cooldowns.clear()  # chave hostil não acumula sem fim
+        if isinstance(key, tuple):
+            key = tuple(str(part)[:64] for part in key)
+        if now - cooldowns.get(key, -1e9) < per_key_interval:
+            return False
+        if now - getattr(self, "_opponent_sound_last",
+                         -1e9) < global_interval:
+            return False
+        cooldowns[key] = now
+        self._opponent_sound_last = now
+        return True
+
+    def _whoosh_budget_allowed(self, now, passing):
+        """Orçamento da cama: janela móvel de 60 s (correção 7).
+
+        Não registra o disparo (quem chama registra em
+        ``_whoosh_times`` ao tocar); só poda a janela e decide.
+        Passagem real pode usar a reserva (teto 8); presença
+        perto sem cruzar para no teto 5 da janela.
+        """
+        times = getattr(self, "_whoosh_times", None)
+        if times is None:
+            times = self._whoosh_times = []
+        cutoff = now - _WHOOSH_WINDOW_S
+        while times and times[0] <= cutoff:
+            times.pop(0)
+        cap = _WHOOSH_WINDOW_CAP if passing \
+            else _WHOOSH_WINDOW_CAP_NEAR
+        return len(times) < cap
 
     def _opponent_relative(self, name):
         """(distância, lateral) relativos do oponente ``name``, ou None."""
@@ -2172,19 +3503,37 @@ class Game:
             passing = (previous is not None and previous != 0
                        and (previous < 0) != (rel_distance < 0)
                        and abs(rel_distance) < 12.0)
-            if passing or abs(rel_distance) <= 38.0:
+            # Correção 6 da 5A (cama): opponent_pass soava
+            # 83-127x/corrida (gate 38 m, intervalo 0,45-2,0 s) e
+            # mascarava o drift_charging. Gate 22 m (perto/
+            # passando; motores posicionais até 60 m seguem dando
+            # presença longe) e intervalos 1,0/2,4/4,0 s abaixo.
+            if passing or abs(rel_distance) <= 22.0:
                 candidates.append((0 if passing else 1,
                                    abs(rel_distance), opponent,
-                                   rel_distance, rel_lateral, passing))
+                                   rel_distance, rel_lateral, passing,
+                                   str(key)[:64]))
         if candidates:
             candidates.sort(key=lambda entry: (entry[0], entry[1]))
-            _rank, nearest, opponent, rel_distance, rel_lateral, passing = \
-                candidates[0]
-            interval = 0.45 if passing else \
-                0.9 if nearest < 15.0 else \
-                1.4 if nearest < 28.0 else 2.0
-            if now - self._whoosh_last >= interval:
+            (_rank, nearest, opponent, rel_distance, rel_lateral,
+             passing, whoosh_key) = candidates[0]
+            interval = 1.0 if passing else \
+                2.4 if nearest < 12.0 else 4.0
+            # Cooldown por oponente (8 s): quem anda ao lado por
+            # meia volta não vira metrônomo; passagem de verdade
+            # (cruzou a linha do jogador) sempre soa.
+            by_key = getattr(self, "_whoosh_by_key", None)
+            if by_key is None:
+                by_key = self._whoosh_by_key = {}
+            if len(by_key) > 64:
+                by_key.clear()
+            if now - self._whoosh_last >= interval and (
+                    passing
+                    or now - by_key.get(whoosh_key, -1e9) >= 8.0) \
+                    and self._whoosh_budget_allowed(now, passing):
                 self._whoosh_last = now
+                by_key[whoosh_key] = now
+                self._whoosh_times.append(now)
                 # Velocidade radial: positiva aproximando. À frente,
                 # fecha se o jogador é mais rápido; atrás, fecha se
                 # o oponente é mais rápido.
@@ -2278,10 +3627,90 @@ class Game:
                         f"Caixa de item à {side_word}!", 5.0,
                         priority="low")
 
+        # --- vácuo: vento repetindo e subindo até o impulso ---
+        if view.get("slipstream"):
+            if now - getattr(self, "_slip_wind_last", 0.0) >= 0.9:
+                self._slip_wind_last = now
+                rise = min(1.0, float(view.get("slipstream_time")
+                                      or 0.0) / 2.0)
+                self.play_positional("slipstream", 10.0, 0.0,
+                                     volume=0.55 + 0.45 * rise)
+        # --- drift: cue periódico de carga + falha ao segurar ---
+        if view.get("drifting"):
+            if now - getattr(self, "_drift_cue_last", 0.0) >= 0.45:
+                self._drift_cue_last = now
+                charge = min(1.0, float(view.get("drift_charge")
+                                        or 0.0) / 1.90)
+                # Nível honesto (correção 4): RMS alvo -14,5 dB
+                # a volume cheio. Correção 6: piso 0,55 -> 0,75
+                # (presença sob a cama já reduzida; prioridade
+                # segue abaixo do bip), até 1,0 com a carga.
+                self.play("drift_charging",
+                          volume=0.75 + 0.25 * charge)
+        elif getattr(self, "_drift_held", False) \
+                and view.get("race_state") == "racing":
+            # Segurando Shift sem engatar: som curto + motivo
+            # falado com throttle (sem spam).
+            if now - getattr(self, "_drift_fail_last", 0.0) >= 1.4:
+                self._drift_fail_last = now
+                self.play("drift_fail", volume=0.9)
+                reason = self._drift_fail_reason(
+                    view, self._cue_state(view) or {},
+                    brake=getattr(self, "_brake_held", False),
+                    accelerate=getattr(self, "_accelerate_held", True),
+                    steer=getattr(self, "_steer_held", 0.0))
+                self.speak_throttled("drift_fail", reason, 7.0,
+                                     priority="normal")
+
         # Óleo à frente: fonte única é o evento oil_ahead da
         # simulação (handler em _handle_race_event). O polling de
         # pools que existia aqui avisava a mesma poça uma segunda
         # vez, com outra frase: removido (v12).
+
+    @staticmethod
+    def _drift_fail_reason(view, cue, brake=False, accelerate=True,
+                           steer=0.0):
+        """Motivo VERDADEIRO do drift não engatar (correção 2 da 5A).
+
+        Antes cooldown/freio/fora-da-pista/rodando/volante contra
+        caíam todos em "rápido demais" -- motivo falado falso.
+        Ordem: a causa que de fato bloqueia ``want_drift`` na
+        física (race.step_kart), da mais impeditiva à mais fina.
+        """
+        if float(view.get("spin") or 0.0) > 0:
+            return "Drift não engata rodando: recupere o controle."
+        if abs(float(view.get("lateral") or 0.0)) > 1.0:
+            return "Drift não engata fora da pista: volte ao asfalto."
+        if float(view.get("drift_cooldown") or 0.0) > 0:
+            return ("Drift recarregando: espere o impulso anterior "
+                    "passar.")
+        if brake:
+            return "Drift não engata freando: solte o freio na curva."
+        if not accelerate:
+            return "Drift não engata sem acelerar: acelere na curva."
+        if (view.get("speed") or 0.0) < 16.0:
+            return "Drift não engata: devagar demais."
+        if not cue.get("in_curve"):
+            return "Drift não engata na reta: segure na curva."
+        curve = float(cue.get("current_curve") or 0.0)
+        # Correção 3 da 5A: faixa 0,30-0,35 orienta como curva
+        # (in_curve) mas não carrega drift (mínimo 0,35 da
+        # física) -- antes caía em "rápido demais", falso.
+        if abs(curve) < 0.35:
+            return ("Drift não engata: curva leve demais, segure "
+                    "numa curva média ou forte.")
+        # Trava da curva: entrou rápido/derrapando e a trava vale
+        # a curva inteira, mesmo com a derrapagem já recuperada.
+        if view.get("drift_locked") or cue.get("drift_locked"):
+            return ("Drift travado nesta curva: você entrou "
+                    "rápido demais; freie antes da próxima.")
+        if float(view.get("slide") or 0.0) >= 0.15:
+            return "Drift não engata derrapando: freie antes."
+        if steer * curve < -0.5:
+            return ("Drift não engata virando contra a curva: vire "
+                    "para dentro dela.")
+        return ("Drift não engata: rápido demais para a curva, "
+                "freie antes de entrar.")
 
     def _engine_start(self):
         if not self._engine_on:
@@ -2680,7 +4109,7 @@ class Game:
     # Caminho contável para religar a acessibilidade sem enxergar.
     _RECOVERY_PATH = (
         "Para religar sem enxergar: aperte F2 a qualquer momento, ou, "
-        "no menu principal, desça três vezes até Configurações, aperte "
+        "no menu principal, desça quatro vezes até Configurações, aperte "
         "Enter e aperte Enter de novo no primeiro item, Acessibilidade.")
 
     def _toggle_accessibility_shortcut(self):
@@ -2922,7 +4351,13 @@ class Game:
                 self._set_menu(ST_TRACK, self._preselected_track_menu())
             elif action == "play_online":
                 self._set_menu(ST_ONLINE, online_menu())
-            elif action == "tutorial":
+            elif action in ("tutorial", "tutorial_detalhado"):
+                # Essencial (6 páginas) por padrão; detalhe completo
+                # só sob demanda (correção 2 da 5A).
+                self._tutorial_pages = (
+                    list(TUTORIAL_DETAIL_PAGES)
+                    if action == "tutorial_detalhado"
+                    else list(TUTORIAL_PAGES))
                 self.tutorial_page = 0
                 self.state = ST_TUTORIAL
                 self._speak_tutorial_page()
@@ -2983,8 +4418,12 @@ class Game:
                 self.running = False
 
     # -- tutorial ---------------------------------------------------------------
+    def _active_tutorial_pages(self):
+        return (getattr(self, "_tutorial_pages", None)
+                or list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES)
+
     def _tutorial_page_text(self, page):
-        pages = list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES
+        pages = self._active_tutorial_pages()
         page = max(0, min(len(pages) - 1, page))
         text = str(pages[page])
         if page == 1 and "F2" not in text:
@@ -2999,14 +4438,14 @@ class Game:
         return text
 
     def _speak_tutorial_page(self):
-        pages = list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES
+        pages = self._active_tutorial_pages()
         self.tutorial_page = max(0, min(len(pages) - 1, self.tutorial_page))
         self.speak(f"Tutorial, página {self.tutorial_page + 1} de {len(pages)}. "
                    f"{self._tutorial_page_text(self.tutorial_page)} "
                    "Seta para direita avança, esquerda volta, Escape sai.")
 
     def _tutorial_move(self, delta):
-        pages = list(TUTORIAL_PAGES) or _FB_TUTORIAL_PAGES
+        pages = self._active_tutorial_pages()
         new = self.tutorial_page + delta
         if new < 0:
             self.play("error")
@@ -3268,6 +4707,8 @@ class Game:
         self._positional_last = {}
         self._positional_prev = {}
         self._whoosh_last = 0.0
+        self._whoosh_times = []
+        self._whoosh_by_key = {}
         self._engine_keys_on = set()
         self._curve_beep_last = 0.0
         self._curve_beep_side = 0
@@ -3279,8 +4720,19 @@ class Game:
         self._skid_last = 0.0
         self._skid_strength = 0.0
         self._skid_until = 0.0
+        # Correção 8 da 5A: estado de fala INTEIRO da corrida
+        # anterior sai no reset -- antes só pendente/throttle
+        # saíam e o primeiro casco da corrida nova fundia com o
+        # casco falando da anterior ("Dois cascos" falso dentro
+        # da janela de fala; exposto em online/reconexão para
+        # sala nova). Countdown/menu seguintes falam do zero:
+        # o anúncio da pista é a primeira fala após o reset.
         self._speech_pending = None
+        self._speech_pending_queue = []
         self._speech_last_by_key = {}
+        self._speech_paused_at = None
+        self._clear_speech_current_state()
+        self._last_speech_text = ""
 
     def _announce_race_start(self, track_name, laps, prefix=""):
         """Anuncia pista/voltas sem a contagem cortar (voz entra no 2)."""
@@ -3327,7 +4779,7 @@ class Game:
     def _read_driving_input(self):
         if self.smoke:
             self._steer_visual = 0.0
-            return 0.0, True, False, False
+            return 0.0, True, False, False, False
         pressed = pygame.key.get_pressed()
         steer = 0.0
         if self._action_pressed(pressed, "steer_left"):
@@ -3339,7 +4791,13 @@ class Game:
         brake = self._action_pressed(pressed, "brake")
         use_item = self._use_item_pressed
         self._use_item_pressed = False
-        return steer, accelerate, brake, use_item
+        drift = self._action_pressed(pressed, "drift")
+        # Estado do input p/ o motivo falado do drift_fail ser
+        # verdade (freio/sem acelerar/volante contra a curva).
+        self._brake_held = bool(brake)
+        self._accelerate_held = bool(accelerate)
+        self._steer_held = steer
+        return steer, accelerate, brake, use_item, drift
 
     def _update(self, dt):
         # Etapa 2B: warmup/geracao de audio nao competem com a
@@ -3357,7 +4815,9 @@ class Game:
             self._intro_music_until = 0.0
             self._music("menu")
         if self.state == ST_RACE and self.race is not None:
-            steer, accelerate, brake, use_item = self._read_driving_input()
+            steer, accelerate, brake, use_item, drift = \
+                self._read_driving_input()
+            self._drift_held = bool(drift)
             # Passo fixo 1/60 com acumulador: a simulação é
             # calibrada nesse dt (re-julgamento gameplay), então o
             # dt variável do quadro só alimenta o acumulador.
@@ -3373,9 +4833,19 @@ class Game:
             while self._race_accumulator >= step:
                 self._race_accumulator -= step
                 try:
-                    events.extend(self.race.update(
-                        step, steer, accelerate, brake,
-                        use_item) or [])
+                    try:
+                        events.extend(self.race.update(
+                            step, steer, accelerate, brake,
+                            use_item, drift=drift) or [])
+                    except TypeError as exc:
+                        # Corrida de reserva sem drift: repete sem o
+                        # parâmetro. TypeError interno não repete o
+                        # passo (dobraria a simulação).
+                        if "drift" not in str(exc):
+                            raise
+                        events.extend(self.race.update(
+                            step, steer, accelerate, brake,
+                            use_item) or [])
                 except Exception:
                     pass
                 use_item = False  # item é consumido no 1o passo
@@ -3397,13 +4867,26 @@ class Game:
             self._poll_net()
 
     def _race_total_laps(self):
-        view = self._race_view() if self.state in (
-            ST_RACE, ST_ONLINE_RACE, ST_ONLINE_FINISHED) else None
-        if view and view.get("total_laps"):
-            return int(view["total_laps"])
-        if self._lobby_laps:
-            return int(self._lobby_laps)
-        return int(getattr(self.settings, "laps", 3) or 3)
+        # Correção 6: NÃO reconstrói a view inteira por evento
+        # (era O(players+pools) a cada evento, inclusive em rajada
+        # hostil). Voltas vêm da corrida/snapshot/lobby/settings,
+        # sempre safe_int com teto de 10.
+        race = getattr(self, "race", None)
+        if race is not None:
+            laps = _safe_int(getattr(race, "laps", None), None,
+                             lo=1, hi=10)
+            if laps is not None:
+                return laps
+        snapshot = getattr(self, "_online_snapshot", None)
+        laps = _safe_int(_get(snapshot, "laps"), None, lo=1, hi=10)
+        if laps is not None:
+            return laps
+        laps = _safe_int(getattr(self, "_lobby_laps", None), None,
+                         lo=1, hi=10)
+        if laps is not None:
+            return laps
+        return _safe_int(getattr(self.settings, "laps", 3), 3,
+                         lo=1, hi=10)
 
     def _handle_race_event(self, event):
         """Trata um evento (código, dados) da corrida, offline ou online.
@@ -3423,14 +4906,14 @@ class Game:
         total_karts = self._total_karts()
 
         if code == "countdown":
-            value = data.get("value")
+            value = _safe_int(data.get("value"), None, lo=0, hi=99)
             self._countdown_value = value
             self.play("countdown")
             # O primeiro número não corta o anúncio da pista/voltas que
             # acabou de ser falado: o bip marca o 3, a voz entra no 2.
             just_announced = now - self._track_announced_at < 1.2
             if value is not None and not (just_announced
-                                          and int(value) >= 3):
+                                          and value >= 3):
                 self.speak(str(value), priority="urgent", key="countdown")
         elif code == "go":
             self._countdown_value = None
@@ -3461,32 +4944,42 @@ class Game:
             # A simulação só emite curve_warning em curva forte
             # (|curve| >= 0,55), nos marcos de 130/55 m: cada
             # evento é falado, com a distância quando ela vem.
-            distance = data.get("distance")
+            distance = _safe_float(data.get("distance"), None,
+                                   lo=0.0, hi=1e6)
             where = f" a {int(round(distance))} metros" \
-                if isinstance(distance, (int, float)) else " à frente"
+                if distance is not None else " à frente"
             self.speak(
                 f"Curva forte para a {side_word}{where}!",
                 priority="urgent", key="curve_speech")
         elif code == "item_box":
             self.play_positional("item_box", 0.0, 0.0)
-            name = item_name(data.get("item"))
+            # Só os seis itens são anunciados (correção 5): item
+            # desconhecido/não-hashável vira "Item!", nunca
+            # "['casco']!"/"Banana!"/"123!" na fala.
+            name = item_name(known_item(data.get("item")))
             if name and name not in self._items_announced:
                 self._items_announced.add(name)
-                text = f"Você pegou: {name}! Aperte espaço para usar."
+                desc = ITEM_DESCRIPTIONS.get(name)
+                text = (f"Você pegou: {name}! {desc}. "
+                        "Aperte espaço para usar." if desc else
+                        f"Você pegou: {name}! Aperte espaço para usar.")
             elif name:
                 text = f"{name.capitalize()}!"
             else:
                 text = "Item!"
             self.speak(text, priority="normal", key="item")
         elif code == "item_used":
-            name = item_name(data.get("item"))
+            name = item_name(known_item(data.get("item")))
             # Timbre próprio por item: escudo e óleo não soam como o
             # item genérico -- quem joga de ouvido sabe o que ativou
             # sem esperar a voz.
             self.play_positional(
-                "turbo" if name in ("turbo", "cogumelo", "estrela")
+                "turbo" if name in ("turbo", "cogumelo")
                 else "shield" if name == "escudo"
                 else "oil" if name in ("óleo", "oleo")
+                else "casco" if name == "casco"
+                else "recuperacao" if name == "recuperação"
+                else "raio" if name == "raio"
                 else "item_used", 0.0, 0.0)
             if name:
                 self.speak_throttled("item_used", f"{name.capitalize()}!",
@@ -3497,7 +4990,7 @@ class Game:
                 self.play_positional("collision", relative[0], relative[1])
             else:
                 self.play_positional("collision", 0.0, 0.0)
-            name = data.get("name")
+            name = _safe_name(data.get("name"), "") or None
             self.speak_throttled(
                 "collision",
                 f"Colisão com {name}!" if name else "Colisão!",
@@ -3508,7 +5001,8 @@ class Game:
             if not self.accessibility_on:
                 self.play("offroad")
         elif code == "position":
-            position = data.get("position")
+            position = _safe_int(data.get("position"), None,
+                                 lo=1, hi=99)
             if position is not None:
                 previous = self._last_position
                 if self.accessibility_on and previous is not None \
@@ -3526,7 +5020,7 @@ class Game:
                         f"Posição {position} de {total_karts}.",
                         priority="urgent", key="position")
         elif code == "lap":
-            lap = data.get("lap")
+            lap = _safe_int(data.get("lap"), None, lo=1, hi=99)
             self.play("lap")
             if lap is not None:
                 if lap >= total_laps:
@@ -3539,10 +5033,8 @@ class Game:
             # Início da derrapagem: pneu cantando já, sem esperar o
             # próximo quadro; a repetição enquanto derrapar fica em
             # _update_skid_audio (estado slide offline, janela online).
-            try:
-                strength = float(data.get("strength") or 0.6)
-            except (TypeError, ValueError):
-                strength = 0.6
+            strength = _safe_float(data.get("strength"), 0.6,
+                                   lo=0.0, hi=1.0)
             self._skid_strength = max(0.0, min(1.0, strength))
             self._skid_until = now + self._SKID_ONLINE_WINDOW_S
             self._skid_last = now
@@ -3561,9 +5053,14 @@ class Game:
         elif code == "spin":
             # Rodou no óleo: respingo viscoso (oil.ogg), não o estrondo
             # de colisão -- são situações diferentes e soam diferente.
-            self.play_positional("oil", 0.0, 0.0)
-            self.speak("Você escorregou no óleo e rodou!",
-                       priority="urgent", key="spin")
+            if data.get("cause") == "casco":
+                self.play_positional("casco_hit", 0.0, 0.0)
+                self.speak("O casco te acertou e você rodou!",
+                           priority="urgent", key="spin")
+            else:
+                self.play_positional("oil", 0.0, 0.0)
+                self.speak("Você escorregou no óleo e rodou!",
+                           priority="urgent", key="spin")
         elif code == "shield_block":
             # Bloqueio do escudo: campo de força (shield.ogg), não o
             # item genérico.
@@ -3571,11 +5068,14 @@ class Game:
             self.speak("Escudo te protegeu!", priority="normal",
                        key="shield")
         elif code == "opponent_spin":
-            name = data.get("name")
+            name = _safe_name(data.get("name"), "") or None
             relative = self._opponent_relative(name)
-            if relative is not None and abs(relative[0]) <= 60.0:
-                self.play_positional("oil", relative[0], relative[1],
-                                     volume=0.8)
+            if relative is not None and abs(relative[0]) <= 60.0 \
+                    and self._opponent_sound_allowed(
+                        (str(name or ""), "spin")):
+                self.play_positional(
+                    "casco_hit" if data.get("cause") == "casco"
+                    else "oil", relative[0], relative[1], volume=0.8)
                 if name:
                     where = "à frente" if relative[0] > 5 else \
                         "atrás" if relative[0] < -5 else "ao seu lado"
@@ -3588,16 +5088,19 @@ class Game:
             # evento e fala com lado e distância para desviar.
             if not self.accessibility_on:
                 return
-            distance = data.get("distance")
-            rel_lateral = (data.get("lateral") or 0.0) - \
+            distance = _safe_float(data.get("distance"), None,
+                                   lo=0.0, hi=1e6)
+            rel_lateral = _safe_float(data.get("lateral"), 0.0) - \
                 (self._race_view() or {}).get("lateral", 0.0)
             self.play_positional(
                 "oil", distance or 0.0, rel_lateral, volume=0.8)
-            side = str(data.get("side") or "centro")
+            side = data.get("side")
+            side = side if side in ("esquerda", "direita") \
+                else "centro"
             where = "bem à frente" if side == "centro" \
                 else f"à {side}"
             meters = f", a {int(round(distance))} metros" \
-                if isinstance(distance, (int, float)) else ""
+                if distance is not None else ""
             self.speak(f"Óleo {where}{meters}. Cuidado!",
                        priority="normal", key="oil_ahead")
         elif code == "item_box_ahead":
@@ -3606,16 +5109,19 @@ class Game:
             # segue em _update_positional_audio.
             if not self.accessibility_on:
                 return
-            distance = data.get("distance")
-            rel_lateral = (data.get("lateral") or 0.0) - \
+            distance = _safe_float(data.get("distance"), None,
+                                   lo=0.0, hi=1e6)
+            rel_lateral = _safe_float(data.get("lateral"), 0.0) - \
                 (self._race_view() or {}).get("lateral", 0.0)
             self.play_positional(
                 "item_near", distance or 0.0, rel_lateral, volume=0.85)
-            side = str(data.get("side") or "centro")
+            side = data.get("side")
+            side = side if side in ("esquerda", "direita") \
+                else "centro"
             where = "bem à frente" if side == "centro" \
                 else f"à {side}"
             meters = f", a {int(round(distance))} metros" \
-                if isinstance(distance, (int, float)) else ""
+                if distance is not None else ""
             self.speak(f"Caixa de item {where}{meters}.",
                        priority="low", key="item_box_ahead")
         elif code == "opponent_oil":
@@ -3623,18 +5129,28 @@ class Game:
             # simulação); _opponent_relative é só reserva.
             if not self.accessibility_on:
                 return
-            name = data.get("name")
+            name = _safe_name(data.get("name"), "") or None
             distance = data.get("distance")
-            if not isinstance(distance, (int, float)):
+            if not isinstance(distance, (int, float)) \
+                    or isinstance(distance, bool):
                 relative = self._opponent_relative(name)
                 distance = relative[0] if relative else None
-            if distance is None or not -20.0 < distance <= 120.0:
+            distance = _safe_float(distance, None)
+            # Correção 5: este é o ÚNICO som do óleo de oponente
+            # (opponent_item não toca oleo de novo) e entra no
+            # teto compartilhado; gate de 70 m (antes 120 m).
+            if distance is None or not -20.0 < distance <= 70.0:
                 return
-            rel_lateral = (data.get("lateral") or 0.0) - \
+            if not self._opponent_sound_allowed(
+                    (str(name or ""), "oleo")):
+                return
+            rel_lateral = _safe_float(data.get("lateral"), 0.0) - \
                 (self._race_view() or {}).get("lateral", 0.0)
-            self.play_positional("oil", distance, rel_lateral,
-                                 volume=0.7)
-            side = str(data.get("side") or "centro")
+            self.play_positional("opponent_oil", distance,
+                                 rel_lateral, volume=0.7)
+            side = data.get("side")
+            side = side if side in ("esquerda", "direita") \
+                else "centro"
             where = "bem à frente" if side == "centro" \
                 else f"à {side}"
             meters = f", a {int(round(distance))} metros" \
@@ -3645,11 +5161,13 @@ class Game:
                 if name else f"Óleo {where}{meters}. Cuidado!",
                 6.0, priority="normal")
         elif code == "opponent_shield_block":
-            name = data.get("name")
+            name = _safe_name(data.get("name"), "") or None
             relative = self._opponent_relative(name)
-            if relative is not None and abs(relative[0]) <= 60.0:
-                self.play_positional("shield", relative[0], relative[1],
-                                     volume=0.8)
+            if relative is not None and abs(relative[0]) <= 60.0 \
+                    and self._opponent_sound_allowed(
+                        (str(name or ""), "shield_block")):
+                self.play_positional("opponent_shield", relative[0],
+                                     relative[1], volume=0.8)
                 if name:
                     where = "à frente" if relative[0] > 5 else \
                         "atrás" if relative[0] < -5 else "ao seu lado"
@@ -3657,16 +5175,290 @@ class Game:
                         "opponent_shield_block",
                         f"Escudo de {name} bloqueou {where}!",
                         6.0, priority="low")
+        elif code == "opponent_collision":
+            # Correção 5: a simulação emitia opponent_collision
+            # sem handler (silêncio e fora da conta de spam).
+            # Agora soa como colisão posicional perto, no teto
+            # compartilhado de sons de oponente, sem fala.
+            if not self.accessibility_on:
+                return
+            name = _safe_name(data.get("name"), "") or None
+            relative = self._opponent_relative(name)
+            if relative is not None and abs(relative[0]) <= 60.0 \
+                    and self._opponent_sound_allowed(
+                        (str(name or ""), "collision")):
+                self.play_positional("collision", relative[0],
+                                     relative[1], volume=0.7)
+        elif code == "drift_charge":
+            # Nível de carga pronto, sem fala (o ouvido aprende o
+            # nível; fala só no tutorial). Correção 5A: nível 2 tem
+            # TIMBRE próprio (drift_charge2, três plucks + brilho),
+            # não o mesmo arquivo 1,9 dB mais alto.
+            if self.accessibility_on:
+                self.play("drift_charge2" if data.get("tier") == 2
+                          else "drift_charge", volume=1.0)
+        elif code == "drift_boost":
+            self.play_positional("drift_boost", 0.0, 0.0)
+            if self.accessibility_on:
+                self.speak_throttled(
+                    "drift_boost",
+                    "Impulso de drift!" if data.get("tier") == 2
+                    else "Mini impulso de drift!",
+                    4.0, priority="low")
+        elif code == "drift_lost":
+            if self.accessibility_on:
+                # Som próprio da perda de carga (antes reusava o
+                # "error" genérico, fora do mapa semântico).
+                self.play("drift_lost", volume=0.9)
+                self.speak_throttled("drift_lost",
+                                     "Você perdeu a carga do drift.",
+                                     4.0, priority="low")
+        elif code == "slipstream_start":
+            if self.accessibility_on:
+                # Vento perto e audível (antes a 18 m, -9 dB, uma
+                # vez só) + fala normal não-descartável; o vento
+                # repete subindo em _update_positional_audio.
+                # Volume de entrada = primeiro degrau da rampa
+                # repetida (0,55): antes entrava a 1,0, caía para
+                # ~0,55 e subia -- vento não-monotônico
+                # (0,517 -> 0,389 -> 0,494 medido pelo juiz).
+                self.play_positional("slipstream", 10.0, 0.0,
+                                     volume=0.55)
+                name = _safe_name(data.get("name"), "") or None
+                self.speak_throttled(
+                    "slipstream",
+                    f"Você está no vácuo de {name}!" if name
+                    else "Você está no vácuo!",
+                    8.0, priority="normal")
+        elif code == "slipstream_boost":
+            # Som próprio do impulso do vácuo (antes reusava o
+            # drift_boost, fora do mapa semântico).
+            self.play_positional("slipstream_boost", 0.0, 0.0)
+            if self.accessibility_on:
+                self.speak_throttled("slipstream_boost",
+                                     "Impulso do vácuo! Ultrapassa!",
+                                     6.0, priority="normal")
+        elif code == "casco_incoming":
+            if not self.accessibility_on:
+                return
+            # Correção 5A: som PRÓPRIO de aproximação (não o do
+            # lançamento), audível nos marcos 55/35/18 m com
+            # volume escalando (o posicional a -55 m nascia a
+            # -26 dB sob o motor); frase curta com a AÇÃO na
+            # frente, repetida/escalada a cada marco.
+            # Correção 9: distância/marco ausentes são
+            # DESCONHECIDOS (None), não 40 m inventados -- o
+            # padrão antigo fazia um casco sem distância
+            # "vencer" a base conhecida de 55 m e inverter a
+            # fuga na fusão. Só o som usa reserva local.
+            # Correção 10: distância/marco negativos também são
+            # desconhecidos, nunca 0 = colado.
+            def _nonnegative(value):
+                number = _safe_float(value, None, hi=1e6)
+                return number if number is not None \
+                    and number >= 0 else None
+
+            distance = _nonnegative(data.get("distance"))
+            mark = _nonnegative(data.get("mark"))
+            sound_mark = mark if mark is not None else (
+                distance if distance is not None else 40.0)
+            sound_distance = distance if distance is not None \
+                else sound_mark
+            rel_lateral = _safe_float(data.get("lateral"), 0.0) - \
+                (self._race_view() or {}).get("lateral", 0.0)
+            volume = (0.75 if sound_mark > 40
+                      else 0.95 if sound_mark > 25 else 1.0)
+            bucket = (18.0 if sound_mark <= 18.0
+                      else 35.0 if sound_mark <= 35.0 else 55.0)
+
+            def _alarm():
+                # Correção 10: som coalescido com a fusão. O
+                # alarme dura 0,55 s com teto de 1 voz: dentro
+                # dele, só marco estritamente mais perto que o
+                # melhor já ouvido no episódio (colado/marco
+                # novo) redispara sem atrasar; spam de ids
+                # distintos/lados alternados/marcos em ciclo
+                # não reinicia o alarme por cima da fala.
+                # Passado o cooldown, um disparo novo é
+                # legítimo (episódio novo ou marco seguinte).
+                now = time.monotonic()
+                last_at = getattr(
+                    self, "_casco_sound_last_at", None)
+                best = getattr(self, "_casco_sound_mark", None)
+                if last_at is not None and now - last_at >= 2.0:
+                    best = None  # episódio novo
+                if last_at is not None \
+                        and now - last_at < _CASCO_SOUND_COOLDOWN_S \
+                        and (best is None or bucket >= best):
+                    return
+                self._casco_sound_last_at = now
+                self._casco_sound_mark = (
+                    bucket if best is None else min(best, bucket))
+                self._casco_sound_escape = data.get("escape_side")
+                self.play_positional(
+                    "casco_incoming", -min(sound_distance, 30.0),
+                    rel_lateral, volume=volume)
+
+            if data.get("sound_only"):
+                # Marco de 18 m: repete só o SOM de proximidade,
+                # sem frase nova por cima da anterior -- mas
+                # coalescido como acima (spam sound_only de
+                # servidor hostil não vira metralhadora).
+                _alarm()
+                return
+            text = self._casco_warning_text(
+                data, (self._race_view() or {}).get("lateral", 0.0))
+            # Correção 8 da 5A: distância/time_to_hit/marco vão
+            # junto para a fusão manter a fuga do casco mais
+            # urgente, não a do primeiro que falou.
+            # Correção 10: o som só toca se a fala foi audível
+            # (falou/enfileirou/atualizou). Evento fundido em
+            # silêncio (Vários idêntico, marco do mesmo
+            # projétil, escalada coalescida) não toca: 500
+            # eventos de spam = 4 falas e no máximo 4 alarmes,
+            # não 500 reinícios mascarando a frase.
+            spoken = self.speak(
+                text, priority="urgent", key="casco_incoming",
+                casco_id=_safe_projectile_id(
+                    data.get("projectile_id")),
+                casco_distance=distance,
+                casco_time_to_hit=data.get("time_to_hit"),
+                casco_mark=mark)
+            # ``None`` (stub/override legado de speak sem o
+            # contrato novo) conta como audível; o speak real
+            # sempre devolve True/False/"coalesced".
+            if spoken is not False and spoken != "coalesced":
+                _alarm()
+        elif code == "casco_hit":
+            self.play_positional("casco_hit", 25.0, 0.0)
+            name = _safe_name(data.get("name"), "") or None
+            self.speak_throttled(
+                "casco_hit",
+                f"Seu casco acertou {name}!" if name
+                else "Seu casco acertou!",
+                3.0, priority="normal")
+        elif code == "casco_blocked":
+            self.play_positional("shield", 25.0, 0.0)
+            name = _safe_name(data.get("name"), "") or None
+            self.speak_throttled(
+                "casco_blocked",
+                f"O escudo de {name} bloqueou seu casco!" if name
+                else "O escudo bloqueou seu casco!",
+                3.0, priority="normal")
+        elif code == "casco_dodged":
+            # Confirmação do desvio: passagem curta do lado em
+            # que o casco cruzou, sem frase (o alarme já passou).
+            if self.accessibility_on:
+                rel_lateral = _safe_float(
+                    data.get("lateral"), 0.0) - \
+                    (self._race_view() or {}).get("lateral", 0.0)
+                self.play_positional("casco_pass", 0.0, rel_lateral,
+                                     volume=0.95)
+        elif code == "casco_miss":
+            if self.accessibility_on:
+                if data.get("reason") == "desviou":
+                    name = _safe_name(data.get("name"), "") or None
+                    text = (f"{name} desviou do seu casco!" if name
+                            else "Desviaram do seu casco!")
+                else:
+                    text = "Seu casco não acertou ninguém."
+                self.speak_throttled("casco_miss", text,
+                                     3.0, priority="low")
+        elif code == "raio_hit":
+            self.play_positional("raio", 0.0, 0.0)
+            name = _safe_name(data.get("name"), "") or None
+            self.speak(
+                f"Raio de {name}! Você está mais lento por alguns segundos."
+                if name else
+                "Raio! Você está mais lento por alguns segundos.",
+                priority="urgent", key="raio_hit")
+        elif code == "casco_no_effect":
+            if self.accessibility_on:
+                self.speak_throttled(
+                    "casco_no_effect",
+                    "Seu casco pegou quem já estava rodando: sem efeito.",
+                    3.0, priority="low")
+        elif code == "opponent_item":
+            # IA usando item perto: som posicional da CATEGORIA do
+            # item (turbo/escudo/óleo/casco/recuperação/raio têm
+            # sons próprios), só perto e com cooldown por
+            # oponente+item -- antes era silêncio total (41
+            # ocorrências/corrida sem handler).
+            if not self.accessibility_on:
+                return
+            distance = _safe_float(data.get("distance"), None,
+                                   lo=-1e6, hi=1e6)
+            if distance is None:
+                relative = self._opponent_relative(data.get("name"))
+                distance = relative[0] if relative else None
+            item = known_item(data.get("item")) or ""
+            # Correção 4 da 5A (spam): gate por categoria --
+            # ameaça (casco/raio) avisa até 70 m; o resto só
+            # até 45 m. Antes tudo a 70 m rendia 16-19,7 sons
+            # de oponente por corrida em algumas células.
+            gate = 70.0 if item in ("casco", "raio") else 45.0
+            if distance is None or abs(distance) > gate:
+                return
+            # Identidade de "outro": categoria reconhecível em tom
+            # 0,80x (opponent_* no mapa semântico), não o som
+            # idêntico ao item do próprio jogador.
+            # Óleo fora daqui (correção 5): o evento opponent_oil
+            # (poça) é o único som do óleo de oponente -- antes
+            # item+poça tocavam opponent_oil duas vezes no mesmo
+            # frame. Item desconhecido também não soa.
+            sound = {"turbo": "opponent_turbo",
+                     "escudo": "opponent_shield",
+                     "casco": "opponent_casco",
+                     "recuperacao": "opponent_recuperacao",
+                     "raio": "opponent_raio"}.get(
+                         known_item(item) or "")
+            if sound is None:
+                return
+            if not self._opponent_sound_allowed(
+                    (str(data.get("name") or ""), item)):
+                return
+            lateral = data.get("lateral")
+            if not isinstance(lateral, (int, float)) \
+                    or isinstance(lateral, bool):
+                relative = self._opponent_relative(data.get("name"))
+                lateral = relative[1] if relative else 0.0
+            # Sem dupla atenuação (correção 3 da 5A): o volume
+            # por distância daqui multiplicava a lei posicional
+            # do mixer e o item de oponente sumia além de ~35 m
+            # (-26 dB a 50 m). A lei comprimida do mixer
+            # (opponent_*) é a única atenuação agora.
+            self.play_positional(sound, _safe_float(distance),
+                                 _safe_float(lateral), volume=1.0)
+        elif code == "opponent_drift_boost":
+            # Correção 5: gate de 45 m (antes 70 m, fora da conta)
+            # + cooldown de 8 s por oponente no teto compartilhado
+            # (antes 9-23 sons/corrida sem cooldown nenhum).
+            relative = self._opponent_relative(data.get("name"))
+            if relative is not None and abs(relative[0]) <= 45.0 \
+                    and self._opponent_sound_allowed(
+                        (str(data.get("name") or ""), "drift_boost"),
+                        per_key_interval=8.0):
+                # Tom grave de oponente (0,80x), como os itens:
+                # antes era o drift_boost idêntico ao do jogador.
+                self.play_positional("opponent_drift_boost",
+                                     relative[0], relative[1],
+                                     volume=0.85)
         elif code == "player_finished":
-            name, position = data.get("name"), data.get("position")
+            # Correção 6: nome/posição hostis não viram fala
+            # gigante nem "['x'] terminou em {...}º".
+            name = _safe_name(data.get("name"), "") or None
+            position = _safe_int(data.get("position"), None,
+                                 lo=1, hi=99)
             my_id = getattr(self.net, "player_id", None) if self.net else None
-            if name and str(data.get("id")) != str(my_id):
+            if name and position is not None and \
+                    str(_safe_id(data.get("id"))) != str(my_id):
                 self.speak_throttled(
                     "player_finished", f"{name} terminou em {position}º.",
                     4.0, priority="low")
         elif code == "finished":
             if self.state == ST_ONLINE_RACE:
-                position = data.get("position")
+                position = _safe_int(data.get("position"), None,
+                                     lo=1, hi=99)
                 if position is not None and not getattr(self, "_online_i_finished", False):
                     self._online_i_finished = True
                     self.play("finish")
@@ -3680,25 +5472,39 @@ class Game:
     def _total_karts(self):
         if self.state == ST_ONLINE_RACE or self._online_snapshot is not None \
                 and self.state == ST_ONLINE_FINISHED:
-            players = _get(self._online_snapshot, "players") or \
-                _get(self._online_snapshot, "karts") or []
+            players = _safe_list(
+                _get(self._online_snapshot, "players"), _MAX_PLAYERS) \
+                or _safe_list(_get(self._online_snapshot, "karts"),
+                              _MAX_PLAYERS)
             if players:
                 return len(players)
         if self.race is not None:
-            return 1 + len(getattr(self.race, "opponents", []) or [])
+            return 1 + len(_safe_list(
+                getattr(self.race, "opponents", []), _MAX_OPPONENTS))
         return 8
 
     @staticmethod
     def _format_time(seconds):
-        minutes, secs = divmod(int(seconds), 60)
+        minutes, secs = divmod(
+            int(_safe_float(seconds, 0.0, lo=0.0, hi=1e7)), 60)
         return f"{minutes}:{secs:02d}"
 
     def _finish_offline(self, data):
         self._engine_stop()
         self.play("finish")
         self._music("results")
-        position = data.get("position", getattr(self.race, "position", None))
-        race_time = data.get("time", getattr(self.race, "time", None))
+        # Correção 7 da 5A (fronteira offline): data hostil/
+        # corrompido (position lista/string/gigante, time inf/
+        # gigante) não vira fala gigante nem OverflowError no
+        # int() -- mesma faixa do caminho online.
+        if not isinstance(data, dict):
+            data = {}
+        position = _safe_int(
+            data.get("position", getattr(self.race, "position", None)),
+            None, lo=1, hi=99)
+        race_time = _safe_float(
+            data.get("time", getattr(self.race, "time", None)),
+            None, lo=0.0, hi=1e7)
         text = "Fim da corrida!"
         if position is not None:
             text += f" Você terminou em {position}º de {self._total_karts()}."
@@ -3781,35 +5587,47 @@ class Game:
         view = self._race_view() if self.state in (
             ST_RACE, ST_ONLINE_RACE) else None
         if view is not None:
-            lap = view.get("lap")
+            lap = _safe_int(view.get("lap"), None, lo=1, hi=99)
             if lap is None and self.race is not None:
-                lap = getattr(self.race, "lap", None)
-            return (view.get("position"), lap, view.get("speed", 0.0),
-                    view.get("item"))
+                lap = _safe_int(getattr(self.race, "lap", None),
+                                None, lo=1, hi=99)
+            return (_safe_int(view.get("position"), None,
+                              lo=1, hi=99),
+                    lap,
+                    _safe_float(view.get("speed"), 0.0,
+                                lo=-20.0, hi=80.0),
+                    known_item(view.get("item")))
         if self.state == ST_ONLINE_RACE:
             me = self._online_me()
-            if me is not None:
-                return (_get(me, "position"), _get(me, "lap"),
-                        _get(me, "speed", 0.0), _get(me, "item"))
-            snap = self._online_snapshot
-            return (_get(snap, "position"), _get(snap, "lap"),
-                    _get(snap, "speed", 0.0), _get(snap, "item"))
+            src = me if me is not None else self._online_snapshot
+            return (_safe_int(_get(src, "position"), None,
+                              lo=1, hi=99),
+                    _safe_int(_get(src, "lap"), None, lo=1, hi=99),
+                    _safe_float(_get(src, "speed"), 0.0,
+                                lo=-20.0, hi=80.0),
+                    known_item(_get(src, "item")))
         race = self.race
         player = getattr(race, "player", None) if race else None
-        return (getattr(race, "position", None), getattr(race, "lap", None),
-                getattr(player, "speed", 0.0), getattr(player, "item", None))
+        return (_safe_int(getattr(race, "position", None), None,
+                          lo=1, hi=99),
+                _safe_int(getattr(race, "lap", None), None,
+                          lo=1, hi=99),
+                _safe_float(getattr(player, "speed", 0.0), 0.0,
+                            lo=-20.0, hi=80.0),
+                known_item(getattr(player, "item", None)))
 
     def _speak_status(self):
         position, lap, speed, item = self._current_player_state()
         total_laps = self._race_total_laps()
-        kmh = int(round(abs(speed or 0.0) * 3.6))
+        speed = _safe_float(speed, 0.0, lo=-20.0, hi=80.0)
+        kmh = int(round(abs(speed) * 3.6))
         parts = []
         if position is not None:
             parts.append(f"Posição {position} de {self._total_karts()}")
         if lap is not None:
             parts.append(f"volta {min(lap, total_laps)} de {total_laps}")
         parts.append(f"velocidade {kmh} quilômetros por hora"
-                     + (" de ré" if (speed or 0.0) < -0.5 else ""))
+                     + (" de ré" if speed < -0.5 else ""))
         view = self._race_view()
         if view:
             if view.get("time") is not None:
@@ -3830,14 +5648,32 @@ class Game:
             remaining = view.get("total_distance", 0) - view["distance"]
             if remaining > 0:
                 parts.append(f"faltam {int(round(remaining))} metros")
-        name = item_name(item)
+        if view:
+            if view.get("shield", 0.0) > 0:
+                parts.append("escudo ativo")
+            if view.get("boost", 0.0) > 0:
+                source = {"turbo": "turbo", "drift": "drift",
+                          "vacuo": "vácuo"}.get(
+                              str(view.get("boost_source") or ""),
+                              "impulso")
+                parts.append(f"impulso de {source} ativo")
+            if view.get("slipstream"):
+                parts.append("no vácuo de outro kart")
+            if view.get("drifting"):
+                parts.append(
+                    f"carregando drift, nível {view.get('drift_tier', 0)}")
+            if view.get("grip", 0.0) > 0:
+                parts.append("recuperação ativa")
+            if view.get("slow", 0.0) > 0:
+                parts.append("efeito do raio, mais lento")
+        name = item_name(known_item(item))
         parts.append(f"item: {name}" if name else "sem item")
         self.speak(", ".join(parts) + ".", priority="urgent",
                    key="status")
 
     def _speak_item(self):
         _pos, _lap, _speed, item = self._current_player_state()
-        name = item_name(item)
+        name = item_name(known_item(item))
         self.speak(f"Você tem: {name}. Aperte espaço para usar."
                    if name else "Sem item no momento.",
                    priority="urgent", key="item_query")
@@ -4076,17 +5912,28 @@ class Game:
             self._online_error(exc, "Erro na sala")
 
     def _room_players(self):
-        """Nomes exibidos da sala (duplicados ganham número)."""
+        """Nomes exibidos da sala (duplicados ganham número).
+
+        Correção 7 da 5A: mesmo teto do _sync_lobby (32) e nome
+        seguro truncado -- sala hostil com dezenas de milhares
+        de players/nomes gigantes não vira lista/fala sem fim
+        nem str() de objeto hostil.
+        """
         if self._lobby_state:
-            return [entry["display"]
-                    for entry in self._lobby_state.values()]
+            return [_safe_name(entry.get("display"), "")
+                    for entry in list(self._lobby_state.values())
+                    [:_MAX_LOBBY_PLAYERS] if isinstance(entry, dict)]
         room = getattr(self.net, "room", None) if self.net else None
-        players = _get(room, "players") or _get(room, "members") or []
+        players = _safe_list(_get(room, "players"),
+                             _MAX_LOBBY_PLAYERS) \
+            or _safe_list(_get(room, "members"), _MAX_LOBBY_PLAYERS)
         names = []
         for player in players:
-            name = player if isinstance(player, str) else _get(player, "name")
+            raw = player if isinstance(player, str) \
+                else _get(player, "name")
+            name = _safe_name(raw, "")
             if name:
-                names.append(str(name))
+                names.append(name)
         return names
 
     def _lobby_track_laps_text(self):
@@ -4095,13 +5942,17 @@ class Game:
         track = self.tracks[self._clamp_track(
             self._lobby_track_index if self._lobby_track_index is not None
             else self.selected_track_index)]
-        laps = self._lobby_laps or int(getattr(self.settings, "laps", 3) or 3)
-        return (f"Pista {track.name}, {laps} "
+        # Correção 6: anúncio de voltas limitado (safe_int hi=10;
+        # laps hostil gigante não vira fala de mil dígitos).
+        laps = _safe_int(self._lobby_laps, None, lo=1, hi=10) \
+            or _safe_int(getattr(self.settings, "laps", 3), 3,
+                         lo=1, hi=10)
+        return (f"Pista {_safe_name(track.name)}, {laps} "
                 f"{'volta' if laps == 1 else 'voltas'}. ")
 
     def _speak_lobby_status(self):
         code = getattr(self.net, "room_code", None) or self._lobby_announced_code
-        text = f"Sala {', '.join(str(code).upper())}. " if code else ""
+        text = f"Sala {', '.join(str(code).upper()[:12])}. " if code else ""
         text += self._lobby_track_laps_text()
         entries = list(self._lobby_state.values())
         if entries:
@@ -4140,35 +5991,43 @@ class Game:
         if not isinstance(room, dict):
             room = {}
         # Pista/voltas da sala mandam no convidado (visão, HUD e fala).
-        track_index = _get(room, "track_index")
-        laps = _get(room, "laps")
+        # Correção 6: lobby hostil -- safe_list com teto,
+        # safe_name/safe_id truncados, laps safe_int hi=10,
+        # track_index int seguro (gigante não quebra o clamp).
+        track_index = _safe_int(_get(room, "track_index"), None,
+                                lo=-1000, hi=1000)
+        laps = _safe_int(_get(room, "laps"), None, lo=1, hi=10)
         track_changed = False
-        if isinstance(track_index, int) and not isinstance(track_index, bool):
-            if self._lobby_track_index != track_index:
+        if track_index is not None:
+            clamped = self._clamp_track(track_index)
+            if self._lobby_track_index != clamped:
                 track_changed = self._lobby_confirmed
-            self._lobby_track_index = self._clamp_track(track_index)
-        if isinstance(laps, int) and not isinstance(laps, bool) and laps > 0:
+            self._lobby_track_index = clamped
+        if laps is not None:
             if self._lobby_laps != laps:
                 track_changed = track_changed or self._lobby_confirmed
             self._lobby_laps = laps
 
-        players = _get(room, "players") or _get(room, "members") or []
+        players = _safe_list(_get(room, "players"),
+                             _MAX_LOBBY_PLAYERS) \
+            or _safe_list(_get(room, "members"), _MAX_LOBBY_PLAYERS)
         new_state = {}
         seen_names = {}
         for player in players:
             if isinstance(player, str):
-                pid, name, ready, is_host = player, player, False, False
+                name = _safe_name(player)
+                pid, ready, is_host = name, False, False
                 connected = True
             else:
-                pid = _get(player, "id")
+                pid = _safe_id(_get(player, "id"))
                 if pid is None:
-                    pid = _get(player, "player_id")
-                name = str(_get(player, "name") or "Piloto")
+                    pid = _safe_id(_get(player, "player_id"))
+                name = _safe_name(_get(player, "name"))
                 ready = bool(_get(player, "ready", False))
                 is_host = bool(_get(player, "is_host", False)
                                or _get(player, "host", False))
                 connected = _get(player, "connected", True) is not False
-            pid = str(pid if pid is not None else name)
+            pid = str(pid if pid is not None else name)[:64]
             seen_names[name] = seen_names.get(name, 0) + 1
             display = name if seen_names[name] == 1 \
                 else f"{name} ({seen_names[name]})"
@@ -4195,7 +6054,7 @@ class Game:
                                if e["is_host"]), None)
             text = "Você entrou na sala"
             if code:
-                text += f" {', '.join(str(code).upper())}"
+                text += f" {', '.join(str(code).upper()[:12])}"
             text += ". " + self._lobby_track_laps_text()
             if am_host:
                 text += "Você é o anfitrião. "
@@ -4302,17 +6161,22 @@ class Game:
         except Exception as exc:
             self._online_error(exc, "Conexão perdida")
             return
-        for message in messages:
+        for message in _safe_list(messages, 256):
             self._handle_net_message(message)
 
     def _handle_net_message(self, message):
         if not isinstance(message, dict):
             return
-        mtype = str(message.get("type") or message.get("event") or "").lower()
+        # Correção 6: tipo/texto/nome externos truncados antes
+        # de qualquer fala ou comparação.
+        mtype = _safe_text(message.get("type")
+                           or message.get("event"), 40).lower()
         if mtype in ("error", "erro"):
             self.play("error")
             self.speak("Erro do servidor: " +
-                       str(message.get("message") or message.get("error") or "desconhecido"),
+                       (_safe_text(message.get("message"), 200)
+                        or _safe_text(message.get("error"), 200)
+                        or "desconhecido"),
                        priority="urgent")
             if self.state == ST_LOBBY and not self._lobby_confirmed:
                 self._close_net()
@@ -4349,7 +6213,8 @@ class Game:
             if isinstance(room, dict) and room:
                 self._sync_lobby(room)
             else:
-                name = message.get("name") or _get(message.get("player"), "name")
+                name = _safe_name(message.get("name"), "") \
+                    or _safe_name(_get(message.get("player"), "name"), "")
                 if name:
                     self.play("item_box")
                     self.speak(f"{name} entrou na sala.",
@@ -4359,12 +6224,13 @@ class Game:
             if isinstance(room, dict) and room:
                 self._sync_lobby(room)
             else:
-                name = message.get("name") or _get(message.get("player"), "name")
+                name = _safe_name(message.get("name"), "") \
+                    or _safe_name(_get(message.get("player"), "name"), "")
                 if name:
                     self.speak(f"{name} saiu da sala.",
                                priority="normal", key="lobby")
         elif mtype in ("countdown",):
-            value = message.get("value")
+            value = _safe_int(message.get("value"), None, lo=0, hi=99)
             if value is not None and value != self._online_last_countdown:
                 self._online_last_countdown = value
                 self._handle_race_event(("countdown", {"value": value}))
@@ -4391,9 +6257,10 @@ class Game:
             if self.state == ST_ONLINE_FINISHED:
                 return  # resultados já anunciados; não fala por cima
             self.play("lap")
-            latency = message.get("latency_ms")
+            latency = _safe_float(message.get("latency_ms"), None,
+                                  lo=0.0, hi=10000.0)
             extra = (f" Latência de {round(latency)} milissegundos."
-                     if isinstance(latency, (int, float)) else "")
+                     if latency is not None else "")
             self.speak("Reconectado! Você voltou para a sala." + extra,
                        priority="urgent")
         elif mtype in ("disconnected", "closed", "kicked"):
@@ -4422,21 +6289,25 @@ class Game:
         self._engine_start()
         # Pista/voltas da sala (o convidado corre o que o anfitrião
         # escolheu), anunciadas sem a contagem cortar.
-        track_index = self._lobby_track_index
+        track_index = _safe_int(self._lobby_track_index, None,
+                                lo=-1000, hi=1000)
         snapshot = self._online_snapshot
-        snap_track = _get(snapshot, "track_index")
-        if isinstance(snap_track, int):
+        snap_track = _safe_int(_get(snapshot, "track_index"), None,
+                               lo=-1000, hi=1000)
+        if snap_track is not None:
             track_index = snap_track
-        laps = self._lobby_laps
-        snap_laps = _get(snapshot, "laps")
-        if isinstance(snap_laps, int) and snap_laps > 0:
+        laps = _safe_int(self._lobby_laps, None, lo=1, hi=10)
+        snap_laps = _safe_int(_get(snapshot, "laps"), None,
+                              lo=1, hi=10)
+        if snap_laps is not None:
             laps = snap_laps
         track = self.tracks[self._clamp_track(
             track_index if track_index is not None
             else self.selected_track_index)]
         self._announce_race_start(
-            track.name,
-            laps or int(getattr(self.settings, "laps", 3) or 3))
+            _safe_name(track.name),
+            laps or _safe_int(getattr(self.settings, "laps", 3), 3,
+                              lo=1, hi=10))
 
     def _leave_online_to_menu(self, text):
         self._engine_stop()
@@ -4448,28 +6319,33 @@ class Game:
 
     def _online_me(self):
         snap = self._online_snapshot
-        players = _get(snap, "players") or _get(snap, "karts") or []
+        players = _safe_list(_get(snap, "players"), _MAX_PLAYERS) \
+            or _safe_list(_get(snap, "karts"), _MAX_PLAYERS)
         my_id = getattr(self.net, "player_id", None) if self.net else None
         for player in players:
             if _get(player, "is_you") or _get(player, "you"):
                 return player
-            pid = _get(player, "id")
+            pid = _safe_id(_get(player, "id"))
             if pid is None:
-                pid = _get(player, "player_id")
-            if my_id is not None and pid is not None and str(pid) == str(my_id):
+                pid = _safe_id(_get(player, "player_id"))
+            if my_id is not None and pid is not None and \
+                    str(pid) == str(my_id)[:64]:
                 return player
-        return _get(snap, "player") or _get(snap, "you")
+        me = _get(snap, "player") or _get(snap, "you")
+        return me if isinstance(me, dict) else None
 
     def _apply_snapshot(self, snapshot, external_events=None):
         if snapshot is None:
             return
         self._online_snapshot = snapshot
         # Snapshot também pode trazer pista/voltas da sala.
-        snap_track = _get(snapshot, "track_index")
-        if isinstance(snap_track, int) and not isinstance(snap_track, bool):
+        snap_track = _safe_int(_get(snapshot, "track_index"), None,
+                               lo=-1000, hi=1000)
+        if snap_track is not None:
             self._lobby_track_index = self._clamp_track(snap_track)
-        snap_laps = _get(snapshot, "laps")
-        if isinstance(snap_laps, int) and snap_laps > 0:
+        snap_laps = _safe_int(_get(snapshot, "laps"), None,
+                              lo=1, hi=10)
+        if snap_laps is not None:
             self._lobby_laps = snap_laps
         state = _get(snapshot, "state")
         if self.state == ST_LOBBY and state in ("countdown", "racing", "running"):
@@ -4478,12 +6354,28 @@ class Game:
             return
         countdown = _get(snapshot, "countdown")
         if countdown is not None and state == "countdown":
-            value = int(countdown) + 1 if isinstance(countdown, float) else countdown
-            self._countdown_value = value
-            if value != self._online_last_countdown and isinstance(value, int) and value > 0:
-                self._online_last_countdown = value
-                self._handle_race_event(("countdown", {"value": value}))
-        events = list(external_events or []) + list(_get(snapshot, "events") or [])
+            # Contagem segura: float vira int+1 (protocolo), int
+            # vale como está, qualquer outro tipo é ignorado --
+            # countdown=[1]/"dois"/gigante não derruba o jogo.
+            if isinstance(countdown, float) \
+                    and countdown == countdown \
+                    and abs(countdown) != float("inf"):
+                # Clamp ANTES do int (correção 7): float gigante
+                # finito (1e308) não vira int de 309 dígitos nem
+                # fala/display absurdos; faixa física 0..98+1.
+                value = int(max(0.0, min(98.0, countdown))) + 1
+            else:
+                value = _safe_int(countdown, None, lo=0, hi=99)
+            if value is not None:
+                self._countdown_value = value
+                if value != self._online_last_countdown and value > 0:
+                    self._online_last_countdown = value
+                    self._handle_race_event(
+                        ("countdown", {"value": value}))
+        # events=123 (ou dict/string) é ignorado, não iterado.
+        events = (_safe_list(external_events, _MAX_EVENTS)
+                  + _safe_list(_get(snapshot, "events"),
+                               _MAX_EVENTS))[:_MAX_EVENTS]
         for event in events:
             if isinstance(event, dict):
                 code = event.get("code") or event.get("type")
@@ -4492,7 +6384,11 @@ class Game:
                 self._handle_race_event(event)
         me = self._online_me()
         if me is not None:
-            position, lap = _get(me, "position"), _get(me, "lap")
+            # lap="dois" após volta numérica levantava no >;
+            # posição/volta só entram como int seguro ou None.
+            position = _safe_int(_get(me, "position"), None,
+                                 lo=1, hi=99)
+            lap = _safe_int(_get(me, "lap"), None, lo=1, hi=99)
             if position is not None and self._online_last_position is not None \
                     and position != self._online_last_position \
                     and not events:
@@ -4502,7 +6398,11 @@ class Game:
                 self._handle_race_event(("lap", {"lap": lap}))
             self._online_last_position = position
             self._online_last_lap = lap
-            self._engine_update(_get(me, "speed", 0.0), _get(me, "lateral", 0.0))
+            self._engine_update(
+                _safe_float(_get(me, "speed"), 0.0,
+                            lo=-20.0, hi=80.0),
+                _safe_float(_get(me, "lateral"), 0.0,
+                            lo=-1.6, hi=1.6))
             self._update_positional_audio()
         if state == "finished":
             results = _get(snapshot, "results") or getattr(self.net, "results", None)
@@ -4527,9 +6427,12 @@ class Game:
         self._input_timer -= dt
         if self._input_timer <= 0:
             self._input_timer = 1.0 / 20.0  # envia input a 20 Hz
-            steer, accelerate, brake, use_item = self._read_driving_input()
+            steer, accelerate, brake, use_item, drift = \
+                self._read_driving_input()
+            self._drift_held = bool(drift)
             try:
-                self.net.send_input(steer, accelerate, brake, use_item)
+                self.net.send_input(steer, accelerate, brake, use_item,
+                                    drift=drift)
             except Exception as exc:
                 self._online_error(exc, "Conexão perdida durante a corrida")
 
@@ -4539,23 +6442,29 @@ class Game:
         self._engine_stop()
         self.play("finish")
         self._music("results")
-        ranking = results if isinstance(results, (list, tuple)) else \
-            _get(results, "ranking") or _get(results, "players") or []
+        ranking = _safe_list(results, _MAX_PLAYERS) \
+            or _safe_list(_get(results, "ranking"), _MAX_PLAYERS) \
+            or _safe_list(_get(results, "players"), _MAX_PLAYERS)
         my_id = getattr(self.net, "player_id", None) if self.net else None
         entries = []
         for i, entry in enumerate(ranking, start=1):
-            name = entry if isinstance(entry, str) else _get(entry, "name")
+            name = _safe_name(
+                entry if isinstance(entry, str)
+                else _get(entry, "name"), "")
             if not name:
                 continue
-            position = _get(entry, "position") or i
-            race_time = _get(entry, "time")
-            pid = _get(entry, "id") or _get(entry, "player_id")
+            position = _safe_int(_get(entry, "position"), i,
+                                 lo=1, hi=99)
+            race_time = _safe_float(_get(entry, "time"), None,
+                                    lo=0.0, hi=1e7)
+            pid = _safe_id(_get(entry, "id")) \
+                or _safe_id(_get(entry, "player_id"))
             is_me = my_id is not None and pid is not None \
-                and str(pid) == str(my_id)
+                and str(pid) == str(my_id)[:64]
             estimated = bool(_get(entry, "estimated", False)
                              or _get(entry, "estimated_finish", False)
                              or _get(entry, "finished", None) is False)
-            entries.append((int(position), str(name), race_time, is_me,
+            entries.append((position, name, race_time, is_me,
                             estimated))
         # Posições únicas 1..N mesmo se o servidor mandar duplicadas.
         entries.sort(key=lambda entry: entry[0])
@@ -4648,15 +6557,18 @@ class Game:
         everyone = [player_entry] + list(opponents)
 
         def sort_key(entry):
-            hint = entry.get("position_hint")
+            # Fronteira snapshot (correção 5): distance/hint/
+            # finish_time de tipo errado ou gigante não levantam.
+            hint = _safe_int(entry.get("position_hint"), 999,
+                             lo=1, hi=999)
+            finish_time = _safe_float(entry.get("finish_time"), 0.0,
+                                      lo=0.0, hi=1e7)
             return (
                 0 if entry.get("finished") else 1,
-                entry.get("finish_time")
-                if entry.get("finished")
-                and isinstance(entry.get("finish_time"), (int, float))
-                else 0.0,
-                -float(entry.get("distance", 0.0) or 0.0),
-                hint if isinstance(hint, (int, float)) else 999,
+                finish_time if entry.get("finished") else 0.0,
+                -_safe_float(entry.get("distance"), 0.0,
+                             lo=-1e6, hi=1e7),
+                hint,
             )
 
         for index, entry in enumerate(sorted(everyone, key=sort_key),
@@ -4673,13 +6585,17 @@ class Game:
         posicao ou alguem saindo nao troca a cor de ninguem.
         """
         if _art_mod is not None and hasattr(_art_mod, "pilot_identity"):
-            identity = _art_mod.pilot_identity(name)
+            identity = _art_mod.pilot_identity(_safe_text(name, 64))
             if identity is not None and identity["color_index"]:
                 return identity["color_index"]
         cache = getattr(self, "_stable_color_by_key", None)
         if cache is None:
             cache = self._stable_color_by_key = {}
-        key = str(key or name or "piloto")
+        if len(cache) > 128:
+            cache.clear()
+        # Correção 6: chave truncada -- id/nome gigante não vira
+        # hash O(n) por frame nem entrada eterna no cache.
+        key = _safe_text(key, 64) or _safe_text(name, 64) or "piloto"
         if key not in cache:
             used = set(cache.values())
             cache[key] = next(
@@ -4687,98 +6603,194 @@ class Game:
                 1 + len(cache) % max(1, len(KART_COLORS) - 1))
         return cache[key]
 
+    @staticmethod
+    def _kart_state_fields(src):
+        """Estados ativos de um kart (dict do snapshot ou objeto).
+
+        Fonte única p/ HUD/Tab/render: escudo, boost (+origem),
+        rotação, recuperação (grip), raio (slow), drift
+        (carregando/carga/nível), vácuo e derrapagem. Snapshot
+        antigo sem os campos novos degrada para zero/False.
+        """
+        def num(*names):
+            for name in names:
+                value = _get(src, name)
+                if isinstance(value, (int, float)) \
+                        and not isinstance(value, bool):
+                    # OverflowError de inteiro gigante (10**400)
+                    # vira 0 via _safe_float, sem desligar o 3D.
+                    return _safe_float(value, 0.0, lo=-100.0, hi=100.0)
+            return 0.0
+        # Correção 6: estados em faixas físicas (tempo de efeito
+        # não é 1e308) e boost_source só dos conhecidos/truncado.
+        def clamped(lo, hi, *names):
+            return max(lo, min(hi, num(*names)))
+        slip_factor = clamped(1.0, 1.2, "slipstream_factor") \
+            if num("slipstream_factor") else 1.0
+        raw_source = _safe_text(_get(src, "boost_source"), 24)
+        return {
+            "shield": clamped(0.0, 10.0, "shield_time", "shield"),
+            "boost": clamped(0.0, 10.0, "boost_time", "boost"),
+            "boost_factor": clamped(0.5, 2.0, "boost_factor")
+            if num("boost_factor") else 1.35,
+            "boost_source": raw_source if raw_source in (
+                "turbo", "drift", "vacuo", "recuperacao") else "",
+            "spin": clamped(0.0, 5.0, "spin_time", "spin"),
+            "grip": clamped(0.0, 10.0, "grip_time", "grip"),
+            "slow": clamped(0.0, 10.0, "slow_time", "slow"),
+            "drifting": bool(_get(src, "drifting", False)),
+            "drift_charge": clamped(0.0, 3.0, "drift_charge"),
+            "drift_tier": max(0, min(2, int(num("drift_tier")))),
+            "drift_cooldown": clamped(0.0, 10.0, "drift_cooldown"),
+            "drift_locked": bool(_get(src, "drift_locked", False)),
+            "slipstream": bool(_get(src, "slipstream", False))
+            or slip_factor > 1.02,
+            "slipstream_factor": slip_factor,
+            "slipstream_time": clamped(0.0, 10.0,
+                                       "slipstream_time"),
+            "slide": _safe_float(_get(src, "slide"), 0.0,
+                                 lo=0.0, hi=1.0),
+        }
+
     def _race_view(self):
         """Estado da corrida num formato só, para desenhar e posicionar sons.
 
         Offline lê ``self.race``; online lê o snapshot do servidor.
         Devolve ``None`` fora de corrida.
         """
-        total_laps = int(getattr(self.settings, "laps", 3) or 3)
+        total_laps = _safe_int(getattr(self.settings, "laps", 3),
+                               3, lo=1, hi=10)
         if self.state in (ST_ONLINE_RACE, ST_ONLINE_FINISHED) \
                 and self._online_snapshot is not None:
             snapshot = self._online_snapshot
             me = self._online_me() or {}
-            players = _get(snapshot, "players") or _get(snapshot, "karts") or []
-            snap_track = _get(snapshot, "track_index")
-            if not isinstance(snap_track, int) \
-                    or isinstance(snap_track, bool):
-                snap_track = self._lobby_track_index
+            players = _safe_list(_get(snapshot, "players"),
+                                 _MAX_PLAYERS) \
+                or _safe_list(_get(snapshot, "karts"), _MAX_PLAYERS)
+            snap_track = _safe_int(_get(snapshot, "track_index"),
+                                   None, lo=-1000, hi=1000)
+            if snap_track is None:
+                snap_track = _safe_int(self._lobby_track_index, None,
+                                       lo=-1000, hi=1000)
             track_index = self._clamp_track(
                 snap_track if snap_track is not None
                 else self.selected_track_index)
             track = self.tracks[track_index]
-            snap_laps = _get(snapshot, "laps")
-            if not isinstance(snap_laps, int) or snap_laps <= 0:
-                snap_laps = self._lobby_laps
-            laps = int(snap_laps or total_laps)
+            snap_laps = _safe_int(_get(snapshot, "laps"), None,
+                                  lo=1, hi=10)
+            if snap_laps is None:
+                snap_laps = _safe_int(self._lobby_laps, None,
+                                      lo=1, hi=10)
+            laps = snap_laps or total_laps
             opponents = []
             for index, player in enumerate(players):
-                if player is me:
+                if player is me or len(opponents) >= _MAX_OPPONENTS:
                     continue
                 opponents.append({
-                    "id": _get(player, "id") or _get(player, "player_id")
-                          or _get(player, "name"),
-                    "name": str(_get(player, "name") or "Piloto"),
-                    "distance": float(_get(player, "distance", 0.0) or 0.0),
-                    "lateral": float(_get(player, "lateral", 0.0) or 0.0),
-                    "speed": float(_get(player, "speed", 0.0) or 0.0),
-                    "item": _get(player, "item"),
+                    "id": _safe_id(_get(player, "id"))
+                          or _safe_id(_get(player, "player_id"))
+                          or _safe_name(_get(player, "name")),
+                    "name": _safe_name(_get(player, "name")),
+                    "distance": _safe_float(
+                        _get(player, "distance"), 0.0,
+                        lo=-1e6, hi=1e7),
+                    "lateral": _safe_float(
+                        _get(player, "lateral"), 0.0,
+                        lo=-1.6, hi=1.6),
+                    "speed": _safe_float(
+                        _get(player, "speed"), 0.0,
+                        lo=-20.0, hi=80.0),
+                    "item": known_item(_get(player, "item")),
                     "position": None,
-                    "position_hint": _get(player, "position"),
-                    "lap": _get(player, "lap"),
-                    "shield": float(_get(player, "shield_time", 0.0) or 0.0),
-                    "boost": float(_get(player, "boost_time", 0.0) or 0.0),
-                    "spin": float(_get(player, "spin_time", 0.0) or 0.0),
+                    "position_hint": _safe_int(
+                        _get(player, "position"), None,
+                        lo=1, hi=99),
+                    "lap": _safe_int(_get(player, "lap"), None,
+                                     lo=1, hi=99),
+                    **self._kart_state_fields(player),
                     "finished": bool(_get(player, "finished", False)),
-                    "finish_time": _get(player, "finish_time"),
+                    "finish_time": _safe_float(
+                        _get(player, "finish_time"), None,
+                        lo=0.0, hi=1e7),
                     "estimated": bool(_get(player, "estimated", False)
                                       or _get(player, "estimated_finish",
                                               False)),
                     # Cor fixa por id/nome (v15), nunca pela ordem
                     # do snapshot (que muda com a posicao).
                     "color_index": self._stable_color_index(
-                        _get(player, "id") or _get(player, "player_id")
-                        or _get(player, "name"),
-                        _get(player, "name")),
+                        _safe_id(_get(player, "id"))
+                        or _safe_id(_get(player, "player_id"))
+                        or _safe_name(_get(player, "name")),
+                        _safe_name(_get(player, "name"))),
                 })
             me_entry = {
-                "distance": float(_get(me, "distance", 0.0) or 0.0),
+                "distance": _safe_float(_get(me, "distance"), 0.0,
+                                        lo=-1e6, hi=1e7),
                 "finished": bool(_get(me, "finished", False)),
-                "finish_time": _get(me, "finish_time"),
-                "position_hint": _get(me, "position"),
+                "finish_time": _safe_float(
+                    _get(me, "finish_time"), None, lo=0.0, hi=1e7),
+                "position_hint": _safe_int(_get(me, "position"),
+                                           None, lo=1, hi=99),
             }
             my_position = self._assign_positions(me_entry, opponents)
             pools = []
-            for pool in (_get(snapshot, "oil_pools") or _get(snapshot, "pools")
-                         or _get(snapshot, "oil") or []):
+            for pool in (_safe_list(_get(snapshot, "oil_pools"),
+                                    _MAX_POOLS)
+                         or _safe_list(_get(snapshot, "pools"),
+                                       _MAX_POOLS)
+                         or _safe_list(_get(snapshot, "oil"),
+                                       _MAX_POOLS)):
                 pools.append({
-                    "distance": float(_get(pool, "distance", 0.0) or 0.0),
-                    "lateral": float(_get(pool, "lateral", 0.0) or 0.0),
+                    "distance": _safe_float(
+                        _get(pool, "distance"), 0.0,
+                        lo=-1e6, hi=1e7),
+                    "lateral": _safe_float(
+                        _get(pool, "lateral"), 0.0,
+                        lo=-1.6, hi=1.6),
+                    "owner": _safe_id(_get(pool, "owner")),
                 })
+            projectiles = [{
+                "id": _safe_projectile_id(
+                    _get(proj, "projectile_id"))
+                    or _safe_projectile_id(_get(proj, "id"))
+                    or _safe_projectile_id(_get(proj, "uid")),
+                "distance": _safe_float(
+                    _get(proj, "distance"), 0.0, lo=-1e6, hi=1e7),
+                "lateral": _safe_float(
+                    _get(proj, "lateral"), 0.0, lo=-1.6, hi=1.6),
+                "owner": _safe_id(_get(proj, "owner")),
+            } for proj in _safe_list(_get(snapshot, "projectiles"),
+                                     _MAX_PROJECTILES)]
+            raw_state = _safe_text(_get(snapshot, "state"), 24)
             return {
                 "track": track, "track_index": track_index,
-                "distance": float(_get(me, "distance", 0.0) or 0.0),
-                "lateral": float(_get(me, "lateral", 0.0) or 0.0),
-                "speed": float(_get(me, "speed", 0.0) or 0.0),
-                "item": _get(me, "item"),
+                "distance": _safe_float(_get(me, "distance"), 0.0,
+                                        lo=-1e6, hi=1e7),
+                "lateral": _safe_float(_get(me, "lateral"), 0.0,
+                                       lo=-1.6, hi=1.6),
+                "speed": _safe_float(_get(me, "speed"), 0.0,
+                                     lo=-20.0, hi=80.0),
+                "item": known_item(_get(me, "item")),
                 "position": my_position,
-                "lap": _get(me, "lap"),
-                "time": float(_get(snapshot, "time", 0.0) or 0.0),
-                "countdown": _get(snapshot, "countdown"),
-                "race_state": _get(snapshot, "state") or "racing",
+                "lap": _safe_int(_get(me, "lap"), None,
+                                 lo=1, hi=99),
+                "time": _safe_float(_get(snapshot, "time"), 0.0,
+                                    lo=0.0, hi=1e7),
+                "countdown": _safe_int(
+                    _get(snapshot, "countdown"), None, lo=0, hi=99),
+                "race_state": raw_state if raw_state in (
+                    "countdown", "racing", "running", "finished",
+                    "lobby") else "racing",
                 "total_laps": laps,
                 "total_distance": track.lap_length * laps,
-                "shield": float(_get(me, "shield_time", 0.0) or 0.0),
-                "boost": float(_get(me, "boost_time", 0.0) or 0.0),
-                "spin": float(_get(me, "spin_time", 0.0) or 0.0),
-                # None = snapshot sem estado de derrapagem (o skid
-                # online repete pela janela do evento slide).
-                "slide": _get(me, "slide"),
+                **self._kart_state_fields(me),
                 "finished": bool(_get(me, "finished", False)),
-                "finish_time": _get(me, "finish_time"),
+                "finish_time": _safe_float(
+                    _get(me, "finish_time"), None, lo=0.0, hi=1e7),
                 "estimated": bool(_get(me, "estimated", False)
                                   or _get(me, "estimated_finish", False)),
                 "opponents": opponents, "pools": pools,
+                "projectiles": projectiles,
             }
         race = self.race
         if race is None:
@@ -4788,23 +6800,24 @@ class Game:
             return None
         track = getattr(race, "track", None) or \
             self.tracks[self.selected_track_index]
-        laps = int(getattr(race, "laps", total_laps) or total_laps)
+        laps = _safe_int(getattr(race, "laps", total_laps),
+                         total_laps, lo=1, hi=10)
         opponents = []
-        for index, opponent in enumerate(getattr(race, "opponents", []) or []):
+        for index, opponent in enumerate(_safe_list(
+                getattr(race, "opponents", []), _MAX_OPPONENTS)):
             opponents.append({
-                "id": getattr(opponent, "name", index),
-                "name": str(getattr(opponent, "name", "Piloto")),
-                "distance": float(getattr(opponent, "distance", 0.0) or 0.0),
-                "lateral": float(getattr(opponent, "lateral", 0.0) or 0.0),
-                "speed": float(getattr(opponent, "speed", 0.0) or 0.0),
-                "item": getattr(opponent, "item", None),
+                "id": _safe_id(getattr(opponent, "name", index))
+                or index,
+                "name": _safe_name(getattr(opponent, "name", "Piloto")),
+                "distance": _safe_float(getattr(opponent, "distance", 0.0), 0.0, lo=-1e6, hi=1e7),
+                "lateral": _safe_float(getattr(opponent, "lateral", 0.0), 0.0, lo=-1.6, hi=1.6),
+                "speed": _safe_float(getattr(opponent, "speed", 0.0), 0.0, lo=-20.0, hi=80.0),
+                "item": known_item(getattr(opponent, "item", None)),
                 "position": None,
                 "lap": None,
-                "shield": float(getattr(opponent, "shield_time", 0.0) or 0.0),
-                "boost": float(getattr(opponent, "boost_time", 0.0) or 0.0),
-                "spin": float(getattr(opponent, "spin_time", 0.0) or 0.0),
+                **self._kart_state_fields(opponent),
                 "finished": bool(getattr(opponent, "finished", False)),
-                "finish_time": getattr(opponent, "finish_time", None),
+                "finish_time": _safe_float(getattr(opponent, "finish_time", None), None, lo=0.0, hi=1e7),
                 "estimated": bool(
                     getattr(opponent, "estimated_finish", False)
                     or getattr(opponent, "estimated", False)),
@@ -4824,42 +6837,61 @@ class Game:
             opponent["position_hint"] = slot if slot < grid_position \
                 else slot + 1
         player_entry = {
-            "distance": float(getattr(player, "distance", 0.0) or 0.0),
+            "distance": _safe_float(getattr(player, "distance", 0.0), 0.0, lo=-1e6, hi=1e7),
             "finished": bool(getattr(player, "finished", False)),
-            "finish_time": getattr(player, "finish_time", None),
+            "finish_time": _safe_float(getattr(player, "finish_time", None), None, lo=0.0, hi=1e7),
             "position_hint": grid_position,
         }
         my_position = self._assign_positions(player_entry, opponents)
         pools = []
-        for pool in (getattr(race, "_pools", None)
-                     or getattr(race, "pools", None)
-                     or getattr(race, "oil_pools", None) or []):
+        for pool in (_safe_list(getattr(race, "_pools", None),
+                                _MAX_POOLS)
+                     or _safe_list(getattr(race, "pools", None),
+                                   _MAX_POOLS)
+                     or _safe_list(getattr(race, "oil_pools", None),
+                                   _MAX_POOLS)):
             pools.append({
-                "distance": float(_get(pool, "distance", 0.0) or 0.0),
-                "lateral": float(_get(pool, "lateral", 0.0) or 0.0),
+                "distance": _safe_float(
+                    _get(pool, "distance"), 0.0, lo=-1e6, hi=1e7),
+                "lateral": _safe_float(
+                    _get(pool, "lateral"), 0.0, lo=-1.6, hi=1.6),
+                "owner": _safe_id(_get(pool, "owner")),
             })
+        projectiles = [{
+            "id": _safe_projectile_id(_get(proj, "uid")),
+            "distance": _safe_float(
+                _get(proj, "distance"), 0.0, lo=-1e6, hi=1e7),
+            "lateral": _safe_float(
+                _get(proj, "lateral"), 0.0, lo=-1.6, hi=1.6),
+            "owner": _safe_id(_get(proj, "owner")),
+        } for proj in _safe_list(getattr(race, "_projectiles", None),
+                                 _MAX_PROJECTILES)]
         return {
-            "track": track, "track_index": self.selected_track_index,
-            "distance": float(getattr(player, "distance", 0.0) or 0.0),
-            "lateral": float(getattr(player, "lateral", 0.0) or 0.0),
-            "speed": float(getattr(player, "speed", 0.0) or 0.0),
-            "item": getattr(player, "item", None),
+            "track": track,
+            "track_index": self._clamp_track(
+                _safe_int(self.selected_track_index, 0,
+                          lo=-1000, hi=1000)),
+            "distance": _safe_float(getattr(player, "distance", 0.0), 0.0, lo=-1e6, hi=1e7),
+            "lateral": _safe_float(getattr(player, "lateral", 0.0), 0.0, lo=-1.6, hi=1.6),
+            "speed": _safe_float(getattr(player, "speed", 0.0), 0.0, lo=-20.0, hi=80.0),
+            "item": known_item(getattr(player, "item", None)),
             "position": my_position,
-            "lap": getattr(race, "lap", None),
-            "time": float(getattr(race, "time", 0.0) or 0.0),
-            "countdown": getattr(race, "countdown", None),
-            "race_state": getattr(race, "state", "racing"),
+            "lap": _safe_int(getattr(race, "lap", None), None, lo=1, hi=99),
+            "time": _safe_float(getattr(race, "time", 0.0), 0.0, lo=0.0, hi=1e7),
+            "countdown": _safe_int(getattr(race, "countdown", None), None, lo=0, hi=99),
+            "race_state": _safe_text(getattr(race, "state", None), 24)
+            if _safe_text(getattr(race, "state", None), 24) in (
+                "countdown", "racing", "running", "finished",
+                "lobby") else "racing",
             "total_laps": laps,
             "total_distance": track.lap_length * laps,
-            "shield": float(getattr(player, "shield_time", 0.0) or 0.0),
-            "boost": float(getattr(player, "boost_time", 0.0) or 0.0),
-            "spin": float(getattr(player, "spin_time", 0.0) or 0.0),
-            "slide": float(getattr(player, "slide", 0.0) or 0.0),
+            **self._kart_state_fields(player),
             "finished": bool(getattr(player, "finished", False)),
-            "finish_time": getattr(player, "finish_time", None),
+            "finish_time": _safe_float(getattr(player, "finish_time", None), None, lo=0.0, hi=1e7),
             "estimated": bool(getattr(player, "estimated_finish", False)
                               or getattr(player, "estimated", False)),
             "opponents": opponents, "pools": pools,
+            "projectiles": projectiles,
         }
 
     # -- desenho: utilidades -----------------------------------------------------
@@ -4878,12 +6910,16 @@ class Game:
             cache = self._font_cache = {}
         key = (size, bold)
         if key not in cache:
-            cache[key] = pygame.font.SysFont(None, size, bold=bold)
+            # Mesmo 0,68x do art.get_font (ver _refresh_fonts).
+            scale = getattr(_art_mod, "_FONT_SCALE", 0.68) \
+                if _art_mod is not None else 0.68
+            cache[key] = pygame.font.SysFont(
+                None, max(9, int(round(size * scale))), bold=bold)
         return cache[key]
 
     def _fit_text(self, text, font, max_width):
         """Trunca com reticências sem reduzir a fonte abaixo de 25."""
-        text = str(text)
+        text = str(text)[:500]  # correção 6: sem loop quadrático
         if font.size(text)[0] <= max_width:
             return text
         while text and font.size(text + "…")[0] > max_width:
@@ -4902,7 +6938,16 @@ class Game:
         cache = getattr(self, "_text_surface_cache", None)
         if cache is None:
             cache = self._text_surface_cache = {}
-        key = (id(font), text, tuple(color))
+        # Correção 6: chave/render truncados (texto hostil gigante
+        # não vira superfície nem hash O(n) por frame).
+        text = str(text)[:300]
+        try:
+            color_key = tuple(max(0, min(255, int(c)))
+                              for c in list(color)[:4])
+        except (TypeError, ValueError, OverflowError):
+            color_key = (255, 255, 255)
+        color = color_key
+        key = (id(font), text, color_key)
         surface = cache.get(key)
         if surface is None:
             if len(cache) > 512:
@@ -4930,7 +6975,7 @@ class Game:
 
     def _wrap_lines(self, text, font, width):
         lines, line = [], ""
-        for word in str(text).split():
+        for word in str(text)[:4000].split()[:400]:
             candidate = f"{line} {word}".strip()
             if font.size(candidate)[0] > width and line:
                 lines.append(line)
@@ -5593,7 +7638,7 @@ class Game:
             self.screen.blit(text, rect)
 
     def _draw_item_icon_fallback(self, item, cx, cy, size):
-        """Ícone do item (turbo/escudo/óleo) desenhado por formas."""
+        """Ícone dos seis itens desenhado por formas (sem art.py)."""
         name = item_name(item)
         if name in ("turbo", "cogumelo", "estrela"):
             pygame.draw.polygon(self.screen, (255, 205, 40), [
@@ -5628,6 +7673,43 @@ class Game:
             pygame.draw.ellipse(self.screen, (90, 70, 190),
                                 (cx + size * 0.05, cy + size * 0.16,
                                  size * 0.16, size * 0.2))
+        elif name == "casco":
+            # Casco verde com anéis brancos (espiral) + barriga.
+            pygame.draw.circle(self.screen, (46, 204, 113), (cx, cy),
+                               int(size * 0.36))
+            pygame.draw.ellipse(self.screen, (245, 240, 210),
+                                (cx - size * 0.30, cy + size * 0.10,
+                                 size * 0.60, size * 0.28))
+            for r in (0.26, 0.16, 0.07):
+                pygame.draw.circle(self.screen, (255, 255, 255),
+                                   (cx, cy - int(size * 0.06)),
+                                   int(size * r),
+                                   max(2, int(size * 0.045)))
+        elif name in ("recuperacao", "recuperação"):
+            # Círculo branco com cruz rosa de reparo.
+            pygame.draw.circle(self.screen, (255, 255, 255), (cx, cy),
+                               int(size * 0.36))
+            arm = max(4, int(size * 0.13))
+            pygame.draw.rect(self.screen, (255, 90, 180),
+                             (cx - arm // 2, cy - int(size * 0.25),
+                              arm, int(size * 0.50)))
+            pygame.draw.rect(self.screen, (255, 90, 180),
+                             (cx - int(size * 0.25), cy - arm // 2,
+                              int(size * 0.50), arm))
+        elif name == "raio":
+            # Nuvem cinza com raio amarelo.
+            for dx, r in ((-0.18, 0.20), (0.02, 0.27), (0.22, 0.18)):
+                pygame.draw.circle(
+                    self.screen, (205, 218, 240),
+                    (int(cx + size * dx), int(cy - size * 0.18)),
+                    int(size * r))
+            pygame.draw.polygon(self.screen, (250, 210, 40), [
+                (cx + size * 0.08, cy - size * 0.02),
+                (cx - size * 0.14, cy + size * 0.24),
+                (cx, cy + size * 0.24),
+                (cx - size * 0.08, cy + size * 0.46),
+                (cx + size * 0.24, cy + size * 0.10),
+                (cx + size * 0.10, cy + size * 0.10)])
         else:
             self._text_center("?", cy - size * 0.42, self._font(int(size)),
                               (255, 220, 80), x=cx)
@@ -5768,6 +7850,19 @@ class Game:
                                   if k in params}
                 except (TypeError, ValueError):
                     pass
+                # Correção 3 da 5A: a zona anti-sobreposição de
+                # nomes do render3d deriva do retângulo REAL do
+                # painel de item (escala/fonte grande/histerese),
+                # não de uma caixa fixa menor que o painel.
+                panel_state = self._hud_panel_state(view)
+                if panel_state["visible"]:
+                    view = dict(view)
+                    view["hud_panel_rect"] = self._hud_rects(
+                        True, panel_state["rows"] * 2,
+                        drifting=panel_state["bar"])["item"]
+                    view["hud_scale"] = max(
+                        float(getattr(self, "ui_scale", 1.0) or 1.0),
+                        self._font_scale())
                 result = render(self.screen, view, **kwargs)
                 # Contrato do render3d: dict de estatísticas com
                 # "drawn" (False = não desenhou: qualidade off, sem
@@ -5911,13 +8006,23 @@ class Game:
                 drawables.append((rel, "scenery",
                                   ("sign", -direction * 1.5, variant,
                                    direction)))
-        # Caixas de item a cada 400 m (três, como nos kart games).
-        first_box = (int(view["distance"] // 400) + 1) * 400.0
-        for box_distance in (first_box, first_box + 400.0):
+        # Caixas de item nas posições reais da física: 400 m e
+        # depois a cada 700 m (Etapa 5A), três por fileira.
+        if view["distance"] < 400.0:
+            first_box = 400.0
+        else:
+            first_box = 400.0 + 700.0 * (
+                int((view["distance"] - 400.0) // 700) + 1)
+        for box_distance in (first_box, first_box + 700.0):
             rel = box_distance - view["distance"]
             if 0 < rel <= self._DRAW_DISTANCE:
                 for lateral in (-0.55, 0.0, 0.55):
                     drawables.append((rel, "item_box", lateral))
+        # Cascos voando (Etapa 5A): ícone do casco na pista.
+        for proj in view.get("projectiles") or []:
+            rel = proj["distance"] - view["distance"]
+            if -4 < rel <= self._DRAW_DISTANCE:
+                drawables.append((rel, "casco", proj["lateral"]))
         # Poças de óleo reais da corrida.
         for pool in view["pools"]:
             rel = pool["distance"] - view["distance"]
@@ -5948,6 +8053,10 @@ class Game:
                 x, y, factor, _half = self._project(strips, rel, data)
                 size = 84.0 * factor ** 0.78
                 self._draw_item_box(x, y - size * 0.75, size)
+            elif kind == "casco":
+                x, y, factor, _half = self._project(strips, rel, data)
+                size = 72.0 * factor ** 0.78
+                self._draw_item_icon("casco", x, y - size * 0.5, size)
             elif kind == "oil":
                 lateral, pool_distance = data
                 x, y, factor, half = self._project(strips, rel, lateral)
@@ -6095,15 +8204,192 @@ class Game:
             xs = [x - overflow for x in xs]
         return xs
 
-    def _hud_rects(self, has_item):
+    @staticmethod
+    def _hud_status_lines(view):
+        """Estados ativos p/ o HUD: (texto, cor) por estado.
+
+        Correção 2 da 5A: rótulos CURTOS medidos na fonte real
+        (``_font(25)`` = nominal 25 x 0,68 da pilha do art.py;
+        "RAIO: VOCÊ ESTÁ LENTO" media 213 px Liberation / 233 px
+        DejaVu e vazava dos 206 px úteis). Cada rótulo cabe na
+        coluna de status de 141 px (x escala) nas escalas
+        1,0/1,15/1,3 e com fonte grande -- provado com métrica
+        real de fonte em teste, não com largura inventada. O
+        significado completo vai na fala/Tab; o HUD é leitura
+        rápida. Boost rotulado por ORIGEM, nunca "TURBO" p/ tudo.
+        """
+        lines = []
+        if view.get("shield", 0.0) > 0:
+            lines.append(("ESCUDO", (140, 235, 255)))
+        if view.get("boost", 0.0) > 0:
+            source = str(view.get("boost_source") or "")
+            label = {"turbo": "TURBO", "drift": "DRIFT",
+                     "vacuo": "VÁCUO",
+                     "recuperacao": "ADERÊNCIA"}.get(
+                         source, "IMPULSO")
+            lines.append((label, (255, 205, 90)))
+        if view.get("grip", 0.0) > 0 \
+                and view.get("boost_source") != "recuperacao":
+            lines.append(("ADERÊNCIA", (150, 255, 190)))
+        if view.get("slow", 0.0) > 0:
+            lines.append(("RAIO: LENTO", (255, 170, 120)))
+        if view.get("slipstream") and view.get("boost_source") != "vacuo":
+            lines.append(("VÁCUO", (170, 220, 255)))
+        if view.get("drifting") or view.get("drift_tier", 0) > 0:
+            tier = int(view.get("drift_tier", 0) or 0)
+            lines.append((f"DRIFT NÍVEL {tier}" if tier
+                          else "DRIFT: CARGA", (255, 220, 150)))
+        return lines
+
+    # Painel de item/estados compacto (correção 2 da 5A): cabeçalho
+    # de 100 px + estados em DUAS colunas (antes uma coluna de
+    # 28 px por estado: 5-6 estados = painel de 292 px e HUD de
+    # 21-22,5% da tela). Pior caso (6 estados + barra de drift):
+    # 308x198, HUD total 18,6%; caso típico (item + 0-2 estados):
+    # 308x100-126, HUD de 14,5-15,6% (medido em teste).
+    _HUD_PANEL_W = 308
+    _HUD_HEADER_H = 100
+    _HUD_STATUS_ROW_H = 26
+    _HUD_STATUS_COL_W = 141  # 10 + 141 + 6 + 141 + 10 = 308
+    _HUD_DRIFT_BAR_H = 20  # linha própria da barra (não sobrepõe)
+
+    @classmethod
+    def _hud_panel_size(cls, status_count, drifting=False, scale=1.0):
+        rows = (max(0, int(status_count)) + 1) // 2
+        height = (cls._HUD_HEADER_H + rows * cls._HUD_STATUS_ROW_H
+                  + (cls._HUD_DRIFT_BAR_H if drifting else 0))
+        return int(cls._HUD_PANEL_W * scale), int(height * scale)
+
+    def _hud_panel_state(self, view, now=None):
+        """Visibilidade/altura do painel com HISTERESE (anti-piscada).
+
+        Correção 2 da 5A: o painel de 308 px aparecia/sumia conforme
+        drift/status ligava e desligava (inclusive "sem item"
+        piscando durante o drift). Agora: aparece na hora quando há
+        item/estado, mas só some 2,5 s depois do último estado, e a
+        altura (linhas de status + linha da barra) também segura o
+        máximo por 2,5 s após o último frame em que AQUELE conteúdo
+        existiu (correção 3: item ativo não renova linhas/barra
+        vazias) -- transições curtas não piscam nem encolhem o
+        painel. ``now`` injetável p/ teste com relógio falso.
+        """
+        if now is None:
+            now = time.monotonic()
+        status = self._hud_status_lines(view)
+        rows = (len(status) + 1) // 2
+        bar = bool(view.get("drifting")
+                   or view.get("drift_tier", 0) > 0)
+        active = bool(known_item(view.get("item"))) or bool(status)
+        if active:
+            self._hud_panel_until = now + 2.5
+        # Correção 3 da 5A (bloqueante): a histerese antiga renovava
+        # _hud_rows_until/_hud_bar_until em TODO frame com qualquer
+        # item/estado ativo -- com item guardado por 10 s, linhas e
+        # barra vazias nunca expiravam (painel nunca encolhia, barra
+        # zerada enganosa). Agora cada CONTEÚDO tem o seu relógio:
+        # o nível de linhas r só é segurado até 2,5 s depois do
+        # último frame em que r linhas existiram de verdade, e a
+        # barra até 2,5 s depois do último frame com barra. Item
+        # ativo segura só o painel, não linhas/barra vazias.
+        seen = getattr(self, "_hud_rows_seen", None)
+        if seen is None:
+            seen = self._hud_rows_seen = {}
+        if rows > 0:
+            seen[rows] = now
+        # Limpa níveis expirados e acha o maior ainda na janela.
+        held_rows = rows
+        for level in list(seen):
+            if now - seen[level] < 2.5:
+                held_rows = max(held_rows, level)
+            else:
+                del seen[level]
+        if bar:
+            self._hud_bar_seen = now
+        held_bar = bool(bar or now - getattr(
+            self, "_hud_bar_seen", -1e9) < 2.5)
+        visible = active or now < getattr(self, "_hud_panel_until", 0.0)
+        return {"visible": visible, "status": status,
+                "rows": held_rows if visible else rows,
+                "bar": held_bar if visible else bar}
+
+    def _hud_item_layout(self, view, name_width=None, key_width=110,
+                         rows=None, show_bar=None):
+        """Layout do painel de item/estados (métricas p/ teste).
+
+        Nome, tecla e estados em linhas próprias; estados em duas
+        colunas de 136 px; barra de drift em LINHA PRÓPRIA abaixo
+        da última linha de status (antes a barra ficava em
+        ``panel_h-14`` e cruzava os glifos de "DRIFT NÍVEL n").
+        ``rows``/``show_bar`` vêm da histerese de
+        ``_hud_panel_state`` para a altura não piscar.
+        """
+        width, _height = WINDOW_SIZE
+        # O painel escala com a FONTE (ui_scale e fonte grande):
+        # com fonte grande e painel parado, o rótulo vazava.
+        scale = max(float(getattr(self, "ui_scale", 1.0) or 1.0),
+                    self._font_scale())
+        status = self._hud_status_lines(view)
+        if rows is None:
+            rows = (len(status) + 1) // 2
+        if show_bar is None:
+            show_bar = bool(view.get("drifting")
+                            or view.get("drift_tier", 0) > 0)
+        panel_w, panel_h = self._hud_panel_size(
+            rows * 2, drifting=show_bar, scale=scale)
+        panel = (width - 16 - panel_w, 20, panel_w, panel_h)
+        text_x = panel[0] + int(88 * scale)
+        if name_width is None:
+            held = known_item(view.get("item"))
+            name = (str(item_name(held)).capitalize()
+                    if held else "sem item")
+            name_width = int(len(name) * 19 * scale)
+        header_h = int(self._HUD_HEADER_H * scale)
+        row_h = int(self._HUD_STATUS_ROW_H * scale)
+        col_w = int(self._HUD_STATUS_COL_W * scale)
+        status_rects = []
+        for i in range(len(status)):
+            row, col = divmod(i, 2)
+            status_rects.append((
+                panel[0] + int(10 * scale)
+                + col * (col_w + int(6 * scale)),
+                panel[1] + header_h + row * row_h,
+                col_w, int(24 * scale)))
+        bar = None
+        if show_bar:
+            bar_y = panel[1] + header_h + rows * row_h \
+                + int(4 * scale)
+            bar = (panel[0] + int(10 * scale), bar_y,
+                   panel_w - int(20 * scale), int(8 * scale))
+        layout = {
+            "panel": panel,
+            "icon": (panel[0] + int(44 * scale),
+                     panel[1] + int(50 * scale)),
+            "label": (text_x, panel[1] + int(6 * scale),
+                      int(80 * scale), int(24 * scale)),
+            "name": (text_x, panel[1] + int(30 * scale),
+                     name_width, int(36 * scale)),
+            "keycap": (text_x, panel[1] + int(68 * scale),
+                       key_width, int(28 * scale))
+            if known_item(view.get("item")) else None,
+            "status": status_rects,
+            "status_texts": [text for text, _color in status],
+            "drift_bar": bar,
+        }
+        return layout
+
+    def _hud_rects(self, has_item, status_count=0, drifting=False):
         """Retangulos do HUD limpo (Etapa 4C), p/ teste de area.
 
-        Antes: faixa superior de 84 px + barra de progresso com
-        legenda + painel de classificacao de 4 linhas com
-        cabecalho ocupavam ~29% da tela (gamers: "HUD poluido").
-        Agora: trilho fino de progresso, chip posicao/volta/tempo,
-        classificacao compacta de 3 linhas, item e velocimetro
-        nos cantos — a pista volta a ser a tela.
+        Cobertura medida em 1024x720 (correção 2 da 5A): sem item
+        10,3%; item só 14,5%; item + 2 estados 15,6%; pior caso
+        simultâneo (6 estados + barra de drift, transitório)
+        18,6% -- antes 21-22,5% com 5-6 estados. Correção 3:
+        cobertura do pior caso POR CONFIGURAÇÃO (declarada, com
+        teto testado): padrão 18,6%; fonte grande 21,2%; escala
+        1,15 23,4% (26,9% com fonte grande); escala 1,3 29,0%
+        (32,4% com fonte grande). Escala/fonte grande são escolha
+        de baixa visão do jogador: o teto é por configuração, não
+        um número único escondendo as maiores.
         """
         width, height = WINDOW_SIZE
         scale = float(getattr(self, "ui_scale", 1.0) or 1.0)
@@ -6116,8 +8402,11 @@ class Game:
                       276, int(84 * scale)),
         }
         if has_item:
-            rects["item"] = (width - 16 - int(244 * scale), 20,
-                             int(244 * scale), int(84 * scale))
+            panel_w, panel_h = self._hud_panel_size(
+                status_count, drifting=drifting,
+                scale=max(scale, self._font_scale()))
+            rects["item"] = (width - 16 - panel_w, 20,
+                             panel_w, panel_h)
         return rects
 
     def _draw_hud(self, view):
@@ -6128,10 +8417,11 @@ class Game:
         total_karts = 1 + len(view["opponents"])
         kmh = int(round(abs(view["speed"]) * 3.6))
         scale = float(getattr(self, "ui_scale", 1.0) or 1.0)
-        has_item = bool(view.get("item")) \
-            or view.get("shield", 0.0) > 0 \
-            or view.get("boost", 0.0) > 0
-        rects = self._hud_rects(has_item)
+        panel_state = self._hud_panel_state(view)
+        status_lines = panel_state["status"]
+        has_item = panel_state["visible"]
+        rects = self._hud_rects(has_item, panel_state["rows"] * 2,
+                                drifting=panel_state["bar"])
         label_font = self._font(25)
         label_color = (150, 175, 215)
 
@@ -6321,37 +8611,59 @@ class Game:
                          (turbo_x, bar_rect[1] - 3),
                          (turbo_x, bar_rect[1] + bar_rect[3] + 1), 2)
 
-        # Item: so com item/escudo/turbo ativo; icone grande,
-        # nome e acao. Sem item, sem painel.
+        # Item/estados: painel com histerese (não pisca em
+        # transições curtas de drift/status); nome, tecla e
+        # estados em linhas próprias, estados em duas colunas e
+        # barra de drift em linha própria (layout medido em
+        # _hud_item_layout, sem sobreposição).
         if not has_item:
             return
-        item_rect = rects["item"]
-        item_x, item_y = item_rect[0], item_rect[1]
-        item_h = item_rect[3]
+        held = known_item(view.get("item"))
+        name = (str(item_name(held)).capitalize()
+                if held else "sem item")
+        key_font = self._font(27)
+        key_w = max(34, key_font.size("Espaço")[0] + 20)
+        layout = self._hud_item_layout(
+            view, name_width=self.font_medium.size(name)[0],
+            key_width=key_w, rows=panel_state["rows"],
+            show_bar=panel_state["bar"])
+        item_rect = layout["panel"]
         self._panel(item_rect, alpha=248, radius=16,
                     border=(255, 210, 60))
-        icon_size = int(72 * scale)
-        self._draw_item_icon(view.get("item"), item_x + 44,
-                             item_y + item_h // 2, icon_size)
-        text_x = item_x + 88
-        self._draw_text("ITEM", item_y + 8, label_font,
+        layout_scale = item_rect[2] / self._HUD_PANEL_W
+        icon_size = int(64 * layout_scale)
+        self._draw_item_icon(held, layout["icon"][0],
+                             layout["icon"][1], icon_size)
+        text_x = layout["label"][0]
+        self._draw_text("ITEM", layout["label"][1], label_font,
                         (255, 220, 120), x=text_x)
-        name = (str(item_name(view["item"])).capitalize()
-                if view.get("item") else "sem item")
-        self._draw_text(name, item_y + 32, self.font_medium,
+        self._draw_text(name, layout["name"][1], self.font_medium,
                         (255, 255, 255), x=text_x)
-        status_y = item_y + 56
-        if view.get("shield", 0.0) > 0:
-            self._draw_text("ESCUDO ATIVO", status_y, label_font,
-                            (140, 235, 255), x=text_x)
-        elif view.get("boost", 0.0) > 0:
-            self._draw_text("TURBO ATIVO", status_y, label_font,
-                            (255, 205, 90), x=text_x)
-        elif view.get("item"):
-            key_w = self._draw_keycap(text_x, status_y - 6,
-                                      "Espaço", height=34)
-            self._draw_text("usar", status_y, label_font,
-                            (255, 235, 150), x=text_x + key_w + 10)
+        if layout["keycap"] is not None:
+            drawn_w = self._draw_keycap(
+                text_x, layout["keycap"][1], "Espaço",
+                height=int(28 * layout_scale))
+            self._draw_text("usar", layout["keycap"][1] + 4,
+                            label_font, (255, 235, 150),
+                            x=text_x + drawn_w + 10)
+        for (text, color), rect in zip(status_lines,
+                                       layout["status"]):
+            self._draw_text(text, rect[1], label_font, color,
+                            x=rect[0])
+        # Barra de carga do drift em linha própria, abaixo da
+        # última linha de status (forma + texto, não só cor).
+        if layout["drift_bar"] is not None:
+            charge = max(0.0, min(1.0,
+                                  float(view.get("drift_charge")
+                                        or 0.0) / 1.90))
+            bar = layout["drift_bar"]
+            pygame.draw.rect(self.screen, (45, 50, 70), bar,
+                             border_radius=4)
+            if charge > 0:
+                pygame.draw.rect(
+                    self.screen, (255, 205, 90),
+                    (bar[0], bar[1], int(bar[2] * charge), bar[3]),
+                    border_radius=4)
 
     def _banner_pill(self, text, y, font, color, bg=(12, 16, 38),
                      border=(255, 210, 60)):
@@ -6414,8 +8726,11 @@ class Game:
         if view["race_state"] == "countdown":
             value = self._countdown_value
             if value is None and isinstance(view.get("countdown"),
-                                            (int, float)):
-                value = int(view["countdown"]) + 1
+                                            (int, float)) \
+                    and not isinstance(view.get("countdown"), bool):
+                raw_cd = _safe_float(view["countdown"], None,
+                                     lo=0.0, hi=98.0)
+                value = int(raw_cd) + 1 if raw_cd is not None else None
             if value:
                 value = max(1, min(3, int(value)))
                 parts = self._countdown_parts(value)

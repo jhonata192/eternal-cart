@@ -100,11 +100,14 @@ KART_PATTERNS = [
     "faixas-duplas", "ziguezague", "metade", "faixas-horizontais",
     "contorno", "chamas",
 ]
-ITEM_NAMES = ("turbo", "escudo", "oleo")
+ITEM_NAMES = ("turbo", "escudo", "oleo", "casco", "recuperacao", "raio")
 _ITEM_ALIASES = {
     "turbo": "turbo", "boost": "turbo", "cogumelo": "turbo",
     "escudo": "escudo", "shield": "escudo", "estrela": "escudo",
     "oleo": "oleo", "óleo": "oleo", "oil": "oleo", "banana": "oleo",
+    "casco": "casco", "shell": "casco",
+    "recuperacao": "recuperacao", "recuperação": "recuperacao",
+    "raio": "raio", "lightning": "raio",
 }
 
 _WHITE = (250, 250, 250)
@@ -1571,8 +1574,8 @@ def build_item(name, lod=0):
             b.box((-0.34 - i * 0.02, y, 0), (0.26 - i * 0.05, 0.045, 0.05),
                   _CYAN)
         b.torus((0, 0, -0.10), 0.40, 0.035, _GOLD,
-                major_segments=_lod_segments(lod, 24, 18, 14),
-                minor_segments=7, axis="z")
+                major_segments=_lod_segments(lod, 16, 12, 9),
+                minor_segments=_lod_segments(lod, 5, 4, 3), axis="z")
     elif key == "escudo":
         shield = [(-0.30, 0.34), (0.30, 0.34), (0.30, 0.02),
                   (0.18, -0.28), (0.0, -0.42), (-0.18, -0.28),
@@ -1585,17 +1588,58 @@ def build_item(name, lod=0):
         b.box((0, 0.02, 0.10), (0.11, 0.42, 0.03), _WHITE)
         b.box((0, 0.10, 0.10), (0.34, 0.11, 0.03), _WHITE)
         b.torus((0, 0, -0.12), 0.44, 0.035, _CYAN,
-                major_segments=_lod_segments(lod, 24, 18, 14),
-                minor_segments=7, axis="z")
+                major_segments=_lod_segments(lod, 16, 12, 9),
+                minor_segments=_lod_segments(lod, 5, 4, 3), axis="z")
+    elif key == "casco":
+        # Casco com VOLUME legível em voo: cúpula verde alta,
+        # barriga creme, aro branco grosso na cintura e anel no
+        # topo. Orçamento (correção 2 da 5A): LOD0 <= 600 faces
+        # (antes 960, 1,6x o kart LOD0) e LOD2 <= 200 (antes
+        # 504) -- a silhueta/rotação carregam a leitura, não a
+        # tessellation de um objeto de ~20 px a 35 m.
+        b.sphere((0, 0.04, 0), (0.38, 0.34, 0.38), (46, 204, 113),
+                 lat_segments=_lod_segments(lod, 7, 5, 4),
+                 lon_segments=_lod_segments(lod, 12, 9, 7))
+        b.sphere((0, -0.14, 0), (0.34, 0.16, 0.34), (245, 240, 210),
+                 lat_segments=_lod_segments(lod, 5, 4, 3),
+                 lon_segments=_lod_segments(lod, 10, 8, 6))
+        b.torus((0, -0.06, 0), 0.37, 0.055, _WHITE,
+                major_segments=_lod_segments(lod, 12, 9, 7),
+                minor_segments=_lod_segments(lod, 4, 3, 3), axis="y")
+        # Um anel de topo basta (o segundo somava ~160 faces);
+        # no LOD2 ele some e cintura+cúpula mantêm a leitura.
+        if lod < 2:
+            b.torus((0, 0.26, 0), 0.22, 0.04, _WHITE,
+                    major_segments=_lod_segments(lod, 10, 8, 6),
+                    minor_segments=3, axis="y")
+    elif key == "recuperacao":
+        # Esfera branca com cruz rosa em relevo (frente e atrás).
+        b.sphere((0, 0, 0), (0.36, 0.36, 0.36), _WHITE,
+                 lat_segments=_lod_segments(lod, 8, 6, 5),
+                 lon_segments=_lod_segments(lod, 13, 10, 8))
+        for z in (0.33, -0.33):
+            b.box((0, 0, z), (0.14, 0.48, 0.06), (255, 90, 180))
+            b.box((0, 0, z), (0.48, 0.14, 0.06), (255, 90, 180))
+    elif key == "raio":
+        # Nuvem cinza com raio amarelo em relevo. LOD de verdade
+        # (antes 524/524/524; 8 karts com raio = 4.192 faces).
+        for x, r in ((-0.20, 0.20), (0.0, 0.27), (0.22, 0.18)):
+            b.sphere((x, 0.22, 0), (r, r * 0.8, r), (205, 218, 240),
+                     lat_segments=_lod_segments(lod, 6, 5, 4),
+                     lon_segments=_lod_segments(lod, 10, 8, 6))
+        bolt = [(0.08, 0.10), (-0.14, -0.16), (0.0, -0.16),
+                (-0.08, -0.44), (0.24, -0.02), (0.10, -0.02)]
+        _extrude_facing(b, bolt, 0.07, 0.14, (196, 150, 0),
+                        cap_color=(250, 210, 40))
     else:  # oleo: lata roxa com gota
         b.cylinder((0, -0.30, 0), (0, 0.26, 0), 0.24, 0.24,
-                   (64, 48, 120), segments=_lod_segments(lod, 20, 16, 12))
+                   (64, 48, 120), segments=_lod_segments(lod, 14, 11, 8))
         b.cylinder((0, 0.26, 0), (0, 0.34, 0), 0.24, 0.15,
-                   _METAL_DARK, segments=_lod_segments(lod, 20, 16, 12))
+                   _METAL_DARK, segments=_lod_segments(lod, 14, 11, 8))
         b.cylinder((0, 0.34, 0), (0, 0.42, 0), 0.09, 0.09, _RED,
-                   segments=12)
+                   segments=_lod_segments(lod, 10, 8, 7))
         b.cylinder((0, -0.08, 0), (0, 0.10, 0), 0.248, 0.248,
-                   (124, 92, 220), segments=_lod_segments(lod, 20, 16, 12),
+                   (124, 92, 220), segments=_lod_segments(lod, 14, 11, 8),
                    cap_start=False, cap_end=False)
         # Gota de óleo em relevo na frente e atrás.
         for facing in (1, -1):

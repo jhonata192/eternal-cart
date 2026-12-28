@@ -12,6 +12,7 @@ repete exatamente (replay de inputs como teste de ouro); apresentação
 (áudio/gráficos) fica fora daqui, só consome eventos e estado.
 """
 
+import itertools
 import math
 import random
 from dataclasses import dataclass
@@ -19,8 +20,24 @@ from typing import Optional
 
 from .track import Track
 
-MAX_SPEED = 42.0  # velocidade máxima normal, em m/s (cerca de 151 km/h)
-ITEMS = ["turbo", "escudo", "oleo"]
+MAX_SPEED = 44.0  # velocidade máxima normal, em m/s (cerca de 158 km/h)
+# Velocidade segura ABSOLUTA das curvas: base fixa de 42 m/s,
+# DESACOPLADA do teto de reta. A correção da 5A (re-julgamento)
+# restaurou isto: quando o teto subiu 42->44 e a segura era fração
+# de MAX_SPEED, a segura absoluta subiu ~4,8% junto (curva 0,8:
+# 23,6->24,8 m/s) e frear deixou de ser necessário. Reta a 44,
+# curva cobrando como sempre cobrou.
+_CURVE_SAFE_BASE = 42.0
+# Etapa 5A (ritmo): teto 42->44 e retomada mais forte, com voltas
+# ~10% mais curtas (track.py), para a corrida padrão de 2 voltas
+# cair na faixa de 2-3 min.
+# Etapa 5A (beta forte, decisão de Jonathan em 27/12/2026): seis
+# itens com função clara e som próprio -- turbo (velocidade),
+# escudo (defesa), óleo (armadilha atrás), casco (projétil à
+# frente, desviável/bloqueável), recuperação (controle/retomada
+# após erro) e raio (recuperação de quem está atrás, só nas
+# últimas posições). A ordem é a dos pesos de _item_weights.
+ITEMS = ["turbo", "escudo", "oleo", "casco", "recuperacao", "raio"]
 
 # Ajustes de física/gameplay.
 _OFFROAD_MAX_SPEED = 14.0
@@ -41,7 +58,120 @@ _SPIN_SPEED_FACTOR = 0.5  # fração da velocidade que resta ao girar no óleo
 _OIL_TTL = 25.0  # poça de óleo expira depois de 25 s
 _OIL_LATERAL_TOLERANCE = 0.35
 _ITEM_BOX_FIRST = 400.0  # primeira caixa aos 400 m...
-_ITEM_BOX_INTERVAL = 2600.0  # ...e depois uma a cada 2600 m (rodada 3: item é recurso raro)
+# Etapa 5A: item a cada ~80 s (2600 m) era decisão rara demais
+# para um kart racer (conteúdo 36/58). A 700 m, no ritmo médio
+# medido da corrida (~32 m/s), a oportunidade vem a cada ~22 s
+# -- dentro da faixa de 15-30 s do plano -- sem virar spam: quem
+# ainda carrega item consome a caixa sem pegar outro.
+_ITEM_BOX_INTERVAL = 700.0
+# Casco: projétil à frente com homing lateral limitado. Quem vai
+# na frente ouve o aviso (casco_incoming) e pode mudar de lado;
+# escudo bloqueia. Alcance curto: não é míssil teleguiado de
+# pista inteira.
+_CASCO_SPEED_MIN = 52.0  # m/s absolutos mínimos do projétil (cruzeiro)
+_CASCO_SPEED_BONUS = 14.0  # cruzeiro acima da velocidade de quem lançou
+# Lançamento com rampa (correção 2 da 5A): o casco sai NA
+# velocidade de quem lançou (mínimo 36 m/s) e acelera 7 m/s² até
+# o cruzeiro. A rampa antiga (dono+8, 22 m/s², cruzeiro dono+24)
+# só era desviável em cruzeiro igualado: com diferencial (dono 44
+# x alvo 30, lançamento a 30 m) o acerto vinha a 0,7 s -- zona
+# inevitável de ~35 m. Correção 3 da 5A: a alegação anterior de
+# "acerto sem desvio >=1,25 s a 30 m" era FALSA -- o projétil
+# nasce 6 m à frente do dono (gap efetivo 24 m) e com dono a
+# alvo+14 o acerto vinha a 1,15 s, sem janela para reação humana
+# de 1,2 s (a 25 m, 0,92 s mesmo desviando; a 20 m, 0,67 s).
+# Agora o fechamento de lançamento próximo é capado pelo gap ao
+# alvo na linha: lançado a até 60 m, o casco sai a no máximo
+# alvo + (0,2 + 0,16*gap) e cruza a no máximo alvo +
+# (0,8 + 0,42*gap) -- correção 4 da 5A: o cap antigo
+# (1,5 + 0,11*gap, cruzeiro +6, spawn a +6 m) deixava zona
+# inevitável abaixo de 18 m (acerto a 0,82 s a 12 m, qualquer
+# velocidade) e o alvo FREANDO (-6 m/s²) era acertado a 1,15 s
+# mesmo a 20 m, porque o cap usava a velocidade do lançamento.
+# Agora o spawn é a +2 m (no bico do kart), o cap de perto é
+# mais forte e, em voo, o fechamento é capado no fechamento
+# de cruzeiro do lançamento em relação ao alvo ATUAL
+# (desacelerando até _CASCO_CAP_DECEL para acompanhar --
+# correção 5: 45 m/s², acima do freio real de 28; com 14 a
+# freada de verdade acertava antes da reação): alvo freando
+# não encurta a janela.
+# Reação de 1,2 s + fuga para o lado certo desvia a
+# 12/15/18/20 m (inclusive freando e desalinhado 0,55); sem
+# desviar, acerta também a 30/45 m+ (cap afrouxa com o gap).
+# Lançamento longe (>60 m ou sem alvo na linha) mantém a
+# rampa antiga, mas o cap dinâmico ainda morde na aproximação.
+_CASCO_LAUNCH_MIN = 36.0
+_CASCO_LAUNCH_BONUS = 0.0
+_CASCO_ACCEL = 7.0
+_CASCO_CAP_DECEL = 45.0  # desaceleração do cap dinâmico (> freio 28)
+# Alcance em metros viajados: com a rampa suave o casco leva
+# ~4-6 s para fechar 45-80 m em velocidade igualada; 190 m o
+# fazia desistir antes de acertar a 45 m+ (inútil de longe).
+_CASCO_RANGE = 330.0  # metros até o casco desistir
+# Homing real (documentado sem divergência): corrige no máximo
+# 0,30 de lateral por segundo rumo ao alvo, com orçamento TOTAL
+# de 0,60 de lateral no voo inteiro; a menos de 12 m do alvo a
+# taxa cai à metade (0,15/s) para o desvio de última hora valer
+# (com metade já a 20 m, o lançado deslocado 0,55 não alcançava
+# nem quem ficava parado).
+# Correção 4 da 5A: alcance do homing (0,55 de deslocamento
+# inicial) e limiar de aviso alinhados -- com 0,24/0,45 o casco
+# lançado deslocado 0,55 nem acertava quem ficava parado, mas
+# também só avisava tarde. Mudar de lado de verdade desvia;
+# ficar na linha, não.
+_CASCO_HOMING = 0.30  # lateral/s rumo ao alvo (desviável)
+_CASCO_HOMING_BUDGET = 0.60  # teto de correção lateral no voo todo
+_CASCO_HIT_LATERAL = 0.18
+_CASCO_SPIN_TIME = 0.9
+# Recuperação: zera rotação/derrapagem, aderência extra por 5 s e
+# retomada até 15 m/s (nunca acima: não é um segundo turbo).
+_RECUPERACAO_GRIP_TIME = 5.0
+_RECUPERACAO_SPEED_FLOOR = 15.0
+# Raio: só quem está atrás recebe (ver pesos); quem está à frente
+# do usuário anda com o teto a 82% por 2,4 s, salvo escudo. Na
+# curva a segura já é menor que o teto reduzido, então o ganho
+# real é de reta/pelotão -- ajuda quem ficou para trás sem
+# decidir a corrida sozinho.
+_RAIO_SLOW_TIME = 2.4
+_RAIO_SLOW_FACTOR = 0.82
+# Alcance máximo do raio: só quem está à frente E a até 260 m é
+# atingido. Sem limite, o último freava o líder a 800 m de
+# distância -- punição sem disputa. 260 m cobre o pelotão em
+# disputa (gap típico de quem recebe raio) e poupa quem já
+# escapou de verdade.
+_RAIO_RANGE = 260.0
+# Drift-boost (Etapa 5A): segurar drift (Shift/C) virando para
+# dentro de curva média/forte carrega dois níveis; soltar na
+# saída dispara o boost. Custo: arrasto enquanto carrega e
+# perder a carga se sair da pista/rodar. Ganho menor que o item
+# turbo, para técnica complementar item, não substituí-lo.
+_DRIFT_MIN_CURVE = 0.35
+_DRIFT_MIN_SPEED = 16.0
+_DRIFT_TIER1_CHARGE = 0.90
+_DRIFT_TIER2_CHARGE = 1.90
+_DRIFT_DRAG = 0.9  # m/s² enquanto carrega (o custo)
+# Drift é técnica de quem freou: acima da segura + esta folga não
+# carrega nem protege -- sem isso, segurar drift sem nunca frear
+# vencia frear (medido na matriz 5A: nunca 166 s < treinado 171 s).
+_DRIFT_MAX_EXCESS = 3.0
+_DRIFT_BOOST = {1: (1.12, 0.8), 2: (1.22, 1.4)}  # nível: (fator, s)
+# Vácuo/slipstream: atrás de outro kart, alinhado, o teto sobe
+# até +7% e a retomada acelera 20%; sustentar o vácuo dispara um
+# impulso curto de saída. Risco: ficar colado é risco de colisão
+# e sair do alinhamento perde tudo.
+_SLIP_MIN_GAP = 6.0
+_SLIP_MAX_GAP = 38.0
+_SLIP_MAX_LATERAL = 0.38
+_SLIP_MIN_SPEED = 18.0
+# Correção 5A: vácuo variava 0-8 impulsos/corrida e decidia
+# sozinho. Bônus de teto 10%->7%, impulso 1,18x/0,8s->1,14x/0,7s,
+# sustentação 1,6->2,0 s e recarga de 6 s entre impulsos: ajuda
+# de quem está atrás, sem loteria (distribuição medida no
+# ETAPA5A_ITENS.md).
+_SLIP_MAX_BONUS = 0.07  # +7% de teto no vácuo cheio
+_SLIP_BURST_TIME = 2.0  # s de vácuo até o impulso de saída
+_SLIP_BURST = (1.14, 0.7)  # (fator, s)
+_SLIP_BURST_COOLDOWN = 6.0  # s entre impulsos de vácuo do mesmo kart
 # Agência espacial da caixa: ela fica num lateral conhecido (ciclo
 # determinístico) e só rende para quem passa perto dele -- o ping
 # anuncia o lado (item_box_ahead/cue_state) e o piloto decide ir.
@@ -53,6 +183,11 @@ _COLLISION_DISTANCE = 5.0
 _COLLISION_LATERAL = 0.2
 _COLLISION_COOLDOWN = 2.5
 _LATERAL_LIMIT = 1.4  # parede lateral: não dá para ir muito além da pista
+# Tetos de entidades vivas (poças/projéteis): com 8 karts e itens
+# a cada ~21 s o uso real fica muito abaixo; o teto existe para
+# uma corrida longa/adversarial não acumular entidades sem fim.
+_MAX_OIL_POOLS = 64
+_MAX_PROJECTILES = 32
 _CENTRIFUGAL = 1.5  # empurrão para fora da curva (antes 0.9: fraco demais)
 # Derrapagem por entrar rápido demais na curva. O desenho é: a perda de
 # aderência acumula (build) enquanto o excesso dura, o atrito dos pneus
@@ -61,7 +196,7 @@ _CENTRIFUGAL = 1.5  # empurrão para fora da curva (antes 0.9: fraco demais)
 # pouco antes, como ensina o tutorial. Se o atrito agisse de imediato
 # como um freio automático eficiente, nunca frear seria a estratégia
 # vencedora (foi o que o juiz gamer mediu na rodada 2).
-_SLIDE_TOLERANCE = 0.5  # folga (m/s) acima da segura sem derrapar.
+_SLIDE_TOLERANCE = 1.0  # folga (m/s) acima da segura sem derrapar.
 # Folga grande vira velocidade grátis dentro da curva (equilíbrio em
 # segura+folga); a discriminação quem freia x quem voa é o acúmulo
 # superlinear: margem ensinada (+2) acumula devagar, voando satura.
@@ -69,10 +204,10 @@ _SLIDE_TOLERANCE = 0.5  # folga (m/s) acima da segura sem derrapar.
 # curto; entrar voando (excesso ~10 m/s) satura a derrapagem em ~0,2 s.
 # É o custo crescente que faz nunca-frear perder em qualquer pista, sem
 # transformar um erro pequeno de novato em punição draconiana.
-_SLIDE_BUILD_COEF = 0.5  # acúmulo = coef * excesso² (1/s)
+_SLIDE_BUILD_COEF = 0.60  # acúmulo = coef * excesso² (1/s)
 # ensinada acumula ~0,3/s, entrar voando satura em fração de segundo
-_SLIDE_BUILD_MAX = 8.0  # teto da acumulação (1/s)
-_SLIDE_DEPTH = 0.85  # fração da velocidade segura perdida com slide=1
+_SLIDE_BUILD_MAX = 14.0  # teto da acumulação (1/s)
+_SLIDE_DEPTH = 0.86  # fração da velocidade segura perdida com slide=1
 # (0,80 deixava a curva 0,9 quase empatada entre entrar voando a
 # 42 m/s e o freio ótimo vidente no trecho isolado: o undershoot
 # não pagava o trecho voado. 0,85 + recuperação proporcional mais
@@ -108,8 +243,51 @@ _SLIDE_DRAG_PER = 35.0  # atrito (m/s²) com slide=1, proporcional
 # mesma nas três dificuldades, e o piloto do tom é o mais rápido
 # dos perfis audíveis também no fácil.
 _SLIDE_RECOVERY = 0.03  # recuperação (1/s) ainda acima da segura
-_SLIDE_RECOVERY_BELOW_SAFE = 0.06
-_SLIDE_RECOVERY_PROPORTIONAL = 0.26  # derrapagem grande volta mais rápido
+_SLIDE_RECOVERY_BELOW_SAFE = 0.05
+_SLIDE_RECOVERY_PROPORTIONAL = 0.23  # derrapagem grande volta mais rápido
+# Correção 3 da 5A (Farol): slide SATURADO (>0,65) é assinatura de
+# quem entrou voando -- medido solo nas 3 pistas, treinado e novato
+# passam 0,0 s acima de 0,65 e nunca-frear ~9-11 s/corrida. Nas
+# curvas longas do Farol o slide saturado se recuperava DENTRO da
+# própria curva e a reta longa seguinte devolvia os 44 m/s de
+# graça: pareado solo de só +1,7 s (Vale +5,9, Serra +4,8). Pneu
+# arrastado de lado não volta na hora: acima de 0,65 a recuperação
+# é multiplicada por este fator, e o scrub residual cobra na reta
+# seguinte (teto efetivo baixo por mais tempo). Erro pequeno de
+# novato (slide moderado) recupera como sempre.
+_SLIDE_SATURATED = 0.65
+# Correção 4 da 5A (cauda): 0,62 -> 0,42 -- o nunca-frear ainda
+# era pódio majoritário nas sementes dos gamers e ficava à frente
+# do novato; a assinatura saturada (só quem voa) paga mais, sem
+# tocar em quem freia (treinado/novato: 0,0 s acima de 0,65).
+_SLIDE_RECOVERY_SATURATED_FACTOR = 0.42
+# Correção 6 da 5A: 0,24 -> 0,19 (re-julgamento da correção 5:
+# Farol nunca-novato mediana +4,23 s mas IC95 [-0,66; +6,32]
+# cruzando zero, nunca mais rápido em 12/32 e pódio empatado --
+# a alavanca mirou certo, faltou um fio; sem subsídio ao slide
+# moderado e sem punir quem freia, que segue com slide ~0).
+# Correção 5 da 5A (Farol/cauda): dentro de curva o slide saturado
+# recupera ainda mais devagar. Diagnóstico solo (sementes de ajuste):
+# no Farol o nunca-frear era ~4,9 s mais rápido que o novato (Vale
+# empate, Serra mais lento), porque nas curvas LONGAS (200-270 m,
+# 0,45-0,65) o slide saturado se recuperava dentro da própria curva
+# e a velocidade rebotava antes da saída, enquanto o novato pagava
+# ~28 s de freio e andava ~4 m/s abaixo da segura nessas curvas --
+# o scrub só igualava a velocidade de curva dos dois, sem cobrar o
+# tempo de freio de quem freia mal/devagar. Cobrar a recuperação
+# saturada DENTRO da curva mira a curva longa sustentada sem mexer
+# na reta (residual 0,42 intacto), em quem freia (treinado/novato:
+# 0,0 s acima de 0,65) nem na assistência de recuperação moderada
+# (rejeitada na correção 4 por inverter o gradiente do tom).
+_SLIDE_RECOVERY_SATURATED_CURVE_FACTOR = 0.19
+# Correção 4 da 5A: assistência de recuperação a erro moderado
+# foi TESTADA e REJEITADA pela medição -- com qualquer fator
+# >1 (1,35 até slide 0,65 ou só até 0,35, com/sem fácil), voar
+# nas curvas fortes do Farol batia o piloto do tom (167,3-167,8
+# contra 168,4 s): subsídio longitudinal a quem voa, gradiente
+# invertido, regressão do foco curvas aprovado com 96. A ajuda
+# ao novato desta rodada é o comeback do fundo (itens) e o
+# scrub saturado que cobra de quem voa, não recuperação grátis.
 # em termos absolutos, mas não instantânea: o slide precisa durar o
 # bastante para a velocidade ficar abaixo da segura por um tempo
 # mensurável (0,55, e depois 0,40, apagavam o slide antes de o
@@ -192,7 +370,8 @@ _OPPONENT_NAMES = ["Luna", "Theo", "Mia", "Rafa", "Ivy", "Nico", "Bia", "Otto"]
 # e o piloto do tom era P1 em 8/9 corridas de cada uma; o novato
 # vencia o difícil na Serra/Farol e nunca-frear ainda era P1 no
 # fácil, cujo líder esperava com rubber de 0,35). Agora: fácil
-# acolhe (tom/novato vencem, nunca-frear não), normal disputa
+# acolhe mas não recompensa (novato disputa pódio; nunca-frear
+# até vence às vezes no fácil, mas perde no pareado e no normal), normal disputa
 # (melhor IA perto do piloto do tom) e difícil desafia o treinado
 # (melhor IA no teto do jogador, curva/retomada/item precisos;
 # novato não vence). No fácil a faixa é larga de propósito
@@ -219,10 +398,35 @@ _OPPONENT_NAMES = ["Luna", "Theo", "Mia", "Rafa", "Ivy", "Nico", "Bia", "Otto"]
 # Os ritmos abaixo colocam o topo do normal perto do audível
 # treinado (disputado e vencivel), o do dificil perto do audível
 # especialista, e o fundo espalhado para o novato disputar posicao.
+# Etapa 5A: a IA também usa itens frequentes, drift e vácuo, e o
+# ritmo geral subiu -- com os ritmos da Etapa 1 o treinado caiu
+# de 50% de vitórias/83% de pódio no normal para 17%/33% no
+# harness. Ritmos recuados para devolver a disputa ao jogador
+# sem tirar o teto da melhor IA de perto do dele.
 _DIFFICULTY_SKILLS = {
-    "facil": (0.64, 0.70, 0.75, 0.80, 0.85, 0.90, 0.95),
-    "normal": (0.79, 0.85, 0.89, 0.925, 0.945, 0.965, 0.98),
-    "dificil": (0.82, 0.88, 0.92, 0.945, 0.965, 0.98, 0.99),
+    # Correção 3 da 5A: forma do pelotão mais espalhada nas três
+    # dificuldades. O scrub residual derrubou o nunca-frear
+    # (pódio normal 58% -> ~27% nas sementes de ajuste), mas a
+    # hierarquia da cauda seguia invertida (novato pódio ~4%,
+    # mediana 5) e o treinado encostava no teto da meta (75% de
+    # vitórias no normal). Topo um fio mais forte cobra o
+    # treinado; fundo mais fraco/gradiente dá posição ao novato
+    # sem facilitar o topo. No fácil, topo um fio mais fraco
+    # devolve o acolhimento do novato (pódio ~60%) sem devolver
+    # vitória ao nunca-frear (pareado segue grande).
+    # Correção 6 da 5A: topo do normal mais forte (treinado
+    # vencia 80,2% n=96, Serra 96,9%/Vale 84,4%, liderando 92,4%
+    # do tempo; faixa-alvo 40-75%). Só os três do topo sobem;
+    # meio recua um fio (0,78/0,83 -> 0,77/0,815) para compensar
+    # o pódio do novato (19,8%) sem tocar no topo; fundo intacto.
+    # Primeira calibração (0,905/0,965/
+    # 0,987) ainda deu treinado 79% nas sementes de ajuste
+    # 520000+ (Serra 94%/Vale 88%/Farol 56%, n=16/pista), então
+    # o topo sobe mais um fio: 0,93/0,98/0,995 -- teto segue
+    # _AI_SPEED_CAP=1,0, nunca acima do jogador sem turbo.
+    "facil": (0.60, 0.66, 0.71, 0.765, 0.815, 0.865, 0.915),
+    "normal": (0.64, 0.71, 0.77, 0.815, 0.93, 0.98, 0.995),
+    "dificil": (0.80, 0.86, 0.90, 0.93, 0.952, 0.97, 0.985),
 }
 _DIFFICULTY_SPEED = {
     difficulty: (skills[0], skills[-1])
@@ -277,7 +481,12 @@ def curve_class(curve):
 # Bot dentro da física do jogador (Top Speed): margem sobre a
 # segura da tabela única, nunca acima dela. Dificuldade é margem,
 # reação e erro — não aderência impossível.
-_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 1.0, "normal": 0.99, "dificil": 1.0}
+# Correção 6 da 5A: normal 0,99 -> 1,0 (na segura, nunca acima).
+# Subir só o skill do topo não moveu Vale/Serra nas sementes de
+# ajuste 520000+ (treinado seguiu 88%/94%, geral 77%): lá a IA é
+# limitada pela curva, não pela reta. O desconto por skill
+# (<0,95) segue separando meio/fundo do topo.
+_DIFFICULTY_AI_CURVE_FACTOR = {"facil": 1.0, "normal": 1.0, "dificil": 1.0}
 # Rubber-banding com ZONA MORTA de distância e teto por dificuldade
 # (rodada 3): dentro da zona morta ninguém espera nem encosta -- a
 # vantagem conquistada é real, sem foto-finish fabricado (antes o
@@ -286,6 +495,12 @@ _DIFFICULTY_AI_CURVE_FACTOR = {"facil": 1.0, "normal": 0.99, "dificil": 1.0}
 # Só quando o gap passa da zona morta o ajuste entra, crescendo com o
 # excesso até o teto. Behind diminui com a dificuldade: no
 # difícil quem ficou para trás não ganha ritmo de graça.
+# Correção 6 da 5A: perseguição mais cedo/forte foi TESTADA e
+# recuada nas sementes de ajuste 520000+ (80 m/0,03: treinado
+# do Farol 19%, pódio do novato 12%; 95 m/0,025: pódio do
+# novato 12% de novo, contra 19% sem mexer) -- o rubber cobra
+# de quem lidera pouco (novato) tanto quanto do treinado.
+# Valores originais mantidos.
 _RUBBER_AHEAD_MAX = {"facil": 0.18, "normal": 0.015, "dificil": 0.005}
 _RUBBER_BEHIND_MAX = {"facil": 0.05, "normal": 0.02, "dificil": 0.008}
 _RUBBER_DEADZONE = {"facil": 120.0, "normal": 110.0, "dificil": 90.0}
@@ -357,7 +572,8 @@ def _normalize_difficulty(difficulty):
 def curve_safe_speed(curve, difficulty="normal"):
     """Velocidade (m/s) que uma curva aceita sem derrapagem.
 
-    Curvas leves (``|curve| <= 0,30``) aceitam a velocidade máxima. Acima
+    Curvas leves (``|curve| <= 0,30``) aceitam 42 m/s (a base
+    absoluta ``_CURVE_SAFE_BASE``, não o teto de reta de 44). Acima
     disso a velocidade segura cai de forma quadrática: cerca de 35,8 m/s
     numa curva 0,5, 30,1 numa 0,65, 23,6 numa 0,8 e 18,8 numa 0,9 --
     "freie antes de virar", como ensina o tutorial, e entrar voando
@@ -370,7 +586,7 @@ def curve_safe_speed(curve, difficulty="normal"):
     quem muda com a dificuldade são os oponentes.
     """
     excess = max(0.0, abs(curve) - _CURVE_SCRUB_THRESHOLD)
-    return MAX_SPEED * max(
+    return _CURVE_SAFE_BASE * max(
         0.4, 1.0 - _CURVE_SCRUB * excess
         - _CURVE_SCRUB_QUADRATIC * excess * excess)
 
@@ -387,19 +603,52 @@ def _smoothed_curve(track, distance):
 
 
 def _item_weights(position, total_karts):
-    """Pesos (turbo, escudo, óleo) da caixa de item conforme a posição.
+    """Pesos dos seis itens da caixa conforme a posição (ordem ITEMS).
 
-    Quem lidera recebe sobretudo escudo (defesa) e pouco turbo/óleo, para
-    não abrir vantagem com item; quem está atrás recebe muito mais turbo,
-    para poder disputar. Interpolação linear entre líder e último.
+    Líder recebe sobretudo defesa (escudo/óleo), algum turbo/
+    recuperação, casco raro (5-10%, correção 2 da 5A: líder
+    defensivo demais) e nenhum raio -- item de líder não fecha
+    corrida, mas também não é só escudo repetido. Quem
+    está atrás recebe turbo, casco, recuperação e, só no fundo do
+    pelotão, raio: ajuda real de recuperação, sem vitória
+    automática (cada item tem contrapeso: casco desvia/bloqueia,
+    raio só morde em reta, recuperação não passa de 15 m/s).
     """
     if total_karts <= 1:
         frac = 0.5
     else:
         frac = (max(1, min(total_karts, position)) - 1) / (total_karts - 1)
-    return (2.5 + 5.0 * frac,   # turbo: 2,5 (líder) .. 7,5 (último)
-            3.5 - 2.0 * frac,   # escudo: 3,5 .. 1,5
-            1.0 + 0.5 * frac)   # óleo: 1 .. 1,5
+    # Correção 5 da 5A (raio da cauda invisível): limiar 0,55 ->
+    # 0,38 fez o raio aparecer, mas o re-julgamento mediu só 2,4%
+    # das coletas do novato (faixa-alvo 4-6%) e o doc errava o
+    # último (~17% alegado; o peso real era 13,6%).
+    # Correção 6: limiar 0,30 (3º de 8, frac 0,286, segue com 0;
+    # líder/2º/3º intactos) com curva côncava. Primeira
+    # calibração (expoente 0,85, peso 2,6, último 13,6%) mediu
+    # novato 3,7% das coletas nas sementes de ajuste 520000+,
+    # ainda abaixo da faixa 4-6%; expoente 0,78 e peso 3,5:
+    # 4º ~7,6%, 5º ~11,7%, 6º ~14,3%, último ~17,5%
+    # (3,5/(5,2+2,0+2,0+3,6+3,7+3,5)). Alcance 260 m, teto 82%
+    # por 2,4 s e escudo bloqueia: aparece sem snowball reverso.
+    raio = (0.0 if frac < 0.30
+            else ((frac - 0.30) / 0.70) ** 0.78 * 3.5)
+    # Correção 5A: o líder recebia escudo em 51% das coletas
+    # (3-4 escudos/corrida; experiência do líder = escudo+óleo em
+    # 83%). Correção 2: líder defensivo demais (casco 3%, raio 0%,
+    # 78-86% escudo/óleo/recuperação) -- casco do líder entra com
+    # ~7% (atira para a frente: variedade sem fechar a corrida de
+    # quem vem atrás; raio do líder segue 0%). Líder aprox.:
+    # escudo 36% / óleo 26% / recuperação 17% / turbo 13% /
+    # casco 7%.
+    # Correção 4 da 5A (comeback do fundo): turbo/recuperação
+    # do fundo mais fortes para quem disputa a cauda (novato)
+    # ter ajuda real; líder intacto (frac=0 não muda).
+    return (1.0 + 4.2 * frac,    # turbo: 1,0 (líder) .. 5,2 (último)
+            2.7 - 0.7 * frac,    # escudo: 2,7 .. 2,0
+            1.9 + 0.1 * frac,    # óleo: 1,9 .. 2,0 (defesa do líder)
+            0.55 + 3.05 * frac,  # casco: ~7% no líder .. 3,6 no último
+            1.3 + 2.4 * frac,    # recuperação: 1,3 .. 3,7
+            raio)                # raio: só do meio para trás
 
 
 @dataclass
@@ -413,11 +662,44 @@ class Kart:
     item: Optional[str] = None
     shield_time: float = 0.0
     boost_time: float = 0.0
+    # Fator do boost ativo: item turbo usa _BOOST_FACTOR; drift e
+    # vácuo disparam fatores menores (ver _DRIFT_BOOST/_SLIP_BURST).
+    boost_factor: float = _BOOST_FACTOR
+    boost_source: str = ""  # "turbo"|"drift"|"vacuo" (rótulo do HUD)
     spin_time: float = 0.0
+    grip_time: float = 0.0  # aderência extra (item recuperação)
+    slow_time: float = 0.0  # teto reduzido (raio de quem vem atrás)
+    drift_charge: float = 0.0  # carga do drift-boost (0..tier2+)
+    drift_tier: int = 0  # nível de carga já anunciado (0/1/2)
+    drifting: bool = False  # carregando drift neste instante
+    drift_cooldown: float = 0.0  # recarga entre boosts (motivo do drift_fail)
+    slipstream_time: float = 0.0  # s contínuos no vácuo de outro kart
+    slipstream_factor: float = 1.0  # multiplicador de teto do vácuo
     slide: float = 0.0  # 0..1 derrapagem por entrar rápido demais na curva
     finished: bool = False
     finish_time: Optional[float] = None
     is_player: bool = False
+
+
+# Correções 7/9 da 5A: uid sequencial estável POR CORRIDA.
+# Antes o evento casco_incoming levava id(proj) (~1,35e14) e o
+# cliente clampava int a 1e12: TODOS os cascos viravam o mesmo
+# id e o 2º/3º era silenciado como escalada do 1º (fusão
+# dois/três nunca falava no caminho real). A correção 7 pôs um
+# contador global do processo -- distinto, mas quebrava o
+# determinismo: mesma seed em corridas/processos diferentes
+# gerava projectile_id diferentes (test_same_seed_same_race
+# vermelho) e salas simultâneas vazavam ordem uma na outra.
+# Correção 9: cada Race/OnlineRace tem os próprios contadores
+# começando em 1 (projétil e, por higiene, óleo): dentro da
+# corrida os ids distinguem; entre corridas/salas eles podem
+# repetir -- o escopo do id é a corrida/sala (o cliente só
+# está numa sala por vez e o reset de corrida limpa o estado
+# de fusão; ver PROTOCOLO.md). Mesma seed => mesmos eventos e
+# snapshot, em qualquer processo. Construção direta sem
+# contador (teste/ferramenta) nasce uid=0 (desconhecido);
+# _use_item sem contador deriva max+1 da lista recebida, e o
+# caminho de produção sempre passa o contador da corrida.
 
 
 @dataclass
@@ -428,11 +710,38 @@ class _OilPool:
     lateral: float
     owner: object  # nome (corrida solo) ou id (online) de quem deixou
     age: float = 0.0  # segundos desde que foi deixada; expira em _OIL_TTL
+    # Correção 7: uid estável -- _oil_warned guardava id(pool) e
+    # uma poça nova reusando o endereço da expirada nascia
+    # "já avisada" (aviso suprimido). Correção 9: contador da
+    # corrida (começa em 1 por corrida/sala).
+    uid: int = 0
+
+
+@dataclass
+class _Projectile:
+    """Casco lançado à frente (distância absoluta da corrida)."""
+
+    distance: float
+    lateral: float
+    speed: float
+    owner: object  # nome (solo) ou id (online) de quem lançou
+    travelled: float = 0.0
+    # Avisos POR ALVO e por marco (55/35/18 m): o booleano antigo
+    # gerava alarme falso fora da linha e nunca avisava o segundo
+    # alvo. Chave: id(kart); valor: conjunto de marcos já avisados.
+    warned: object = None
+    homing_used: float = 0.0  # correção lateral já gasta (teto abaixo)
+    cruise_speed: float = 0.0  # velocidade de cruzeiro (após a rampa)
+    # Fechamento máximo em voo (correção 4 da 5A): cap dinâmico
+    # em relação à velocidade ATUAL do alvo na linha -- alvo
+    # freando não faz o fechamento explodir.
+    closing_cap: float = 0.0
+    uid: int = 0  # contador da corrida/sala (correção 9)
 
 
 def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
               allow_reverse=True, difficulty="normal", accel_factor=1.0,
-              slide_build_factor=1.0):
+              slide_build_factor=1.0, drift=False):
     """Avança a física de um kart por ``dt`` segundos e retorna eventos.
 
     ``steer`` vai de -1 (esquerda) a 1 (direita). A direção lateral é
@@ -459,6 +768,15 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     carro real. Girando, a velocidade só decai até zero: não engata ré.
     A distância nunca passa de ``_MIN_DISTANCE`` metros atrás da largada.
     ``allow_reverse=False`` (usado pela IA) faz o freio só parar o kart.
+
+    Drift-boost (Etapa 5A): ``drift=True`` segurado em curva
+    média/forte, acelerando e na pista, carrega dois níveis
+    (eventos ``drift_charge``) -- o volante continua livre para
+    seguir os pulsos do bip de orientação, sem precisar segurar a
+    direção a curva inteira; soltar o drift ou sair da curva
+    dispara ``drift_boost``; sair da pista ou rodar perde a carga
+    (``drift_lost``). Enquanto carrega há arrasto -- técnica com
+    custo, não velocidade grátis em reta.
     """
     events = []
     if dt <= 0:
@@ -476,6 +794,91 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     # pequeno de ponto de freada não custar a curva inteira.
     curve = _smoothed_curve(track, kart.distance)
     safe_speed = curve_safe_speed(curve, difficulty)
+    # --- Drift-boost: carga, disparo e perda (ver docstring) ---
+    kart.drift_cooldown = max(
+        0.0, getattr(kart, "drift_cooldown", 0.0) - dt)
+    kart._drift_cooldown = kart.drift_cooldown
+    drift_safe = safe_speed * (kart.boost_factor
+                               if kart.boost_time > 0 else 1.0)
+    # Trava do drift POR ENTRADA NA CURVA (correção 5A): quem
+    # entrou acima da segura +3 (ou derrapou forte nela) não
+    # carrega drift NAQUELA curva inteira. A trava antiga era por
+    # instante: o scrub derrubava a velocidade dentro da curva e
+    # o drift passava a carregar, resgatando quem entrou voando
+    # (nunca-frear colhia ~10 boosts/corrida). A trava só solta
+    # quando a curva acaba (|curva| < limiar do drift).
+    in_drift_curve = abs(curve) >= _DRIFT_MIN_CURVE
+    if not in_drift_curve:
+        kart._drift_curve_locked = False
+        kart._drift_curve_entered = False
+    elif not getattr(kart, "_drift_curve_entered", False):
+        kart._drift_curve_entered = True
+        kart._drift_curve_locked = (
+            kart.speed > drift_safe + _DRIFT_MAX_EXCESS
+            or getattr(kart, "slide", 0.0) >= 0.15)
+    if in_drift_curve and getattr(kart, "slide", 0.0) >= 0.65:
+        # Derrapou de verdade nesta curva: perde o direito ao
+        # drift nela (e a carga que tinha, sem boost).
+        if not getattr(kart, "_drift_curve_locked", False):
+            kart._drift_curve_locked = True
+            if kart.drift_charge >= 0.3:
+                events.append(("drift_lost",
+                               {"tier": kart.drift_tier,
+                                "reason": "slide"}))
+            kart.drifting = False
+            kart.drift_charge = 0.0
+            kart.drift_tier = 0
+    drift_locked = bool(getattr(kart, "_drift_curve_locked", False))
+    want_drift = (not drift_locked
+                  and bool(drift) and accelerate and not brake
+                  and kart.drift_cooldown <= 0.0
+                  and kart.spin_time <= 0 and not offroad
+                  and kart.speed >= _DRIFT_MIN_SPEED
+                  and kart.speed <= drift_safe + _DRIFT_MAX_EXCESS
+                  and getattr(kart, "slide", 0.0) < 0.15
+                  and abs(curve) >= _DRIFT_MIN_CURVE
+                  and steer * curve >= -0.5)
+    # Já driftando e ainda segurando na curva: mantém o drift mesmo
+    # se a velocidade passar da folga (só para de carregar). Sem
+    # isto o impulso disparava no meio da curva e a derrapagem
+    # seguinte custava mais que o ganho (medido: +1,45 s no trecho).
+    hold_drift = (not drift_locked
+                  and kart.drifting and bool(drift) and accelerate
+                  and not brake and kart.spin_time <= 0
+                  and not offroad
+                  and abs(curve) >= _DRIFT_MIN_CURVE
+                  and steer * curve >= -0.5)
+    if want_drift or hold_drift:
+        kart.drifting = True
+        if want_drift:
+            kart.drift_charge = min(
+                _DRIFT_TIER2_CHARGE + 0.4,
+                kart.drift_charge + dt * (0.75 + 0.5 * abs(curve)))
+        tier = (2 if kart.drift_charge >= _DRIFT_TIER2_CHARGE
+                else 1 if kart.drift_charge >= _DRIFT_TIER1_CHARGE
+                else 0)
+        if tier > kart.drift_tier:
+            kart.drift_tier = tier
+            events.append(("drift_charge", {"tier": tier}))
+    elif kart.drifting or kart.drift_charge > 0.0:
+        if offroad or kart.spin_time > 0:
+            if kart.drift_charge >= 0.3:
+                events.append(("drift_lost", {"tier": kart.drift_tier}))
+        elif kart.drift_tier >= 1:
+            factor, duration = _DRIFT_BOOST[kart.drift_tier]
+            # Não rebaixa um turbo de item já ativo, mais forte.
+            if kart.boost_time <= 0 or factor > kart.boost_factor:
+                kart.boost_factor = factor
+                kart.boost_time = max(kart.boost_time, duration)
+                kart.boost_source = "drift"
+            events.append(("drift_boost", {
+                "tier": kart.drift_tier, "factor": factor,
+                "duration": duration}))
+        kart.drifting = False
+        kart.drift_charge = 0.0
+        kart.drift_tier = 0
+        kart.drift_cooldown = 4.0  # sem farmar boost em curvas coladas
+        kart._drift_cooldown = kart.drift_cooldown
     slide = getattr(kart, "slide", 0.0)
     # Turbo (Etapa 1, reteste jogabilidade 42/100: "turbo quebrado"):
     # a velocidade segura da reta e MAX_SPEED, entao passar de
@@ -485,8 +888,8 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     # Com turbo, a segura sobe na mesma proporcao do teto: na reta
     # nao derrapa, e em curva forte continua derrapando se entrar
     # acima da segura proporcional -- turbo ajuda, nao ignora curva.
-    slide_safe = safe_speed * (_BOOST_FACTOR if kart.boost_time > 0
-                               else 1.0)
+    slide_safe = safe_speed * (kart.boost_factor
+                               if kart.boost_time > 0 else 1.0)
     excess = kart.speed - slide_safe
     # Severidade igual nas três dificuldades (=1): amortecer a
     # derrapagem no fácil subsidiava frear tarde/voar e invertia o
@@ -511,16 +914,30 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
                     _SLIDE_BUILD_COEF * over * over)
         if kart.boost_time > 0:
             build *= _BOOST_SLIDE_BUILD_FACTOR
+        if kart.drifting:
+            build *= 0.15  # drift intencional não é derrapagem
+        if kart.grip_time > 0:
+            build *= 0.35  # item recuperação: aderência extra
         slide = min(1.0, slide + dt * severity * slide_build_factor * build)
         if slide > 0.25 and not getattr(kart, "_was_sliding", False):
             events.append(("slide", {"strength": abs(curve)}))
     elif kart.speed < slide_safe:
         # Abaixo da segura a aderência volta -- mas quem entrou
         # voando já pagou: a velocidade foi derrubada bem abaixo da
-        # segura e a retomada leva segundos.
-        slide = max(0.0, slide - dt * (_SLIDE_RECOVERY_BELOW_SAFE
-                                       + _SLIDE_RECOVERY_PROPORTIONAL
-                                       * slide) / severity)
+        # segura e a retomada leva segundos. Slide saturado (ver
+        # _SLIDE_SATURATED) recupera devagar: o scrub residual
+        # cobra também na reta seguinte à curva.
+        recovery = (_SLIDE_RECOVERY_BELOW_SAFE
+                    + _SLIDE_RECOVERY_PROPORTIONAL * slide) / severity
+        if slide > _SLIDE_SATURATED:
+            # Dentro de curva (longa do Farol) o pneu arrastado
+            # continua quente: recuperação ainda mais lenta que
+            # na reta, onde vale o residual de sempre.
+            recovery *= (
+                _SLIDE_RECOVERY_SATURATED_CURVE_FACTOR
+                if abs(curve) > _CURVE_SCRUB_THRESHOLD
+                else _SLIDE_RECOVERY_SATURATED_FACTOR)
+        slide = max(0.0, slide - dt * recovery)
     else:
         slide = max(0.0, slide - dt * _SLIDE_RECOVERY)
     kart.slide = slide
@@ -530,9 +947,15 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     # o teto cai: não adianta manter o pé embaixo.
     effective_max = max_speed * (1.0 - slide_depth * slide)
     if kart.boost_time > 0:
-        effective_max *= _BOOST_FACTOR
+        effective_max *= kart.boost_factor
+    # Vácuo (fator calculado por _update_slipstream) e raio.
+    effective_max *= getattr(kart, "slipstream_factor", 1.0)
+    if kart.slow_time > 0:
+        effective_max *= _RAIO_SLOW_FACTOR
     if offroad:
         offroad_cap = _OFFROAD_MAX_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+        if kart.grip_time > 0:
+            offroad_cap += 3.0  # recuperação volta à pista mais fácil
         effective_max = min(effective_max, offroad_cap * (1.3 if kart.boost_time > 0 else 1.0))
     reverse_max = _OFFROAD_REVERSE_MAX_SPEED if offroad else _REVERSE_MAX_SPEED
 
@@ -579,7 +1002,19 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
             # corrida rumo a 2-3 min e erro de curva/offroad custa
             # menos tempo de retomada, sem mudar teto nem curva segura.
             headroom = max(0.0, 1.0 - kart.speed / effective_max) if effective_max > 0 else 0.0
-            kart.speed += (3.6 + 8.4 * headroom) * accel_factor * dt
+            extra = accel_factor
+            if getattr(kart, "slipstream_factor", 1.0) > 1.02:
+                extra *= 1.20  # no vácuo a retomada é mais forte (suavizado na 5A)
+            if kart.grip_time > 0:
+                extra *= 1.15
+            kart.speed += (4.0 + 9.2 * headroom) * extra * dt
+            if kart.drifting and \
+                    kart.drift_charge < _DRIFT_TIER2_CHARGE:
+                # Custo do drift: arrasto enquanto carrega. Com a
+                # carga cheia o arrasto para -- segurar até a saída
+                # da curva (como o tutorial ensina) não pode custar
+                # mais que o impulso devolve.
+                kart.speed = max(0.0, kart.speed - _DRIFT_DRAG * dt)
     else:
         # Sem acelerar, o atrito com o ar e o chão reduz a velocidade,
         # nos dois sentidos, até parar.
@@ -609,7 +1044,30 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         kart.speed = max(slide_safe * (1.0 - slide_depth * slide),
                          kart.speed - _SLIDE_DRAG_PER * slide * dt)
 
+    # Scrub de pneu por excesso grande (Etapa 5A): entrar voando
+    # numa curva forte arrasta o pneu de lado e perde velocidade
+    # na hora, proporcional ao excesso acima da segura + folga do
+    # drift. Sem isto, com teto 44 e itens frequentes, nunca-frear
+    # voltava a bater quem freia no tom (165 s contra 171 s na
+    # matriz); quem freou (excesso pequeno) não paga nada.
+    # Correção 5A: o scrub antigo (5,5*excesso/s, piso segura+3)
+    # cobrava tarde e a retomada devolvia rápido demais -- no
+    # trecho isolado 0,8/0,9 nunca-frear terminava mais rápido
+    # que frear até a segura. Agora o scrub morde a partir de
+    # segura+2 (a margem ensinada) superlinear (2,2*excesso^1,5, teto 60) rumo ao piso
+    # segura+1: excesso grande paga na hora, erro pequeno de
+    # ponto de freada quase não paga.
+    if (kart.spin_time <= 0 and abs(curve) > _CURVE_SCRUB_THRESHOLD
+            and kart.speed > slide_safe + 2.0):
+        over = kart.speed - slide_safe - 2.0
+        # Superlinear: erro pequeno de ponto de freada (novato)
+        # paga pouco; voar (excesso grande) paga na hora.
+        kart.speed = max(slide_safe + 1.0,
+                         kart.speed
+                         - min(60.0, 2.2 * over ** 1.5) * dt)
+
     if (kart.spin_time <= 0 and kart.boost_time <= 0
+            and not kart.drifting
             and kart.speed > 0.0 and abs(curve) > _CURVE_SCRUB_THRESHOLD
             and abs(kart.lateral) > _EDGE_SCRUB_START
             and steer * kart.lateral > 0.0):
@@ -634,6 +1092,8 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         # Derrapando, o volante responde menos (subesterço); no turbo,
         # a assistência de direção responde mais.
         steer_gain = _BOOST_STEER_GAIN if kart.boost_time > 0 else 1.0
+        if kart.drifting:
+            steer_gain = max(steer_gain, 1.15)  # drift vira um pouco mais
         # Assistência de borda (ver _EDGE_ASSIST_START): só amortece
         # volante que empurra para a borda próxima, nunca o que volta
         # para o centro -- corrigir continua com autoridade total.
@@ -654,6 +1114,10 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     centrífugal = _CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
     if kart.boost_time > 0:
         centrífugal *= _BOOST_CENTRIFUGAL_FACTOR
+    if kart.drifting:
+        centrífugal *= 0.72  # drift segura a linha da curva
+    if kart.grip_time > 0:
+        centrífugal *= 0.65  # recuperação: menos empurrão para fora
     if curve * kart.lateral < 0.0 and abs(kart.lateral) > _EDGE_CAMBER_START:
         # Deriva para a borda próxima: cambagem amortece (ver acima).
         over = min(1.0, (abs(kart.lateral) - _EDGE_CAMBER_START)
@@ -673,7 +1137,12 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     # Temporizadores dos efeitos.
     kart.shield_time = max(0.0, kart.shield_time - dt)
     kart.boost_time = max(0.0, kart.boost_time - dt)
+    if kart.boost_time <= 0:
+        kart.boost_factor = _BOOST_FACTOR
+        kart.boost_source = ""
     kart.spin_time = max(0.0, kart.spin_time - dt)
+    kart.grip_time = max(0.0, kart.grip_time - dt)
+    kart.slow_time = max(0.0, kart.slow_time - dt)
     return events
 
 
@@ -705,20 +1174,547 @@ def _position_of(kart, karts):
     return _ranking(karts).index(kart) + 1
 
 
-def _use_item(kart, pools, owner):
-    """Aplica o item guardado pelo kart; retorna o evento ou None."""
+def _use_item(kart, pools, owner, karts=None, projectiles=None,
+              kart_ids=None, uid_counters=None):
+    """Aplica o item guardado pelo kart; retorna o evento ou None.
+
+    ``karts``/``projectiles`` são o contexto da corrida para os
+    itens da Etapa 5A que afetam outros karts (casco e raio);
+    sem contexto, casco/raio só consomem o item sem efeito.
+    O evento traz ``affected``/``blocked`` (nomes, para fala) e
+    ``affected_ids``/``blocked_ids`` (identificadores estáveis,
+    para roteamento -- dois jogadores com o mesmo nome não podem
+    receber o evento um do outro) no raio. ``kart_ids`` mapeia
+    ``id(kart)`` -> identificador; sem ele, o nome é o id (solo).
+    ``uid_counters`` é o par (projéteis, óleo) de contadores da
+    corrida/sala (correção 9: começam em 1 por corrida, mesma
+    seed => mesmos ids); sem ele (teste direto), o uid deriva
+    de max+1 da lista recebida.
+    """
+    projectile_uids, oil_uids = uid_counters or (None, None)
+
+    def next_uid(counter, existing):
+        if counter is not None:
+            return next(counter)
+        return max((getattr(item, "uid", 0) or 0
+                    for item in existing), default=0) + 1
+
     if not kart.item:
         return None
     item = kart.item
     kart.item = None
+    data = {"item": item}
     if item == "turbo":
+        kart.boost_factor = _BOOST_FACTOR
         kart.boost_time = _BOOST_TIME
+        kart.boost_source = "turbo"
     elif item == "escudo":
         kart.shield_time = _SHIELD_TIME
     elif item == "oleo":
         pools.append(_OilPool(distance=max(0.0, kart.distance - 8.0),
-                               lateral=kart.lateral, owner=owner))
-    return ("item_used", {"item": item})
+                               lateral=kart.lateral, owner=owner,
+                               uid=next_uid(oil_uids, pools)))
+        del pools[:-_MAX_OIL_POOLS]  # teto de entidades (mais velhas saem)
+    elif item == "casco":
+        if projectiles is not None:
+            launch_speed = max(_CASCO_LAUNCH_MIN,
+                               kart.speed + _CASCO_LAUNCH_BONUS)
+            cruise_speed = max(_CASCO_SPEED_MIN,
+                               kart.speed + _CASCO_SPEED_BONUS)
+            # Fechamento capado em lançamento próximo (correção 3
+            # da 5A, ver _CASCO_LAUNCH_MIN): o alvo é o kart mais
+            # próximo à frente na linha do casco.
+            near = None
+            for other in karts or []:
+                if other is kart or other.finished:
+                    continue
+                gap = other.distance - kart.distance
+                if (0.0 < gap <= 60.0
+                        and abs(other.lateral - kart.lateral) <= 0.55
+                        and (near is None or gap < near[0])):
+                    near = (gap, other)
+            if near is not None:
+                gap, target = near
+                bonus = 0.2 + 0.16 * gap
+                launch_speed = min(launch_speed,
+                                   target.speed + bonus)
+                # Correção 5 da 5A: fechamento de perto mais
+                # gentil (0,4+0,24*gap; antes 0,8+0,42*gap).
+                # Quem freou de verdade (-28) perde velocidade e
+                # autoridade lateral; com o fechamento antigo ele
+                # era acertado mesmo fugindo na reação de 1,2 s
+                # (alvo a 25 m/s, tap de freio, 12-18 m). O cap
+                # dinâmico (45 m/s²) preserva este fechamento
+                # durante a freada, e sem desviar ainda acerta.
+                cruise_speed = min(
+                    cruise_speed,
+                    target.speed + 0.4 + 0.24 * gap)
+                # Nunca abaixo do alvo: casco lançado de perto
+                # ainda alcança quem não desvia.
+                cruise_speed = max(cruise_speed, target.speed + 3.0)
+                launch_speed = min(launch_speed, cruise_speed)
+            closing_cap = cruise_speed - (
+                near[1].speed if near is not None else kart.speed)
+            projectiles.append(_Projectile(
+                distance=kart.distance + 2.0, lateral=kart.lateral,
+                speed=launch_speed,
+                owner=owner, warned={},
+                cruise_speed=cruise_speed,
+                closing_cap=max(3.0, closing_cap),
+                uid=next_uid(projectile_uids, projectiles)))
+            del projectiles[:-_MAX_PROJECTILES]
+    elif item == "recuperacao":
+        # Correção 2 da 5A: recuperação coletada sem estar rodando
+        # era item morto bloqueando a caixa. Rodando/derrapando:
+        # recuperação completa (zera rotação/derrapagem). Saudável:
+        # vira mini-aderência imediata -- grip de 5 s + mini-impulso
+        # 1,08x/1,2 s (não é um segundo turbo: turbo é 1,35x/3,0 s),
+        # útil na entrada da curva e sem bloquear a próxima caixa.
+        recovering = kart.spin_time > 0 or kart.slide > 0.25
+        kart.spin_time = 0.0
+        kart.slide = 0.0
+        kart.grip_time = _RECUPERACAO_GRIP_TIME
+        if 0.0 <= kart.speed < _RECUPERACAO_SPEED_FLOOR:
+            kart.speed = _RECUPERACAO_SPEED_FLOOR
+        if not recovering and (kart.boost_time <= 0
+                               or kart.boost_factor < 1.08):
+            kart.boost_factor = 1.08
+            kart.boost_time = max(kart.boost_time, 1.2)
+            kart.boost_source = "recuperacao"
+        data["mode"] = "recuperacao" if recovering else "aderencia"
+    elif item == "raio":
+        affected, blocked = [], []
+        affected_ids, blocked_ids = [], []
+        for other in karts or []:
+            if other is kart or other.finished \
+                    or other.distance <= kart.distance \
+                    or other.distance - kart.distance > _RAIO_RANGE:
+                continue
+            other_id = (kart_ids or {}).get(id(other), other.name)
+            if other.shield_time > 0:
+                blocked.append(other.name)
+                blocked_ids.append(other_id)
+            else:
+                other.slow_time = max(other.slow_time, _RAIO_SLOW_TIME)
+                affected.append(other.name)
+                affected_ids.append(other_id)
+        data["affected"] = affected
+        data["blocked"] = blocked
+        data["affected_ids"] = affected_ids
+        data["blocked_ids"] = blocked_ids
+    return ("item_used", data)
+
+
+def _update_slipstream(karts, dt):
+    """Vácuo: atualiza fator/tempo de cada kart; retorna eventos.
+
+    Retorna lista de ``(kart, codigo, dados)``: ``slipstream_start``
+    ao entrar no vácuo de alguém e ``slipstream_boost`` ao
+    sustentar o vácuo até o impulso de saída. O fator de teto
+    (``kart.slipstream_factor``) é lido por :func:`step_kart`.
+    """
+    events = []
+    for kart in karts:
+        target = None
+        best_gap = None
+        if not kart.finished and kart.speed >= _SLIP_MIN_SPEED \
+                and kart.spin_time <= 0:
+            for other in karts:
+                if other is kart or other.finished:
+                    continue
+                gap = other.distance - kart.distance
+                if (_SLIP_MIN_GAP <= gap <= _SLIP_MAX_GAP
+                        and abs(other.lateral - kart.lateral)
+                        <= _SLIP_MAX_LATERAL
+                        and (best_gap is None or gap < best_gap)):
+                    target, best_gap = other, gap
+        if target is None:
+            kart.slipstream_time = max(
+                0.0, kart.slipstream_time - 3.0 * dt)
+            kart.slipstream_factor = 1.0
+            if kart.slipstream_time <= 0.0:
+                kart._slip_burst_done = False
+                kart._slip_announced = False
+            continue
+        was = kart.slipstream_time
+        kart.slipstream_time += dt
+        kart.slipstream_factor = 1.0 + _SLIP_MAX_BONUS * min(
+            1.0, kart.slipstream_time / 1.2)
+        if was < 0.4 <= kart.slipstream_time \
+                and not getattr(kart, "_slip_announced", False):
+            kart._slip_announced = True
+            events.append((kart, "slipstream_start",
+                           {"name": target.name, "gap": best_gap}))
+        kart._slip_cooldown = max(
+            0.0, getattr(kart, "_slip_cooldown", 0.0) - dt)
+        if (kart.slipstream_time >= _SLIP_BURST_TIME
+                and kart._slip_cooldown <= 0.0
+                and not getattr(kart, "_slip_burst_done", False)):
+            kart._slip_burst_done = True
+            kart._slip_cooldown = _SLIP_BURST_COOLDOWN
+            factor, duration = _SLIP_BURST
+            if kart.boost_time <= 0 or factor > kart.boost_factor:
+                kart.boost_factor = factor
+                kart.boost_time = max(kart.boost_time, duration)
+                kart.boost_source = "vacuo"
+            events.append((kart, "slipstream_boost",
+                           {"name": target.name, "factor": factor}))
+    return events
+
+
+def _casco_time_to_hit(gap, proj_speed, cruise_speed, target_speed):
+    """Tempo até o casco alcançar o alvo, INTEGRANDO a rampa.
+
+    Antes era ``gap / fechamento_instantâneo``, que subestimava o
+    tempo no lançamento (projétil ainda acelerando) e
+    superestimava perto do cruzeiro. Alvo a velocidade constante;
+    ``inf`` se o cruzeiro nunca alcança o alvo.
+    """
+    gap = max(0.0, float(gap))
+    closing = float(proj_speed) - float(target_speed)
+    cruise_closing = float(cruise_speed) - float(target_speed)
+    if proj_speed < cruise_speed and _CASCO_ACCEL > 0:
+        ramp_time = (cruise_speed - proj_speed) / _CASCO_ACCEL
+        ramp_closed = closing * ramp_time \
+            + 0.5 * _CASCO_ACCEL * ramp_time * ramp_time
+        if gap <= ramp_closed:
+            # closing*t + 0,5*a*t² = gap (raiz positiva)
+            disc = closing * closing + 2.0 * _CASCO_ACCEL * gap
+            return (-closing + disc ** 0.5) / _CASCO_ACCEL
+        if cruise_closing <= 0:
+            return float("inf")
+        return ramp_time + (gap - ramp_closed) / cruise_closing
+    if closing <= 0:
+        return float("inf")
+    return gap / closing
+
+
+def _casco_escape(target_lateral, proj_lateral, homing_left,
+                  time_to_hit, target_speed, curve=0.0):
+    """Lado de fuga do casco: (``escape_side``, ``escape_safe``).
+
+    Correção 5 da 5A (fuga na borda): a regra antiga era só "lado
+    oposto ao casco" -- alvo a ±0,95 com casco 0,5 para o centro
+    ouvia fugir PARA a borda, acertava a ±1,01 fora da pista, e a
+    ±0,85/0,70 saía da pista seguindo a frase. Agora cada lado é
+    pontuado pela separação alcançável no cruzamento (deslocamento
+    lateral possível após reação de 1,2 s, limitado à pista,
+    menos o homing que ainda resta ao casco) e pela pista que
+    sobra naquele lado: perto da borda, a fuga certa é cruzar
+    para o centro, mesmo passando pela linha do casco. Se nenhum
+    lado separa o bastante (lançamento colado, alvo lento demais
+    para mudar de linha), devolve ("centro", False): a frase é
+    honesta -- segurar a linha e acelerar (frear não ajuda, o
+    cap dinâmico acompanha) ou usar escudo -- em vez de mandar
+    para a borda sem saída.
+    """
+    tth = time_to_hit if time_to_hit == time_to_hit else 0.0
+    tth = max(0.0, min(8.0, tth))
+    flee_time = max(0.0, tth - 1.2)
+    lat_rate = 1.6 * min(1.3, max(0.0, target_speed) / MAX_SPEED)
+    displacement = min(1.9, lat_rate * flee_time * 1.15)
+    homing_reach = min(max(0.0, homing_left), 0.22 * tth)
+    # Correção 6 da 5A (fuga em curva): a fuga ignorava a curva --
+    # em curva 0,8, alvo no centro fugindo para FORA (a favor da
+    # centrífuga) chegava a |lateral| 1,01-1,04, fora da pista,
+    # seguindo a frase; e a frase brigava com o bip, que manda
+    # virar para DENTRO. Agora o deslocamento de cada lado é
+    # corrigido pela centrífuga (dentro rende menos, fora rende
+    # mais mas sai) e, quando a separação de dentro basta
+    # (>= 0,35, bem acima do raio de acerto 0,18 + homing), a
+    # fuga prefere o lado de dentro -- coerente com o bip e sem
+    # sair da pista. Só foge para fora se dentro não separa.
+    try:
+        curve = float(curve)
+    except (TypeError, ValueError, OverflowError):
+        curve = 0.0
+    if curve != curve or abs(curve) == float("inf"):
+        curve = 0.0
+    curve = max(-1.0, min(1.0, curve))
+    options = {}
+    for side_sign, side_name in ((-1, "esquerda"), (1, "direita")):
+        side_disp = displacement
+        if curve and side_sign * curve > 0:
+            # Para dentro: a centrífuga segura o deslocamento.
+            side_disp *= 1.0 - 0.25 * abs(curve)
+        dest = max(-0.92, min(0.92,
+                              target_lateral
+                              + side_sign * side_disp))
+        # Casco persegue o destino com o homing que resta.
+        casco_final = proj_lateral + max(
+            -homing_reach,
+            min(homing_reach, dest - proj_lateral))
+        separation = abs(dest - casco_final)
+        room = 0.92 - side_sign * target_lateral
+        score = separation + 0.02 * room
+        if side_sign * target_lateral > 0.60:
+            score -= 0.5  # fugir para a borda próxima: sem saída
+        if curve and side_sign * curve < 0:
+            # Para fora em curva forte: a centrífuga empurra
+            # junto e o volante cheio sai da pista.
+            score -= 0.45 * abs(curve)
+        options[side_name] = (score, side_name, separation,
+                              abs(dest - proj_lateral))
+    best = max(options.values(), key=lambda option: option[0])
+    if abs(curve) >= 0.45:
+        inside = options["direita" if curve > 0 else "esquerda"]
+        outside = options["esquerda" if curve > 0 else "direita"]
+        # O modelo de separação superestima o homing (ele não
+        # teleporta o orçamento: persegue a 0,30/s um alvo que
+        # muda de linha mais rápido e só enquanto está a <=0,55
+        # dele). Medido na física real (curva 0,65/0,8, centro,
+        # casco 0,3 para dentro): fugir para dentro com volante
+        # cheio desvia e fica em |lat| <= 0,80; fugir para fora
+        # desvia mas sai a 1,02-1,06. Com separação bruta de
+        # dentro >= 0,45, dentro basta -- e é o lado do bip.
+        if inside[3] >= 0.45 and (
+                inside[2] >= 0.35
+                or outside[2] - inside[2] < 0.75):
+            best = (inside[0], inside[1],
+                    max(inside[2], 0.30))
+        elif inside[2] >= 0.35 and outside[2] - inside[2] < 0.45:
+            best = inside
+    if best[2] <= 0.22:
+        return "centro", False
+    return best[1], True
+
+
+def _step_projectiles(projectiles, karts, owners, dt, track=None):
+    """Avança os cascos; retorna ``(kart_dono_ou_alvo, codigo, dados)``.
+
+    ``owners`` mapeia dono (nome/id) -> kart, para endereçar o
+    retorno a quem lançou. Códigos: ``casco_incoming`` (alvo: casco
+    vindo atrás, mude de lado -- emitido por alvo nos marcos de
+    55/35/18 m, só se o alvo está de fato na linha do projétil),
+    ``casco_hit`` (dono acertou), ``casco_blocked`` (dono: escudo
+    do alvo bloqueou), ``casco_no_effect`` (dono: alvo já rodando,
+    casco consumido sem efeito), ``casco_miss`` (dono: alcance
+    acabou) e, para o alvo atingido, ``spin``/``shield_block``
+    com ``cause="casco"``.
+    """
+    events = []
+    alive = []
+    for proj in projectiles:
+        if not isinstance(proj.warned, dict):
+            proj.warned = {}  # projétil antigo (booleano) -> por alvo
+        cruise = proj.cruise_speed or max(_CASCO_SPEED_MIN, proj.speed)
+        # Cap dinâmico de fechamento (correção 4 da 5A): em voo,
+        # o fechamento em relação ao alvo NA LINHA é no máximo o
+        # fechamento de cruzeiro do lançamento (closing_cap). Se
+        # o alvo freia, o casco desacelera junto em vez de o
+        # fechamento explodir com o cap congelado na velocidade
+        # de lançamento do alvo (antes: alvo freando a 20 m,
+        # acerto a 1,15 s). Correção 5 da 5A: a desaceleração do
+        # cap era só 14 m/s², metade do freio real do jogo
+        # (28 m/s²) -- freada de verdade (-28, tap de 0,73 s ou
+        # sustentada) acertava a 0,75-1,12 s a 12-20 m, antes da
+        # reação de 1,2 s. Agora o cap desacelera a 45 m/s²
+        # (acima do freio máximo), então o fechamento nunca
+        # passa do closing_cap nem com freada máxima: frear não
+        # encurta a janela de desvio, e sem desviar ainda acerta
+        # (o fechamento capado continua positivo).
+        cap_target, cap_gap = None, None
+        for other in karts:
+            if owners.get(proj.owner) is other or other.finished:
+                continue
+            gap_now = other.distance - proj.distance
+            if (0.0 < gap_now <= 60.0
+                    and abs(other.lateral - proj.lateral) <= 0.55
+                    and (cap_gap is None or gap_now < cap_gap)):
+                cap_target, cap_gap = other, gap_now
+        closing_cap = max(
+            3.0, getattr(proj, "closing_cap", 0.0) or 14.0)
+        # Correção 6 da 5A (alvo acelerando): o cruzeiro era fixo
+        # do lançamento -- alvo que acelerava (saída de curva,
+        # retomada) fugia do fechamento e o casco virava passeio
+        # de 8-11 s atrás dele, com frase urgente mentindo o
+        # perigo. Decisão consciente: o cruzeiro efetivo acompanha
+        # a velocidade ATUAL do alvo na linha + o MESMO
+        # closing_cap do lançamento (teto absoluto de 68 m/s):
+        # ameaça quem acelera sem encurtar a janela de quem está
+        # perto/freando/na borda (o fechamento capado não muda, o
+        # cap de desaceleração de 45 m/s² continua mandando na
+        # freada, e a rampa de 7 m/s² continua sendo a aceleração
+        # do projétil -- alvo acelerando forte ainda ganha tempo).
+        # Point-blank (gap <= 6 m) segue declarado: reação de
+        # 1,2 s não desvia de lançamento colado.
+        effective_cruise = cruise
+        if cap_target is not None:
+            effective_cruise = max(
+                cruise,
+                min(68.0, cap_target.speed + closing_cap))
+        if proj.speed < effective_cruise:
+            proj.speed = min(effective_cruise,
+                             proj.speed + _CASCO_ACCEL * dt)
+        if cap_target is not None:
+            cap_speed = cap_target.speed + closing_cap
+            if proj.speed > cap_speed:
+                proj.speed = max(cap_speed,
+                                 proj.speed - _CASCO_CAP_DECEL * dt)
+        previous = proj.distance
+        proj.distance += proj.speed * dt
+        proj.travelled += proj.speed * dt
+        # Homing limitado rumo ao kart mais próximo à frente.
+        target, best = None, None
+        for other in karts:
+            if owners.get(proj.owner) is other or other.finished:
+                continue
+            gap = other.distance - proj.distance
+            # Alvo do homing/aviso é quem está na LINHA do casco:
+            # perseguir quem já está fora dela gastava o orçamento
+            # de homing e o segundo alvo nunca era avisado.
+            if (-6.0 < gap <= 80.0
+                    and abs(other.lateral - proj.lateral) <= 0.55
+                    and (best is None or gap < best)):
+                target, best = other, gap
+        if target is not None:
+            delta = target.lateral - proj.lateral
+            budget = max(0.0, _CASCO_HOMING_BUDGET - proj.homing_used)
+            rate = _CASCO_HOMING * (0.5 if best < 12.0 else 1.0)
+            step = max(-min(rate * dt, budget),
+                       min(min(rate * dt, budget), delta))
+            proj.lateral += step
+            proj.homing_used += abs(step)
+            gap = target.distance - proj.distance
+            # Aviso por alvo, em marcos, só na linha de verdade.
+            # Correção 4 da 5A: limiar alinhado ao alcance do
+            # homing (0,55, não 0,40) -- dono deslocado 0,50/0,55
+            # a 20 m avisava só a 0,82/1,20 s, quando o homing já
+            # tinha trazido o casco para a linha. Se o alvo
+            # desviar para fora de 0,55, os marcos seguintes
+            # calam; um segundo alvo recebe o aviso dele.
+            if 0.0 < gap <= 55.0 and abs(target.lateral
+                                         - proj.lateral) <= 0.55:
+                marks = proj.warned.setdefault(id(target), set())
+                # Marco MAIS URGENTE aplicável, um só por passo:
+                # lançamento já dentro de 55 m gera UMA frase (o
+                # marco aplicável), não a rajada 55/35 a 0,00/0,02 s
+                # + 18 a 0,45 s. Quem entra na zona de 55 m de fora
+                # ainda escala 55 -> 35 -> 18 conforme aproxima;
+                # quem já nasce dentro de 35 m ouve um aviso só e
+                # os marcos menores ficam suprimidos p/ esse alvo.
+                pending = [m for m in (55.0, 35.0, 18.0)
+                           if gap <= m and m not in marks]
+                if pending:
+                    mark = min(pending)
+                    first = not marks
+                    marks.update(m for m in (55.0, 35.0, 18.0)
+                                 if m >= mark)
+                    sound_only = False
+                    if first and (mark <= 35.0
+                                  or proj.travelled <= 30.0):
+                        # Lançamento já dentro de 55 m (viajou
+                        # pouco): UMA frase só, sem escalar
+                        # 55 -> 35 em rajada -- mas o marco de
+                        # 18 m REPETE O SOM (correção 3 da 5A:
+                        # antes o cue único nascia dentro de
+                        # 55 m e o alvo ficava sem o alarme de
+                        # proximidade). Repetição é só som, sem
+                        # frase nova.
+                        marks.update((35.0,))
+                    elif mark == 18.0 and not first:
+                        sound_only = True
+                    rel = proj.lateral - target.lateral
+                    closing = max(1.0, proj.speed - target.speed)
+                    tth = _casco_time_to_hit(
+                        gap, proj.speed,
+                        max(cruise, min(68.0, target.speed
+                                        + closing_cap)),
+                        target.speed)
+                    # Direção de FUGA (correção 4 da 5A; correção
+                    # 5: com pista disponível -- perto da borda a
+                    # fuga cruza para o centro, nunca manda para
+                    # a borda sem saída; sem lado seguro, "centro"
+                    # com escape_safe=False e frase honesta).
+                    target_curve = (
+                        _smoothed_curve(track, target.distance)
+                        if track is not None else 0.0)
+                    escape_side, escape_safe = _casco_escape(
+                        target.lateral, proj.lateral,
+                        max(0.0, _CASCO_HOMING_BUDGET
+                            - proj.homing_used),
+                        tth, target.speed, curve=target_curve)
+                    events.append((target, "casco_incoming", {
+                        "distance": gap, "lateral": proj.lateral,
+                        "mark": mark,
+                        "closing_speed": closing,
+                        "time_to_hit": tth,
+                        "side": ("centro" if abs(rel) < 0.2 else
+                                 "esquerda" if rel < 0
+                                 else "direita"),
+                        "escape_side": escape_side,
+                        "escape_safe": escape_safe,
+                        "curve": target_curve,
+                        "projectile_id": proj.uid,
+                        "sound_only": sound_only}))
+        hit = None
+        for other in karts:
+            if owners.get(proj.owner) is other or other.finished:
+                continue
+            crossed = previous < other.distance <= proj.distance \
+                or abs(other.distance - proj.distance) < 1.2
+            if crossed and abs(other.lateral - proj.lateral) \
+                    <= _CASCO_HIT_LATERAL:
+                hit = other
+                break
+        owner_kart = owners.get(proj.owner)
+        # Confirmação de desvio (correção 3 da 5A): o casco cruzou
+        # a distância de um alvo AVISADO fora da linha -- o alvo
+        # ouve a passagem (casco_dodged, som curto no lado do
+        # cruzamento) e o dono sabe do erro na hora, sem esperar
+        # o alcance de 330 m esgotar (casco_miss com reason).
+        # Uma vez por alvo; o projétil segue para o próximo.
+        passed = getattr(proj, "passed", None)
+        if passed is None:
+            passed = proj.passed = set()
+        for other in karts:
+            if owners.get(proj.owner) is other or other.finished:
+                continue
+            if id(other) in passed or id(other) not in proj.warned:
+                continue
+            if previous < other.distance <= proj.distance and \
+                    abs(other.lateral - proj.lateral) \
+                    > _CASCO_HIT_LATERAL:
+                passed.add(id(other))
+                rel = proj.lateral - other.lateral
+                events.append((other, "casco_dodged", {
+                    "name": other.name,
+                    "lateral": proj.lateral,
+                    "side": ("esquerda" if rel < 0 else "direita")}))
+                if owner_kart is not None:
+                    proj.miss_reported = True
+                    events.append((owner_kart, "casco_miss", {
+                        "name": other.name, "reason": "desviou"}))
+        if hit is not None:
+            if hit.shield_time > 0:
+                events.append((hit, "shield_block",
+                               {"name": hit.name, "cause": "casco"}))
+                if owner_kart is not None:
+                    events.append((owner_kart, "casco_blocked",
+                                   {"name": hit.name}))
+            elif hit.spin_time <= 0:
+                hit.spin_time = _CASCO_SPIN_TIME
+                hit.speed *= _SPIN_SPEED_FACTOR
+                events.append((hit, "spin",
+                               {"name": hit.name, "cause": "casco"}))
+                if owner_kart is not None:
+                    events.append((owner_kart, "casco_hit",
+                                   {"name": hit.name}))
+            elif owner_kart is not None:
+                # Alvo já rodando: casco consumido, mas o dono
+                # recebe o desfecho (antes sumia em silêncio).
+                events.append((owner_kart, "casco_no_effect",
+                               {"name": hit.name,
+                                "reason": "alvo_rodando"}))
+            continue
+        if proj.travelled > _CASCO_RANGE:
+            if owner_kart is not None and not getattr(
+                    proj, "miss_reported", False):
+                events.append((owner_kart, "casco_miss", {}))
+            continue
+        alive.append(proj)
+    projectiles[:] = alive
+    return events
 
 
 def _check_oil(kart, previous_distance, pools, owner):
@@ -742,7 +1738,7 @@ def _check_oil(kart, previous_distance, pools, owner):
         elif kart.spin_time <= 0:
             kart.spin_time = _SPIN_TIME
             kart.speed *= _SPIN_SPEED_FACTOR
-            events.append(("spin", {"name": kart.name}))
+            events.append(("spin", {"name": kart.name, "cause": "oleo"}))
     return events
 
 
@@ -770,6 +1766,10 @@ def _collide(a, b):
                             "other": other.name}))
         else:
             kart.speed *= 0.85
+    for kart in (a, b):  # bater perde a carga do drift
+        kart.drift_charge = 0.0
+        kart.drift_tier = 0
+        kart.drifting = False
     push = 0.3 if a.lateral >= b.lateral else -0.3
     a.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, a.lateral + push))
     b.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, b.lateral - push))
@@ -1183,9 +2183,9 @@ def brake_warning_cue(track, distance, speed, lateral=0.0,
 def _item_box_index(distance):
     """Índice da última caixa de item até ``distance`` (0 = nenhuma ainda).
 
-    Caixas aos 400 m e depois a cada 2600 m (400, 3000, 5600, ...):
-    numa corrida de 3 voltas são no máximo 4 caixas por kart -- item
-    é recurso raro e disputado, não spam (rodada 3).
+    Caixas aos 400 m e depois a cada 700 m (400, 1100, 1800, ...):
+    oportunidade a cada ~22 s no ritmo médio (Etapa 5A), dentro da
+    faixa de 15-30 s do plano.
     """
     if distance < _ITEM_BOX_FIRST:
         return 0
@@ -1357,9 +2357,13 @@ class Race:
         self._countdown = _Countdown()
         self.state = "countdown"  # "countdown" | "racing" | "finished"
         self._pools = []
+        self._projectiles = []  # cascos em voo (Etapa 5A)
+        # Correção 9: contadores de uid desta corrida (1, 2, ...).
+        self._projectile_uids = itertools.count(1)
+        self._oil_uids = itertools.count(1)
         self._warned = set()
         self._brake_warned = set()  # (volta, segmento) já com tom de freio
-        self._oil_warned = set()  # ids de poças já avisadas ao jogador
+        self._oil_warned = set()  # uids de poças já avisadas (corr. 7)
         self._box_warned = set()  # índices de caixa já anunciados
         self._last_position_event = -_POSITION_EVENT_INTERVAL
         self._collision_cooldowns = {kart.name: 1.0 for kart in self.opponents}
@@ -1411,10 +2415,34 @@ class Race:
         return _position_of(self.player, [self.player] + self.opponents)
 
     def cue_state(self):
-        """Cues sonoros do jogador agora (ver :func:`cue_state`)."""
-        return cue_state(self.track, self.player.distance,
-                         self.player.speed, self.player.lateral,
-                         self.difficulty)
+        """Cues sonoros do jogador agora (ver :func:`cue_state`).
+
+        Além dos cues de curva/caixa, traz o estado das mecânicas
+        da Etapa 5A para o cliente sonoro/HUD: carga e nível do
+        drift, vácuo ativo e efeitos temporários do jogador.
+        """
+        state = cue_state(self.track, self.player.distance,
+                          self.player.speed, self.player.lateral,
+                          self.difficulty)
+        player = self.player
+        state.update({
+            "drift_charge": player.drift_charge,
+            "drift_tier": player.drift_tier,
+            "drift_cooldown": player.drift_cooldown,
+            # Trava da curva (correção 3 da 5A): motivo honesto do
+            # drift_fail mesmo depois de a derrapagem recuperar.
+            "drift_locked": bool(getattr(
+                player, "_drift_curve_locked", False)),
+            "slide": player.slide,
+            "drifting": player.drifting,
+            "slipstream": player.slipstream_factor > 1.02,
+            "slipstream_time": player.slipstream_time,
+            "grip_time": player.grip_time,
+            "slow_time": player.slow_time,
+            "shield_time": player.shield_time,
+            "boost_time": player.boost_time,
+        })
+        return state
 
     def brake_warning_cue(self):
         """Cue do tom de freio do jogador agora, ou None.
@@ -1479,7 +2507,10 @@ class Race:
             if other is kart or other.finished:
                 continue
             ahead_gap = other.distance - kart.distance
-            if 0.0 < ahead_gap < 16.0 and abs(other.lateral - kart.lateral) < 0.35:
+            # Etapa 5A: colado demais levanta o pé (colisão), mas na
+            # faixa do vácuo (9-38 m) sustenta o ritmo para o
+            # slipstream trabalhar e preparar a ultrapassagem.
+            if 0.0 < ahead_gap < 9.0 and abs(other.lateral - kart.lateral) < 0.35:
                 target_max = min(target_max, max(10.0, other.speed * 0.98 + 1.0))
 
         # Linha ideal simples: busca o lado interno da curva à frente, com um
@@ -1504,6 +2535,22 @@ class Race:
                 continue
             if abs(kart.distance - other.distance) < 16.0:
                 ideal += 0.5 if kart.lateral >= other.lateral else -0.5
+        # No vácuo já carregado, sai do alinhamento para passar.
+        if kart.slipstream_time > 0.8:
+            for other in [self.player] + self.opponents:
+                if other is kart or other.finished:
+                    continue
+                if 0.0 < other.distance - kart.distance < 20.0:
+                    ideal += 0.6 if kart.lateral >= other.lateral else -0.6
+                    break
+        # Casco vindo atrás: muda de lado, como o jogador avisado.
+        for proj in self._projectiles:
+            if proj.owner == kart.name:
+                continue
+            if (0.0 < kart.distance - proj.distance <= 50.0
+                    and abs(proj.lateral - kart.lateral) <= 0.5):
+                ideal += 0.7 if kart.lateral >= proj.lateral else -0.7
+                break
         ideal = max(-0.85, min(0.85, ideal))
         # Compensa a centrífuga virando para dentro da curva, como o jogador.
         steer = (0.72 * _smoothed_curve(self.track, kart.distance)
@@ -1518,17 +2565,29 @@ class Race:
         # como um piloto treinado. (Antes só freava em curva forte e
         # muito acima do alvo; no resto acelerava contra o teto e entrava
         # derrapando, perdendo ritmo em toda curva média.)
-        brake = kart.speed > target_max + 1.0
+        brake = kart.speed > target_max * kart.slipstream_factor + 1.0
+        # Drift da IA: mesma técnica do jogador, com domínio por
+        # dificuldade (fácil não drifta, normal em curva média/forte,
+        # difícil domina) -- técnica é vantagem de quem aprende.
+        current_curve = _smoothed_curve(self.track, kart.distance)
+        drift_min = {"facil": 9.9, "normal": 0.50,
+                     "dificil": 0.45}[self.difficulty]
+        ai_drift = (abs(current_curve) >= drift_min
+                    and kart.speed >= 20.0
+                    and not brake and steer * current_curve > 0.0)
         # allow_reverse=False: a IA freia para a curva, mas nunca dá ré.
-        step_kart(kart, self.track, dt, steer, accelerate=not brake, brake=brake,
-                  max_speed=target_max, allow_reverse=False,
-                  difficulty=self.difficulty,
-                  accel_factor=(_AI_ACCEL_FACTOR[self.difficulty]
-                            * min(1.0, ai["skill"] / 0.95)),
-                  # IA profissional: acumula derrapagem mais devagar
-                  # que o jogador (precisão de linha), sem ignorar a
-                  # curva -- o teto dela continua o do jogador.
-                  slide_build_factor=_AI_SLIDE_BUILD_FACTOR[self.difficulty])
+        for code, data in step_kart(
+                kart, self.track, dt, steer, accelerate=not brake,
+                brake=brake, max_speed=target_max, allow_reverse=False,
+                difficulty=self.difficulty,
+                accel_factor=(_AI_ACCEL_FACTOR[self.difficulty]
+                              * min(1.0, ai["skill"] / 0.95)),
+                slide_build_factor=_AI_SLIDE_BUILD_FACTOR[self.difficulty],
+                drift=ai_drift):
+            if code == "drift_boost" and abs(
+                    kart.distance - self.player.distance) < 70.0:
+                events.append(("opponent_drift_boost",
+                               {"name": kart.name, **data}))
 
         # Itens da IA: pega nas mesmas caixas que o jogador (mesmo
         # espaçamento e pesos por posição) e usa depois de uma espera,
@@ -1555,16 +2614,45 @@ class Race:
                         for other in [self.player] + self.opponents
                         if other is not kart)
                     use = rival_behind or ai["item_waited"] > delay + 8.0
+                elif kart.item == "casco":
+                    rival_ahead = any(
+                        12.0 < other.distance - kart.distance < 130.0
+                        and abs(other.lateral - kart.lateral) < 0.6
+                        for other in [self.player] + self.opponents
+                        if other is not kart)
+                    use = rival_ahead or ai["item_waited"] > delay + 8.0
+                elif kart.item == "recuperacao":
+                    # Mini-aderência saudável: usa logo (antes
+                    # segurava 6 s esperando rodar, bloqueando caixa).
+                    use = (kart.slide > 0.25 or abs(kart.lateral) > 1.0
+                           or ai["item_waited"] > delay + 2.0)
+                elif kart.item == "raio":
+                    use = sum(
+                        1 for other in [self.player] + self.opponents
+                        if other is not kart
+                        and other.distance > kart.distance) >= 2
                 else:  # escudo: usa logo
                     use = True
             if use:
-                used = _use_item(kart, self._pools, owner=kart.name)
+                used = _use_item(
+                    kart, self._pools, owner=kart.name,
+                    karts=[self.player] + self.opponents,
+                    projectiles=self._projectiles,
+                    uid_counters=(self._projectile_uids,
+                                  self._oil_uids))
                 ai["item_delay"] = None
                 ai["item_waited"] = 0.0
                 if used:
-                    events.append(("opponent_item",
-                                   {"name": kart.name,
-                                    "item": used[1]["item"]}))
+                    events.append(("opponent_item", {
+                        "name": kart.name,
+                        "item": used[1]["item"],
+                        # Posição relativa ao jogador: o cliente
+                        # toca som posicional só de quem está perto
+                        # (handler com throttle/distância).
+                        "distance": kart.distance
+                        - self.player.distance,
+                        "lateral": kart.lateral
+                        - self.player.lateral}))
                     if (used[1]["item"] == "oleo"
                             and abs(kart.distance
                                     - self.player.distance) < 120.0):
@@ -1578,10 +2666,19 @@ class Race:
                                      else "esquerda" if rel_lateral < 0
                                      else "direita"),
                         }))
+                    if used[1]["item"] == "raio":
+                        if self.player.name in used[1].get("affected", []):
+                            events.append(("raio_hit",
+                                           {"name": kart.name}))
+                        elif self.player.name in used[1].get("blocked", []):
+                            events.append(("shield_block", {
+                                "name": self.player.name,
+                                "cause": "raio"}))
 
         for event in _check_oil(kart, previous, self._pools, owner=kart.name):
             if event[0] == "spin":
-                events.append(("opponent_spin", {"name": kart.name}))
+                events.append(("opponent_spin",
+                               {"name": kart.name, "cause": "oleo"}))
             elif event[0] == "shield_block":
                 events.append(("opponent_shield_block",
                                {"name": kart.name, "cause": "oleo"}))
@@ -1593,7 +2690,8 @@ class Race:
 
     # -- passo principal ------------------------------------------------------
 
-    def update(self, dt, steer=0.0, accelerate=False, brake=False, use_item=False):
+    def update(self, dt, steer=0.0, accelerate=False, brake=False,
+               use_item=False, drift=False):
         """Avança a corrida e retorna a lista de eventos deste passo."""
         events = []
         if dt <= 0 or self.state == "finished":
@@ -1618,16 +2716,25 @@ class Race:
         player = self.player
         previous_distance = player.distance
         self._pools = _age_pools(self._pools, dt)
+        everyone_now = [player] + self.opponents
+        for kart, code, data in _update_slipstream(everyone_now, dt):
+            if kart is player:
+                events.append((code, data))
 
         if use_item:
-            used = _use_item(player, self._pools, owner=player.name)
+            used = _use_item(
+                player, self._pools, owner=player.name,
+                karts=everyone_now, projectiles=self._projectiles,
+                uid_counters=(self._projectile_uids,
+                              self._oil_uids))
             if used:
                 events.append(used)
 
         events.extend(step_kart(player, self.track, dt, steer, accelerate,
-                                brake, difficulty=self.difficulty))
+                                brake, difficulty=self.difficulty,
+                                drift=drift))
 
-        # Caixa de item (400 m e depois a cada 1400 m), se o jogador
+        # Caixa de item (400 m e depois a cada 700 m), se o jogador
         # estiver sem item, com pesos conforme a posição dele. A chamada
         # é incondicional para registrar a caixa mesmo com item.
         if _crossed_item_box(player, previous_distance, player.distance) \
@@ -1642,6 +2749,20 @@ class Race:
 
         for kart, ai in zip(self.opponents, self._ai):
             self._step_opponent(kart, ai, dt, events)
+
+        # Cascos em voo: traduz para eventos do jogador/oponentes.
+        owners = {kart.name: kart for kart in everyone_now}
+        for kart, code, data in _step_projectiles(
+                self._projectiles, everyone_now, owners, dt,
+                track=self.track):
+            if kart is player:
+                events.append((code, data))
+            elif code == "spin":
+                events.append(("opponent_spin",
+                               {"name": kart.name, "cause": "casco"}))
+            elif code == "shield_block":
+                events.append(("opponent_shield_block",
+                               {"name": kart.name, "cause": "casco"}))
 
         # Colisões jogador x oponente, com tempo de espera entre repetições.
         # Penalidade simétrica; escudo protege também da colisão.
@@ -1752,12 +2873,12 @@ class Race:
                 }))
         # Óleo à frente no caminho: antecedência e lado para desviar.
         for pool in self._pools:
-            if pool.owner == player.name or id(pool) in self._oil_warned:
+            if pool.owner == player.name or pool.uid in self._oil_warned:
                 continue
             ahead = pool.distance - player.distance
             if 0.0 < ahead <= 90.0 and abs(pool.lateral
                                            - player.lateral) <= 0.5:
-                self._oil_warned.add(id(pool))
+                self._oil_warned.add(pool.uid)
                 rel = pool.lateral - player.lateral
                 events.append(("oil_ahead", {
                     "distance": ahead, "lateral": pool.lateral,
@@ -1846,6 +2967,10 @@ class OnlineRace:
         self._countdown = _Countdown()
         self.state = "waiting"  # "waiting" | "countdown" | "racing" | "finished"
         self._pools = []
+        self._projectiles = []  # cascos em voo (Etapa 5A)
+        # Correção 9: contadores de uid desta sala/corrida.
+        self._projectile_uids = itertools.count(1)
+        self._oil_uids = itertools.count(1)
         self._warned = {}  # player_id -> conjunto de segmentos avisados
         self._brake_warned = {}  # player_id -> {(volta, segmento)}
         self._last_position_event = {}  # player_id -> tempo da última emissão
@@ -1893,6 +3018,11 @@ class OnlineRace:
         """(Re)inicia a corrida: zera os karts e começa a contagem regressiva."""
         self.time = 0.0
         self._pools = []
+        self._projectiles = []
+        # Revanche = corrida nova: uids recomeçam em 1 (escopo
+        # da corrida; cliente reseta a fusão no start).
+        self._projectile_uids = itertools.count(1)
+        self._oil_uids = itertools.count(1)
         self._collision_cooldowns = {}
         for index, (player_id, kart) in enumerate(self.players.items()):
             kart.distance = 0.0
@@ -1900,6 +3030,13 @@ class OnlineRace:
             kart.speed = 0.0
             kart.item = None
             kart.shield_time = kart.boost_time = kart.spin_time = 0.0
+            kart.boost_factor = _BOOST_FACTOR
+            kart.grip_time = kart.slow_time = 0.0
+            kart.drift_charge = 0.0
+            kart.drift_tier = 0
+            kart.drifting = False
+            kart.slipstream_time = 0.0
+            kart.slipstream_factor = 1.0
             kart.slide = 0.0
             kart.finished = False
             kart.finish_time = None
@@ -1907,6 +3044,14 @@ class OnlineRace:
             kart._was_offroad = False
             kart._was_sliding = False
             kart._item_box_index = 0
+            kart.boost_source = ""
+            kart.drift_cooldown = 0.0
+            kart._drift_cooldown = 0.0
+            kart._drift_curve_locked = False
+            kart._drift_curve_entered = False
+            kart._slip_burst_done = False
+            kart._slip_announced = False
+            kart._slip_cooldown = 0.0
             self._warned[player_id] = set()
             self._brake_warned[player_id] = set()
             self._last_position_event[player_id] = -_POSITION_EVENT_INTERVAL
@@ -1924,7 +3069,8 @@ class OnlineRace:
         """Avança a corrida com as entradas dos jogadores.
 
         ``inputs`` mapeia player_id para um dicionário com ``steer``,
-        ``accelerate``, ``brake`` e ``use_item``. Retorna um dicionário de
+        ``accelerate``, ``brake``, ``use_item`` e ``drift`` (opcional,
+        Etapa 5A; cliente antigo sem o campo simplesmente não drifta). Retorna um dicionário de
         eventos por jogador, com os eventos globais em ``"_global"`` quando
         houver algum.
 
@@ -1980,6 +3126,10 @@ class OnlineRace:
         self.time += dt
         self._pools = _age_pools(self._pools, dt)
         previous = {pid: kart.distance for pid, kart in self.players.items()}
+        id_by_kart = {id(kart): pid for pid, kart in self.players.items()}
+        for kart, code, data in _update_slipstream(
+                list(self.players.values()), dt):
+            result[id_by_kart[id(kart)]].append((code, data))
 
         for player_id, kart in self.players.items():
             if kart.finished:
@@ -1987,15 +3137,36 @@ class OnlineRace:
                 continue
             command = inputs.get(player_id) or {}
             if command.get("use_item"):
-                used = _use_item(kart, self._pools, owner=player_id)
+                used = _use_item(
+                    kart, self._pools, owner=player_id,
+                    karts=list(self.players.values()),
+                    projectiles=self._projectiles,
+                    kart_ids={id(k): pid
+                              for pid, k in self.players.items()},
+                    uid_counters=(self._projectile_uids,
+                                  self._oil_uids))
                 if used:
                     result[player_id].append(used)
+                    if used[1]["item"] == "raio":
+                        # Roteamento por ID, nunca por nome: duas
+                        # "Ana" na sala não recebem o raio uma da
+                        # outra (defeito do re-julgamento).
+                        for pid in used[1].get("affected_ids", []):
+                            if pid in result:
+                                result[pid].append(
+                                    ("raio_hit", {"name": kart.name}))
+                        for pid in used[1].get("blocked_ids", []):
+                            if pid in result:
+                                result[pid].append(("shield_block", {
+                                    "name": self.players[pid].name,
+                                    "cause": "raio"}))
             result[player_id].extend(step_kart(
                 kart, self.track, dt,
                 steer=command.get("steer", 0.0),
                 accelerate=bool(command.get("accelerate", False)),
                 brake=bool(command.get("brake", False)),
                 difficulty=self.difficulty,
+                drift=bool(command.get("drift", False)),
             ))
             if _crossed_item_box(kart, previous[player_id], kart.distance) \
                     and kart.item is None:
@@ -2030,6 +3201,11 @@ class OnlineRace:
                         "urgency": max(0.0, min(
                             1.0, (kart.speed - safe) / max(1.0, safe))),
                     }))
+
+        for kart, code, data in _step_projectiles(
+                self._projectiles, list(self.players.values()),
+                dict(self.players), dt, track=self.track):
+            result[id_by_kart[id(kart)]].append((code, data))
 
         # Colisões entre jogadores, com tempo de espera por par.
         ids = list(self.players)
@@ -2105,6 +3281,21 @@ class OnlineRace:
             "lap": _lap_of(kart, self.track, self.laps),
             "position": positions[player_id],
             "item": kart.item,
+            "shield_time": kart.shield_time,
+            "boost_time": kart.boost_time,
+            "boost_factor": kart.boost_factor,
+            "boost_source": kart.boost_source,
+            "spin_time": kart.spin_time,
+            "grip_time": kart.grip_time,
+            "slow_time": kart.slow_time,
+            "drifting": kart.drifting,
+            "drift_charge": kart.drift_charge,
+            "drift_tier": kart.drift_tier,
+            "drift_cooldown": kart.drift_cooldown,
+            "slipstream": kart.slipstream_factor > 1.02,
+            "slipstream_factor": kart.slipstream_factor,
+            "slipstream_time": kart.slipstream_time,
+            "slide": kart.slide,
             "finished": kart.finished,
         } for player_id, kart in self.players.items()]
         players.sort(key=lambda p: p["position"])
@@ -2114,4 +3305,16 @@ class OnlineRace:
             "time": self.time,
             "difficulty": self.difficulty,
             "players": players,
+            "pools": [{"id": getattr(pool, "uid", 0),
+                       "distance": pool.distance,
+                       "lateral": pool.lateral,
+                       "owner": pool.owner}
+                      for pool in self._pools],
+            "projectiles": [{"id": getattr(proj, "uid", 0),
+                             "projectile_id": getattr(proj, "uid", 0),
+                             "distance": proj.distance,
+                             "lateral": proj.lateral,
+                             "speed": proj.speed,
+                             "owner": proj.owner}
+                            for proj in self._projectiles],
         }

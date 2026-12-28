@@ -82,6 +82,19 @@ try:  # Paleta/temas oficiais; sem art.py, valem os fallbacks abaixo.
 except Exception:  # pragma: no cover - art.py ausente/quebrado
     _art = None
 
+try:  # Modelo do casco voando (Etapa 5A); sem models3d, não desenha.
+    from .models3d import build_item as _build_item_model
+    from .models3d import to_render3d_mesh as _to_render3d_mesh
+except Exception:  # pragma: no cover
+    _build_item_model = None
+    _to_render3d_mesh = None
+
+try:  # Lateral física da caixa (fonte única: race.py).
+    from .race import item_box_lateral as _item_box_lateral
+except Exception:  # pragma: no cover
+    def _item_box_lateral(index):
+        return (0.0, -0.55, 0.55, -0.3, 0.3)[(max(1, index) - 1) % 5]
+
 __all__ = [
     "Mesh",
     "Face",
@@ -260,9 +273,13 @@ def _clamp(value, low, high):
 
 
 def _finite(value, default=0.0):
+    # Correção 5 da 5A: inteiro gigante (10**400) levantava
+    # OverflowError aqui e desligava o 3D pelo resto da sessão.
+    if isinstance(value, bool):
+        return default
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return number if math.isfinite(number) else default
 
@@ -2051,13 +2068,21 @@ def write_obj(mesh, path, name=None):
 # Geometria da pista: elevação derivada + linha central 3D
 # ---------------------------------------------------------------------------
 
+# Correção 7 da 5A: teto físico de segmentos crus (pistas reais
+# têm dezenas); lista hostil de milhões não vira loop/memória
+# sem fim no fallback de render.
+_MAX_TRACK_SEGMENTS = 512
+
+
 class _TrackAdapter:
     """Pista mínima a partir de segmentos crus (fallback sem track.py)."""
 
     def __init__(self, name="Pista", segments=None):
-        self.name = name
+        self.name = str(name)[:120] if isinstance(name, str) else "Pista"
         self.segments = []
-        for seg in segments or [(1000.0, 0.0)]:
+        if not isinstance(segments, (list, tuple)) or not segments:
+            segments = [(1000.0, 0.0)]
+        for seg in segments[:_MAX_TRACK_SEGMENTS]:
             if isinstance(seg, dict):
                 length = _finite(seg.get("length"), 100.0)
                 curve = _finite(seg.get("curve"), 0.0)
@@ -2066,7 +2091,8 @@ class _TrackAdapter:
             else:
                 length = _finite(getattr(seg, "length", 100.0), 100.0)
                 curve = _finite(getattr(seg, "curve", 0.0), 0.0)
-            self.segments.append((max(1.0, length), _clamp(curve, -1, 1)))
+            self.segments.append((max(1.0, min(1e6, length)),
+                                  _clamp(curve, -1, 1)))
         self.lap_length = sum(length for length, _ in self.segments)
 
     def curve_at(self, distance):
@@ -2085,11 +2111,16 @@ def _as_track(track):
             and _finite(getattr(track, "lap_length", 0)) > 0:
         return track
     if isinstance(track, dict):
-        return _TrackAdapter(str(track.get("name") or "Pista"),
-                             track.get("segments"))
+        raw_name = track.get("name")
+        return _TrackAdapter(
+            raw_name[:120] if isinstance(raw_name, str) and raw_name
+            else "Pista", track.get("segments"))
     segments = getattr(track, "segments", None)
     if segments:
-        return _TrackAdapter(str(getattr(track, "name", "Pista")), segments)
+        raw_name = getattr(track, "name", "Pista")
+        return _TrackAdapter(
+            raw_name[:120] if isinstance(raw_name, str) and raw_name
+            else "Pista", segments)
     return _TrackAdapter("Pista reta", [(1200.0, 0.0)])
 
 
@@ -2099,7 +2130,8 @@ _SEED_CACHE = {}
 def _track_seed(track):
     cache_key = id(track)
     cached = _SEED_CACHE.get(cache_key)
-    name = str(getattr(track, "name", "pista"))
+    raw_name = getattr(track, "name", "pista")
+    name = raw_name[:120] if isinstance(raw_name, str) else "pista"
     lap = _finite(getattr(track, "lap_length", 0.0))
     if cached is not None and cached[0] == name and cached[1] == lap:
         return cached[2]
@@ -2112,10 +2144,14 @@ def _track_seed(track):
 
 def _compute_track_seed(track):
     seed = 2166136261
-    text = str(getattr(track, "name", "pista"))
+    raw_text = getattr(track, "name", "pista")
+    text = raw_text[:120] if isinstance(raw_text, str) else "pista"
     for char in text:
         seed = ((seed ^ ord(char)) * 16777619) & 0xFFFFFFFF
-    for segment in getattr(track, "segments", []) or []:
+    raw_segments = getattr(track, "segments", []) or []
+    if not isinstance(raw_segments, (list, tuple)):
+        raw_segments = []
+    for segment in raw_segments[:_MAX_TRACK_SEGMENTS]:
         length = _finite(getattr(segment, "length", None)
                          if not isinstance(segment, (list, tuple))
                          else segment[0], 0.0)
@@ -2139,13 +2175,17 @@ def _elevation_profile(track):
     chegada emenda sem degrau) e com inclinação máxima limitada para a
     câmera não enjoar. Serra sobe mais, Farol é quase plano.
     """
-    key = (str(getattr(track, "name", "")), round(_finite(
-        getattr(track, "lap_length", 0.0)), 3), _track_seed(track))
+    raw_name = getattr(track, "name", "")
+    key = (raw_name[:120] if isinstance(raw_name, str) else "",
+           round(_finite(getattr(track, "lap_length", 0.0)), 3),
+           _track_seed(track))
     cached = _ELEVATION_CACHE.get(key)
     if cached is not None:
         return cached
-    lap = max(50.0, _finite(getattr(track, "lap_length", 1000.0), 1000.0))
-    name = str(getattr(track, "name", "")).lower()
+    lap = max(50.0, min(1e7, _finite(
+        getattr(track, "lap_length", 1000.0), 1000.0)))
+    raw_name = getattr(track, "name", "")
+    name = raw_name[:120].lower() if isinstance(raw_name, str) else ""
     if "serra" in name or "neblina" in name:
         amplitude, max_grade = 8.5, 0.085
     elif "farol" in name or "mar" in name:
@@ -2153,8 +2193,11 @@ def _elevation_profile(track):
     elif "vale" in name:
         amplitude, max_grade = 5.0, 0.06
     else:
+        raw_segments = getattr(track, "segments", []) or []
+        if not isinstance(raw_segments, (list, tuple)):
+            raw_segments = []
         curves = [abs(_finite(getattr(s, "curve", 0.0)))
-                  for s in getattr(track, "segments", []) or []]
+                  for s in raw_segments[:_MAX_TRACK_SEGMENTS]]
         mean_curve = sum(curves) / len(curves) if curves else 0.3
         amplitude = 2.5 + 7.0 * mean_curve
         max_grade = 0.04 + 0.05 * mean_curve
@@ -2244,12 +2287,23 @@ def _curve_table(track):
     """(volta, [(fim_acumulado, curva), ...]) em cache por pista."""
     key = id(track)
     cached = _CURVE_TABLE_CACHE.get(key)
-    name = str(getattr(track, "name", ""))
-    if cached is not None and cached[0] == name:
+    raw_name = getattr(track, "name", "")
+    name = raw_name[:120] if isinstance(raw_name, str) else ""
+    raw_segments = getattr(track, "segments", []) or []
+    if not isinstance(raw_segments, (list, tuple)):
+        raw_segments = []
+    # Validação além do nome (correção 7): id() reusado por outra
+    # pista com o mesmo nome não serve tabela velha -- volta e
+    # nº de segmentos precisam bater também.
+    lap_hint = _finite(getattr(track, "lap_length", 0.0))
+    seg_count = min(len(raw_segments), _MAX_TRACK_SEGMENTS)
+    if cached is not None and cached[0] == name \
+            and cached[3] == seg_count \
+            and (not lap_hint or abs(cached[1] - lap_hint) < 1.0):
         return cached[1], cached[2]
     table = []
     accumulated = 0.0
-    for segment in getattr(track, "segments", []) or []:
+    for segment in raw_segments[:_MAX_TRACK_SEGMENTS]:
         if isinstance(segment, (list, tuple)):
             length, curve = segment[0], segment[1]
         elif isinstance(segment, dict):
@@ -2257,14 +2311,15 @@ def _curve_table(track):
         else:
             length = getattr(segment, "length", None)
             curve = getattr(segment, "curve", None)
-        accumulated += max(0.001, _finite(length, 100.0))
+        accumulated += max(0.001, min(1e6, _finite(length, 100.0)))
         table.append((accumulated, _clamp(_finite(curve), -1.0, 1.0)))
     if not table:
         table = [(1200.0, 0.0)]
         accumulated = 1200.0
     if len(_CURVE_TABLE_CACHE) > 32:
         _CURVE_TABLE_CACHE.clear()
-    _CURVE_TABLE_CACHE[key] = (name, accumulated, tuple(table))
+    _CURVE_TABLE_CACHE[key] = (name, accumulated, tuple(table),
+                              seg_count)
     return accumulated, tuple(table)
 
 
@@ -2470,25 +2525,185 @@ def _get(obj, key, default=None):
     return getattr(obj, key, default)
 
 
+# Os seis itens da 5A (espelho de race.ITEMS, sem importar race:
+# render3d é apresentação e não depende da física). Item fora desta
+# lista num snapshot (versão nova do servidor, dado corrompido) é
+# normalizado para "sem item guardado" -- correção 3 da 5A: antes
+# ele chegava ao _add_kart, models3d levantava ValueError e o 3D
+# inteiro caía para pseudo-3D pelo resto da sessão.
+_KNOWN_ITEMS = frozenset(
+    ("turbo", "escudo", "oleo", "casco", "recuperacao", "raio"))
+
+
+def _valid_item(raw):
+    # Correção 4 da 5A: isinstance ANTES do ``in`` -- item
+    # não-hashável (["casco"], {"id": "casco"}) levantava
+    # TypeError no frozenset, propagava por _normalize_view
+    # (cuja docstring promete nunca levantar) e desligava o
+    # 3D pelo resto da sessão.
+    item = _get(raw, "item")
+    return item if isinstance(item, str) \
+        and item in _KNOWN_ITEMS else None
+
+
+def _as_list(raw, cap=None):
+    """Lista/tupla de snapshot (cortada em ``cap``), ou [].
+
+    Correção 4 da 5A: players/opponents/pools/projectiles como
+    número/dict/string levantavam TypeError. Correção 6: tetos
+    físicos (32 players/64 pools/64 projéteis) cortados ANTES
+    de iterar -- snapshot hostil não vira frame quadrático.
+    """
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return list(raw[:cap]) if cap is not None else list(raw)
+
+
+def _safe_int(value, default=None, lo=None, hi=None):
+    if isinstance(value, bool) or value is None:
+        return default
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float) and math.isfinite(value):
+        number = int(value)
+    elif isinstance(value, str):
+        try:
+            number = int(value.strip()[:24])
+        except ValueError:
+            return default
+    else:
+        return default
+    if lo is not None:
+        number = max(lo, number)
+    if hi is not None:
+        number = min(hi, number)
+    return number
+
+
 def _kart_entry(raw, index, is_player=False):
-    shield = _finite(_get(raw, "shield", _get(raw, "shield_time", 0.0)))
-    boost = _finite(_get(raw, "boost", _get(raw, "boost_time", 0.0)))
-    spin = _finite(_get(raw, "spin", _get(raw, "spin_time", 0.0)))
+    # Correção 6: estados/distância em faixas físicas -- 1e308
+    # não vira coordenada nem tempo de efeito no render.
+    shield = _clamp(_finite(_get(raw, "shield",
+                                 _get(raw, "shield_time", 0.0))),
+                    0.0, 10.0)
+    boost = _clamp(_finite(_get(raw, "boost",
+                                _get(raw, "boost_time", 0.0))),
+                   0.0, 10.0)
+    spin = _clamp(_finite(_get(raw, "spin",
+                               _get(raw, "spin_time", 0.0))),
+                  0.0, 5.0)
     color_index = _get(raw, "color_index")
-    if not isinstance(color_index, int) or isinstance(color_index, bool):
+    if not isinstance(color_index, int) \
+            or isinstance(color_index, bool) \
+            or not 0 <= color_index <= 99:
         color_index = 0 if is_player else index + 1
+    # Correção 4 da 5A: nome/posição/boost_source de tipo errado
+    # (lista/dict de snapshot corrompido) não podem virar texto
+    # "['x']" nem quebrar o int(position) da grade da largada.
+    raw_name = _get(raw, "name")
+    name = raw_name.strip()[:40] if isinstance(raw_name, str) \
+        and raw_name.strip() \
+        else ("Você" if is_player else "Piloto")
+    raw_position = _get(raw, "position")
+    position = raw_position if isinstance(raw_position, int) \
+        and not isinstance(raw_position, bool) \
+        and 1 <= raw_position <= 99 else None
+    raw_source = _get(raw, "boost_source")
     return {
-        "name": str(_get(raw, "name") or ("Você" if is_player else "Piloto")),
-        "distance": _finite(_get(raw, "distance", 0.0)),
+        "name": name,
+        "distance": _clamp(_finite(_get(raw, "distance", 0.0)),
+                           -1000.0, 100000.0),
         "lateral": _clamp(_finite(_get(raw, "lateral", 0.0)), -1.6, 1.6),
         "speed": _clamp(_finite(_get(raw, "speed", 0.0)), -20.0, 80.0),
         "color_index": color_index,
         "shield": shield, "boost": boost, "spin": spin,
-        "item": _get(raw, "item"),
+        "grip": _clamp(_finite(_get(raw, "grip",
+                                    _get(raw, "grip_time", 0.0))),
+                       0.0, 10.0),
+        "slow": _clamp(_finite(_get(raw, "slow",
+                                    _get(raw, "slow_time", 0.0))),
+                       0.0, 10.0),
+        "drifting": bool(_get(raw, "drifting", False)),
+        "drift_tier": max(0, min(2, int(_finite(
+            _get(raw, "drift_tier", 0.0))))),
+        "slipstream": bool(_get(raw, "slipstream", False)),
+        "boost_source": raw_source.strip()[:24]
+        if isinstance(raw_source, str)
+        and raw_source.strip() in ("turbo", "drift", "vacuo",
+                                   "recuperacao") else "",
+        "item": _valid_item(raw),
         "finished": bool(_get(raw, "finished", False)),
         "is_player": is_player,
-        "position": _get(raw, "position"),
+        "position": position,
     }
+
+
+def _valid_rect(raw):
+    """Retângulo (x, y, w, h) finito, positivo e em tela, ou None.
+
+    Correção 6: dimensões clampadas a uma tela plausível
+    (<= 4096) e origem a [-4096, 8192] -- rect de 1e308 não
+    vira zona anti-sobreposição infinita nem quebra o desenho.
+    """
+    try:
+        values = list(raw)[:4]
+        if len(values) < 4:
+            return None
+        x, y, w, h = (float(v) for v in values)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)) or w <= 0 or h <= 0:
+        return None
+    return (_clamp(x, -4096.0, 8192.0), _clamp(y, -4096.0, 8192.0),
+            min(w, 4096.0), min(h, 4096.0))
+
+
+# Espelho das medidas do painel de item do game.py (correção 3 da
+# 5A): a zona anti-sobreposição de nomes deriva do tamanho real do
+# painel/escala. Teste confere que estes valores batem com os do
+# Game, para o espelho não apodrecer em silêncio.
+_HUD_PANEL_W = 308
+_HUD_HEADER_H = 100
+_HUD_STATUS_ROW_H = 26
+_HUD_DRIFT_BAR_H = 20
+
+
+def _hud_panel_zone(width, height, player, hud_panel_rect=None,
+                    hud_scale=1.0):
+    """Zona (x, y, w, h) do painel de item p/ nomes não invadirem.
+
+    Com o retângulo real vindo do game.py (escala, fonte grande e
+    histerese já aplicados), usa ele (reescalado de 1024x720 para a
+    superfície). Sem ele, deriva dos estados do jogador e da
+    escala: cabeçalho + linhas de status (2 colunas) + linha da
+    barra. Antes a zona era fixa em 284x124 -- menor que o painel
+    real de 308-446x198-287, e nome podia desenhar por cima dele.
+    """
+    width = max(1.0, min(8192.0, _finite(width, 1024.0)))
+    height = max(1.0, min(8192.0, _finite(height, 720.0)))
+    zx, zy = width / 1024.0, height / 720.0
+    if hud_panel_rect is not None:
+        x, y, w, h = hud_panel_rect
+        # Zona nunca maior que a tela nem fora dela por completo.
+        return (_clamp(x * zx, -width, width),
+                _clamp(y * zy, -height, height),
+                min(w * zx, width), min(h * zy, height))
+    status = sum(1 for key in ("shield", "boost", "grip", "slow")
+                 if (player or {}).get(key, 0) > 0)
+    status += 1 if (player or {}).get("slipstream") else 0
+    drifting = bool((player or {}).get("drifting")
+                    or (player or {}).get("drift_tier", 0) > 0)
+    status += 1 if drifting else 0
+    if not (player or {}).get("item") and not status:
+        # Sem painel visível: zona mínima do canto (chip antigo).
+        return (width - 284 * zx, 0, 284 * zx, 124 * zy)
+    rows = (status + 1) // 2
+    scale = max(1.0, min(1.45, float(hud_scale or 1.0)))
+    panel_w = _HUD_PANEL_W * scale
+    panel_h = (_HUD_HEADER_H + rows * _HUD_STATUS_ROW_H
+               + (_HUD_DRIFT_BAR_H if drifting else 0)) * scale
+    return ((1024 - 16 - panel_w) * zx, 20 * zy,
+            panel_w * zx, panel_h * zy)
 
 
 def _normalize_view(view, race, track, track_index, player_id):
@@ -2508,14 +2723,17 @@ def _normalize_view(view, race, track, track_index, player_id):
     player = None
     opponents = []
     pools = []
+    raw_projectiles = _as_list(_get(source, "_projectiles")
+                               or _get(source, "projectiles"), 64)
     if _get(source, "player") is not None:  # objeto Race de race.py
         player = _kart_entry(_get(source, "player"), 0, is_player=True)
-        opponents = [_kart_entry(o, i) for i, o in
-                     enumerate(_get(source, "opponents") or [])]
-        raw_pools = (_get(source, "_pools") or _get(source, "pools")
-                     or _get(source, "oil_pools") or [])
+        opponents = [_kart_entry(o, i) for i, o in enumerate(
+            _as_list(_get(source, "opponents"), 31))]
+        raw_pools = _as_list(_get(source, "_pools")
+                             or _get(source, "pools")
+                             or _get(source, "oil_pools"), 64)
     elif _get(source, "players") is not None:  # snapshot online
-        players = list(_get(source, "players") or [])
+        players = _as_list(_get(source, "players"), 32)
         me = None
         for entry in players:
             if player_id is not None and _get(entry, "id") == player_id:
@@ -2527,18 +2745,19 @@ def _normalize_view(view, race, track, track_index, player_id):
             fallback = True
         if me is not None:
             player = _kart_entry(me, 0, is_player=True)
-            opponents = [_kart_entry(p, i) for i, p in enumerate(players)
-                         if p is not me]
-        raw_pools = (_get(source, "oil_pools") or _get(source, "pools")
-                     or _get(source, "oil") or [])
+            opponents = [_kart_entry(p, i) for i, p in
+                         enumerate(players) if p is not me][:31]
+        raw_pools = _as_list(_get(source, "oil_pools")
+                             or _get(source, "pools")
+                             or _get(source, "oil"), 64)
     else:  # dict de Game._race_view() (ou vazio)
         if _get(source, "distance") is None and view is not None \
                 and race is None:
             fallback = True
         player = _kart_entry(source, 0, is_player=True)
-        opponents = [_kart_entry(o, i) for i, o in
-                     enumerate(_get(source, "opponents") or [])]
-        raw_pools = _get(source, "pools") or []
+        opponents = [_kart_entry(o, i) for i, o in enumerate(
+            _as_list(_get(source, "opponents"), 31))]
+        raw_pools = _as_list(_get(source, "pools"), 64)
     if player is None:
         player = _kart_entry({}, 0, is_player=True)
         fallback = True
@@ -2549,8 +2768,12 @@ def _normalize_view(view, race, track, track_index, player_id):
     for rank, kart in enumerate(ranked, 1):
         if not kart.get("position"):
             kart["position"] = rank
-    race_state = str(_get(source, "race_state")
-                     or _get(source, "state") or "racing")
+    raw_state = _get(source, "race_state") or _get(source, "state")
+    race_state = raw_state.strip()[:24] \
+        if isinstance(raw_state, str) else "racing"
+    if race_state not in ("countdown", "racing", "running",
+                          "finished", "lobby"):
+        race_state = "racing"
     if race_state == "countdown" and opponents and all(
             abs(k["distance"] - player["distance"]) < 0.01
             for k in opponents):
@@ -2567,20 +2790,34 @@ def _normalize_view(view, race, track, track_index, player_id):
         for kart in opponents:
             kart["distance"] = player["distance"] + (
                 _slot(int(kart.get("position") or 1) - 1) - player_slot)
-    for pool in raw_pools or []:
-        pools.append({"distance": _finite(_get(pool, "distance", 0.0)),
-                      "lateral": _clamp(
-                          _finite(_get(pool, "lateral", 0.0)), -1.6, 1.6)})
+    for pool in raw_pools:
+        pools.append({
+            "distance": _clamp(_finite(_get(pool, "distance", 0.0)),
+                               -1000.0, 100000.0),
+            "lateral": _clamp(
+                _finite(_get(pool, "lateral", 0.0)), -1.6, 1.6)})
+    projectiles = [{
+        "distance": _clamp(_finite(_get(proj, "distance", 0.0)),
+                           -1000.0, 100000.0),
+        "lateral": _clamp(_finite(_get(proj, "lateral", 0.0)),
+                          -1.6, 1.6),
+    } for proj in raw_projectiles]
     return {
         "track": resolved_track,
-        "track_index": track_index,
+        "track_index": _safe_int(track_index, 0, lo=0, hi=99),
         "player": player,
         "opponents": opponents,
         "pools": pools,
-        "time": _finite(_get(source, "time", 0.0)),
-        "countdown": _get(source, "countdown"),
+        "projectiles": projectiles,
+        "time": _clamp(_finite(_get(source, "time", 0.0)),
+                       0.0, 100000.0),
+        "countdown": _safe_int(_get(source, "countdown"), None,
+                               lo=0, hi=99),
         "race_state": race_state,
         "fallback": fallback,
+        "hud_panel_rect": _valid_rect(_get(source, "hud_panel_rect")),
+        "hud_scale": _clamp(_finite(_get(source, "hud_scale", 1.0)),
+                            1.0, 1.45),
     }
 
 
@@ -3149,6 +3386,39 @@ class Renderer3D:
         return self._mesh(
             ("wheel", round(radius, 2), accent, lod),
             lambda: build_wheel_mesh(radius, width, accent, lod=lod))
+
+    def _item_mesh(self, item, lod):
+        """Malha de item CONVERTIDA p/ o formato do render (cacheada).
+
+        Correção 2 da 5A (bloqueante): ``models3d.Mesh.faces`` são
+        tuplas ``(i, j, k)`` com cores à parte, e o batch espera
+        ``Face(indices, color, material)`` -- passar a peça crua
+        levantava ``AttributeError`` no primeiro casco em voo e
+        derrubava o 3D para o pseudo-3D pelo resto da sessão (o
+        item guardado sumia em silêncio num ``except: pass``). A
+        ponte é ``models3d.to_render3d_mesh``, aplicada uma vez
+        por (item, LOD) e cacheada em ``_mesh``.
+        """
+        return self._mesh(
+            f"item-{item}-{lod}",
+            lambda: _to_render3d_mesh(
+                _build_item_model(item, lod=lod).parts["item"],
+                name=f"item-{item}", material="item"))
+
+    @staticmethod
+    def _item_lod_for_distance(rel_distance):
+        """LOD do casco em voo pelo tamanho projetado.
+
+        LOD0 só perto (<15 m, objeto grande na tela); 15-40 m
+        LOD1; além, LOD2. Antes o limiar era 35 m: um objeto de
+        ~20 px pagava 960 faces processadas.
+        """
+        dist = abs(float(rel_distance))
+        if dist < 15.0:
+            return 0
+        if dist < 40.0:
+            return 1
+        return 2
 
     def _scenery_mesh(self, kind, detail, direction=1):
         return self._mesh(
@@ -4371,13 +4641,13 @@ class Renderer3D:
 
     def _add_item_boxes(self, batch, centerline, now, reduce_motion,
                         quality=None):
-        """Caixas de item nas posições reais da física (400 + 800k m)."""
+        """Caixas de item nas posições reais da física (400 + 700k m)."""
         player_distance = centerline.center_distance
         draw_distance = centerline.offsets[-1]
         first = 400.0
         if player_distance > first:
-            first += 800.0 * math.ceil((player_distance - 12.0 - first)
-                                       / 800.0)
+            first += 700.0 * math.ceil((player_distance - 12.0 - first)
+                                       / 700.0)
         mesh_detail = self._mesh("item-box", build_item_box_mesh)
         mesh_far = self._mesh("item-box-far",
                               lambda: build_item_box_mesh(detail=False))
@@ -4387,7 +4657,13 @@ class Renderer3D:
             rel = box_distance - player_distance
             if rel > -12.0:
                 frame = centerline.frame_at(rel)
-                for lateral in (-0.55, 0.0, 0.55):
+                # Correção 5A: UMA caixa, na lateral REAL da
+                # física (antes fileira visual de 3 para caixa
+                # física de lateral único: passar a 0,9 via a
+                # fileira e não pegava nada).
+                box_index = 1 + int(round((box_distance - 400.0)
+                                          / 700.0))
+                for lateral in (_item_box_lateral(box_index),):
                     # v23 (juiz 93/100): caixa inclinada p/ a
                     # camera (pitch 0,38) — com camera baixa o
                     # topo do cubo sumia em faixa fina; inclinada,
@@ -4441,8 +4717,38 @@ class Renderer3D:
                                    matrix, translation,
                                    depth_bias=-0.2)
                     centers.append(origin)
-            box_distance += 800.0
+            box_distance += 700.0
         return centers
+
+    def _add_projectiles(self, batch, centerline, projectiles,
+                         player_distance, now=0.0, reduce_motion=False):
+        """Cascos voando: modelo com volume, girando, LOD projetado.
+
+        LOD0 só a <15 m, LOD1 a 15-40 m, LOD2 além (faces da peça
+        "item": 380/222/108). A rotação (roll contínuo) torna o
+        volume legível em cena. Retorna a lista de LODs desenhados
+        (medição/teste de orçamento por cena).
+        """
+        drawn = []
+        if not projectiles or _build_item_model is None:
+            return drawn
+        for proj in projectiles:
+            rel = proj["distance"] - player_distance
+            if rel < -10.0 or rel > centerline.offsets[-1]:
+                continue
+            frame = centerline.frame_at(rel)
+            origin = frame.point(proj["lateral"] * ROAD_HALF_WIDTH,
+                                 0.45)
+            roll = 0.0 if reduce_motion else \
+                (now * 9.0 + proj["distance"] * 0.35) % math.tau
+            basis = _basis_from_rotation(frame, roll=roll, scale=1.4)
+            matrix, translation = _instance_matrix(
+                batch.camera, *basis, origin)
+            lod = self._item_lod_for_distance(rel)
+            batch.add_mesh(self._item_mesh("casco", lod),
+                           matrix, translation, depth_bias=-0.2)
+            drawn.append(lod)
+        return drawn
 
     def _add_oil(self, batch, centerline, pools, player_distance,
                  high_contrast=False):
@@ -4619,13 +4925,93 @@ class Renderer3D:
                     batch.add_mesh(flame_mesh, matrix, translation,
                                    cull=False, emissive=True,
                                    depth_bias=-0.9)
+        # Item guardado + estados ativos em cena (correção 5A:
+        # recuperação/raio não tinham modelo e o item guardado
+        # não aparecia no kart). Forma + cor, sempre com par
+        # sonoro/falado no cliente; cor nunca é o único código.
+        states = []
+        if kart.get("item") and _build_item_model is not None \
+                and abs(rel) < 60.0:
+            # Sem except: a malha convertida (cacheada) ou desenha
+            # ou o erro aparece -- item guardado sumindo em
+            # silêncio foi o defeito bloqueante da correção 2.
+            # LOD2 sempre: peça pequena (escala 0,62), <= 140 faces
+            # em qualquer um dos seis itens.
+            item_mesh = self._item_mesh(kart["item"], 2)
+            spin = 0.0 if reduce_motion else now * 2.2
+            held_origin = _add(origin, _add(
+                _scale(up, 1.55), _scale(forward, -0.9)))
+            held_basis = _basis_from_rotation(
+                frame, yaw=yaw + spin, scale=0.62)
+            matrix, translation = _instance_matrix(
+                batch.camera, *held_basis, held_origin)
+            batch.add_mesh(item_mesh, matrix, translation,
+                           depth_bias=-0.9)
+            states.append(f"item:{kart['item']}")
+        def ring(radius, color, height=0.06):
+            # Anel DE VERDADE (anular): 16 quads entre o raio
+            # externo e 0,74x dele, com o centro vazado -- antes
+            # era um disco preenchido emissivo chamado de anel.
+            inner = radius * 0.74
+            for step in range(16):
+                a0 = step / 16 * math.tau
+                a1 = (step + 1) / 16 * math.tau
+                points = [
+                    frame.point(lateral_m + math.cos(a0) * radius,
+                                ground + height,
+                                math.sin(a0) * radius * 1.25),
+                    frame.point(lateral_m + math.cos(a1) * radius,
+                                ground + height,
+                                math.sin(a1) * radius * 1.25),
+                    frame.point(lateral_m + math.cos(a1) * inner,
+                                ground + height,
+                                math.sin(a1) * inner * 1.25),
+                    frame.point(lateral_m + math.cos(a0) * inner,
+                                ground + height,
+                                math.sin(a0) * inner * 1.25),
+                ]
+                batch.add_world_polygon(points, color, emissive=True,
+                                        depth_bias=-0.88)
+        if kart.get("grip", 0.0) > 0:
+            ring(1.55, (80, 255, 150))  # recuperação: anel verde
+            states.append("recuperacao")
+        if kart.get("slow", 0.0) > 0:
+            # Raio ativo: zigue-zague amarelo sobre o kart.
+            bolt = [(0.18, 2.15), (-0.22, 1.72), (0.02, 1.72),
+                    (-0.18, 1.30), (0.30, 1.78), (0.06, 1.78)]
+            points = [_add(origin, _add(_scale(right, bx),
+                                         _scale(up, by)))
+                      for bx, by in bolt]
+            batch.add_world_polygon(points, (250, 210, 40),
+                                    emissive=True, depth_bias=-0.92)
+            states.append("raio")
+        if kart.get("slipstream"):
+            ring(1.75, (120, 210, 255))  # vácuo: anel ciano largo
+            states.append("vacuo")
+        if kart.get("drifting"):
+            # Drift: faíscas laranja nas laterais traseiras.
+            for side in (-1, 1):
+                points = [_add(origin, _add(
+                    _scale(right, side * 0.95),
+                    _add(_scale(up, 0.18),
+                         _scale(forward, -1.1 - 0.35 * i))))
+                    for i in range(3)]
+                points.append(_add(origin, _add(
+                    _scale(right, side * 1.15),
+                    _add(_scale(up, 0.30),
+                         _scale(forward, -1.45)))))
+                batch.add_world_polygon(points, (255, 160, 40),
+                                        emissive=True,
+                                        depth_bias=-0.9)
+            states.append("drift")
         return {"frame": frame, "origin": origin, "rel": rel,
-                "kart": kart, "lod": lod}
+                "kart": kart, "lod": lod, "states": states}
 
     # -- sobreposições 2D (nomes, escudo, marcador) ------------------------------
     def _draw_overlays(self, pygame, surface, camera, placed_karts,
                        item_centers, quality, show_names, now,
-                       reduce_motion, race_state="racing"):
+                       reduce_motion, race_state="racing",
+                       hud_panel_rect=None, hud_scale=1.0):
         """Sobreposições 2D ancoradas: "?" da caixa, escudo centrado,
         marcador colado no capacete e no máximo 3-4 nomes próximos,
         sem sobreposição. Retorna info p/ estatísticas/testes."""
@@ -4690,9 +5076,13 @@ class Renderer3D:
             zx, zy = width / 1024.0, height / 720.0
             # Etapa 4C: zonas do HUD limpo (chip posicao, item,
             # classificacao e velocimetro nos cantos).
+            player_entry = next(
+                (p["kart"] for p in placed_karts
+                 if p["kart"]["is_player"]), {})
             hud_zones = [pygame.Rect(0, 0, 296 * zx, 124 * zy),
-                         pygame.Rect(width - 284 * zx, 0,
-                                     284 * zx, 124 * zy),
+                         pygame.Rect(*_hud_panel_zone(
+                             width, height, player_entry,
+                             hud_panel_rect, hud_scale)),
                          pygame.Rect(0, height - 144 * zy,
                                      268 * zx, 144 * zy),
                          pygame.Rect(width - 332 * zx,
@@ -4964,6 +5354,10 @@ class Renderer3D:
                                             reduce_motion, quality_cfg)
         self._add_oil(batch, centerline, state["pools"],
                       player["distance"], high_contrast)
+        self._add_projectiles(batch, centerline,
+                              state.get("projectiles") or [],
+                              player["distance"], now=now,
+                              reduce_motion=reduce_motion)
         placed_karts = []
         # Oponentes visíveis (perto demais, no máximo 5, sem parede de
         # karts tapando a pista na largada — mesma regra do pseudo-3D).
@@ -5003,7 +5397,9 @@ class Renderer3D:
         overlay_info = self._draw_overlays(
             pygame, screen, camera, placed_karts, item_centers,
             quality_cfg, show_names, now, reduce_motion,
-            race_state=state.get("race_state", "racing"))
+            race_state=state.get("race_state", "racing"),
+            hud_panel_rect=state.get("hud_panel_rect"),
+            hud_scale=state.get("hud_scale", 1.0))
 
         frame_ms = (_time.perf_counter() - frame_started) * 1000.0
         if requested == "auto":

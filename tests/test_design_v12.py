@@ -195,7 +195,8 @@ class GameplayIntegrationV12Test(unittest.TestCase):
         class FakeRace:
             player = None
 
-            def update(self, dt, steer, accelerate, brake, use_item):
+            def update(self, dt, steer, accelerate, brake, use_item,
+                       drift=False):
                 calls.append((dt, use_item))
                 return []
 
@@ -203,7 +204,7 @@ class GameplayIntegrationV12Test(unittest.TestCase):
         self.game.race = FakeRace()
         self.game._race_accumulator = 0.0
         self.game._update_positional_audio = lambda: None
-        self.game._read_driving_input = lambda: (0.0, True, False, True)
+        self.game._read_driving_input = lambda: (0.0, True, False, True, False)
         # Quadro de 0,05 s = 3 passos de 1/60, item só no primeiro.
         self.game._update(0.05)
         self.assertEqual(len(calls), 3)

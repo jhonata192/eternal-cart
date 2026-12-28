@@ -29,6 +29,7 @@ DEFAULT_KEYS: dict[str, str] = {
     "steer_left": "left",
     "steer_right": "right",
     "use_item": "space",
+    "drift": "c",  # Etapa 5A: segurar na curva carrega o drift-boost
     "pause": "p",
     "restart": "r",
     "confirm": "return",

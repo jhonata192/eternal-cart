@@ -759,6 +759,7 @@ class ServerClientTest(unittest.TestCase):
         slow.connect((HOST, self.server.port))
         slow_file = slow.makefile("rwb")
         self.addCleanup(slow_file.close)
+        self.addCleanup(slow_file.close)
         slow_file.write((json.dumps({
             "type": "join_room", "code": code, "name": "Lento",
             "version": 1,

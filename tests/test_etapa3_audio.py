@@ -21,6 +21,7 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 from kart_acessivel.audio import (  # noqa: E402
+    OPPONENT_PITCHES,
     SOUND_DESCRIPTIONS,
     SOUND_FILES,
     SOUND_SEMANTIC_MAP,
@@ -79,9 +80,18 @@ class Etapa3AAnuncioCorrecaoTest(unittest.TestCase):
             self.assertIn(entry["urgencia"], (1, 2, 3))
             for other in entry["distinguir_de"]:
                 self.assertIn(other, SOUND_FILES)
-                self.assertNotEqual(
-                    SOUND_FILES[name], SOUND_FILES[other],
-                    f"{name} e {other} compartilham arquivo")
+                if SOUND_FILES[name] == SOUND_FILES[other]:
+                    # Família intencional da 5A: item de oponente
+                    # é o MESMO arquivo do item próprio com tom
+                    # deslocado (identidade medida nos dois
+                    # métodos de similaridade) -- só vale com
+                    # pitch de oponente declarado e != 1.
+                    pitch = OPPONENT_PITCHES.get(name, 1.0)
+                    self.assertTrue(
+                        name.startswith("opponent_")
+                        and pitch != 1.0,
+                        f"{name} e {other} compartilham arquivo "
+                        "sem pitch de oponente")
         # Escudo e oleo: significados opostos, arquivos distintos.
         self.assertIn("oil", SOUND_SEMANTIC_MAP["shield"]
                       ["distinguir_de"])

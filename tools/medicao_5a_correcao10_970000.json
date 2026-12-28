@@ -1,0 +1,280 @@
+{
+ "command": "python3 tools/medicao_5a_correcao10.py",
+ "difficulty": "facil",
+ "seeds": [
+  970000,
+  970001,
+  970002,
+  970003
+ ],
+ "tracks": [
+  "Vale do Eco",
+  "Serra da Neblina",
+  "Circuito do Farol"
+ ],
+ "profiles": [
+  "novato",
+  "nunca"
+ ],
+ "pilot": "tools/balance_etapa1.run_race (audível, dt=1/60, 7 oponentes, 2 voltas)",
+ "summary": {
+  "novato": {
+   "n": 12,
+   "wins": 3,
+   "podiums": 10,
+   "podium_rate": 0.8333333333333334,
+   "median_position": 2.0,
+   "median_time_s": 192.62,
+   "positions": [
+    1,
+    1,
+    1,
+    2,
+    2,
+    2,
+    2,
+    3,
+    3,
+    3,
+    4,
+    4
+   ]
+  },
+  "nunca": {
+   "n": 12,
+   "wins": 0,
+   "podiums": 1,
+   "podium_rate": 0.08333333333333333,
+   "median_position": 5.5,
+   "median_time_s": 208.77499999999998,
+   "positions": [
+    2,
+    5,
+    5,
+    5,
+    5,
+    5,
+    6,
+    6,
+    6,
+    6,
+    7,
+    7
+   ]
+  },
+  "paired_nunca_minus_novato_s": {
+   "n": 12,
+   "median": 19.265,
+   "mean": 19.460000000000004,
+   "nunca_faster": 0,
+   "deltas": [
+    30.860000000000014,
+    9.900000000000006,
+    13.200000000000017,
+    21.910000000000025,
+    30.480000000000018,
+    12.580000000000013,
+    22.430000000000007,
+    14.139999999999986,
+    15.939999999999998,
+    20.650000000000006,
+    17.879999999999995,
+    23.549999999999983
+   ]
+  }
+ },
+ "rows": [
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970000,
+   "profile": "novato",
+   "position": 2,
+   "time_s": 173.47
+  },
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970000,
+   "profile": "nunca",
+   "position": 6,
+   "time_s": 204.33
+  },
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970001,
+   "profile": "novato",
+   "position": 4,
+   "time_s": 184.37
+  },
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970001,
+   "profile": "nunca",
+   "position": 5,
+   "time_s": 194.27
+  },
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970002,
+   "profile": "novato",
+   "position": 4,
+   "time_s": 181.13
+  },
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970002,
+   "profile": "nunca",
+   "position": 5,
+   "time_s": 194.33
+  },
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970003,
+   "profile": "novato",
+   "position": 2,
+   "time_s": 174.42
+  },
+  {
+   "track": "Vale do Eco",
+   "track_index": 0,
+   "seed": 970003,
+   "profile": "nunca",
+   "position": 5,
+   "time_s": 196.33
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970000,
+   "profile": "novato",
+   "position": 1,
+   "time_s": 194.2
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970000,
+   "profile": "nunca",
+   "position": 7,
+   "time_s": 224.68
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970001,
+   "profile": "novato",
+   "position": 2,
+   "time_s": 191.82
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970001,
+   "profile": "nunca",
+   "position": 2,
+   "time_s": 204.4
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970002,
+   "profile": "novato",
+   "position": 1,
+   "time_s": 193.42
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970002,
+   "profile": "nunca",
+   "position": 7,
+   "time_s": 215.85
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970003,
+   "profile": "novato",
+   "position": 2,
+   "time_s": 196.28
+  },
+  {
+   "track": "Serra da Neblina",
+   "track_index": 1,
+   "seed": 970003,
+   "profile": "nunca",
+   "position": 6,
+   "time_s": 210.42
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970000,
+   "profile": "novato",
+   "position": 3,
+   "time_s": 196.88
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970000,
+   "profile": "nunca",
+   "position": 5,
+   "time_s": 212.82
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970001,
+   "profile": "novato",
+   "position": 3,
+   "time_s": 193.72
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970001,
+   "profile": "nunca",
+   "position": 6,
+   "time_s": 214.37
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970002,
+   "profile": "novato",
+   "position": 1,
+   "time_s": 189.25
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970002,
+   "profile": "nunca",
+   "position": 5,
+   "time_s": 207.13
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970003,
+   "profile": "novato",
+   "position": 3,
+   "time_s": 194.05
+  },
+  {
+   "track": "Circuito do Farol",
+   "track_index": 2,
+   "seed": 970003,
+   "profile": "nunca",
+   "position": 6,
+   "time_s": 217.6
+  }
+ ]
+}

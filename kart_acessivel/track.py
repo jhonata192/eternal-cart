@@ -77,7 +77,12 @@ def _track(name: str, description: str, data: list[tuple[float, float]]) -> Trac
 
 
 def get_tracks() -> list[Track]:
-    """Retorna as três pistas originais do jogo, da mais equilibrada à mais rápida."""
+    """Retorna as três pistas originais do jogo, da mais equilibrada à mais rápida.
+
+    Etapa 5A (ritmo): comprimentos ~10% menores que os originais,
+    mesma sequência de curvas, para a corrida padrão de 2 voltas
+    durar 2-3 min. Pistas novas são a subetapa 5B.
+    """
     return [
         _track(
             "Vale do Eco",
@@ -85,20 +90,20 @@ def get_tracks() -> list[Track]:
             "lados e uma sequência fechada no meio da volta. Boa para aprender "
             "os avisos sonoros de curva.",
             [
-                (300, 0.0),
-                (200, 0.35),
-                (180, 0.65),
-                (250, -0.2),
-                (200, -0.55),
-                (160, -0.8),
-                (300, 0.1),
-                (220, 0.5),
-                (180, 0.75),
-                (260, -0.35),
-                (200, -0.6),
-                (240, 0.0),
-                (200, 0.45),
-                (160, -0.45),
+                (270, 0.0),
+                (180, 0.35),
+                (160, 0.65),
+                (225, -0.2),
+                (180, -0.55),
+                (145, -0.8),
+                (270, 0.1),
+                (200, 0.5),
+                (160, 0.75),
+                (235, -0.35),
+                (180, -0.6),
+                (215, 0.0),
+                (180, 0.45),
+                (145, -0.45),
             ],
         ),
         _track(
@@ -107,40 +112,60 @@ def get_tracks() -> list[Track]:
             "poucas retas longas. Exige frear antes das curvas mais fortes e "
             "prestar atenção aos avisos de direção.",
             [
-                (220, 0.5),
-                (160, 0.85),
-                (140, 0.4),
-                (260, -0.45),
-                (180, -0.75),
-                (150, -0.3),
-                (220, 0.2),
-                (300, 0.6),
-                (170, 0.9),
-                (190, 0.35),
-                (240, -0.5),
-                (160, -0.85),
-                (200, 0.0),
-                (280, -0.25),
+                (200, 0.5),
+                (145, 0.85),
+                (125, 0.4),
+                (235, -0.45),
+                (160, -0.75),
+                (135, -0.3),
+                (200, 0.2),
+                (270, 0.6),
+                (155, 0.9),
+                (170, 0.35),
+                (215, -0.5),
+                (145, -0.85),
+                (180, 0.0),
+                (250, -0.25),
             ],
         ),
         _track(
             "Circuito do Farol",
             "Pista rápida à beira-mar, com retas longas para usar o turbo e "
-            "curvas largas, mas com duas curvas fortes que punem quem entra "
-            "rápido demais.",
+            "curvas que cobram freio de verdade: entrar voando nelas "
+            "custa a corrida.",
             [
-                (400, 0.0),
-                (250, 0.45),
-                (200, 0.7),
-                (350, 0.0),
-                (220, -0.5),
-                (180, -0.65),
-                (400, 0.05),
-                (260, 0.55),
-                (200, 0.8),
-                (320, -0.3),
-                (240, 0.0),
-                (300, 0.35),
+                # Correção 2 da 5A: curvas reforçadas sem mudar
+                # comprimentos/retas. Reforço maior (0,65-0,95) foi
+                # medido e PIOROU o pareado (-3,28 s, nunca-frear
+                # 10/16 no normal, sementes 600-615): quem freia
+                # paga mais que quem derrapa -- geometria de curva
+                # mais forte NÃO é a alavanca do Farol.
+                # Correção 3 da 5A: o juiz mediu fresco (n=48
+                # normal) pareado de só +1,11 s e nunca-frear com
+                # 25% de vitórias -- a afirmação anterior de "meta
+                # atingida" (sementes 700-715, n=16) era maquiagem
+                # de semente e foi corrigida no ETAPA5A_ITENS.md.
+                # Diagnóstico solo: Farol +1,7 s contra Vale +5,9 e
+                # Serra +4,8, porque as curvas são longas (o slide
+                # saturado se recuperava dentro da curva) e as
+                # retas longas devolviam os 44 m/s de graça. A
+                # alavanca é o scrub residual do slide saturado
+                # (race.py, _SLIDE_SATURATED), não a geometria.
+                # Retas encurtadas em 150 m/volta (2990 -> 2840 m,
+                # -5%): a corrida do Farol passava de 3 min até
+                # para o treinado (186 s medidos pelo juiz).
+                (320, 0.0),
+                (225, 0.55),
+                (180, 0.8),
+                (280, 0.0),
+                (200, -0.6),
+                (160, -0.75),
+                (310, 0.05),
+                (235, 0.65),
+                (180, 0.85),
+                (290, -0.35),
+                (190, 0.0),
+                (270, 0.45),
             ],
         ),
     ]

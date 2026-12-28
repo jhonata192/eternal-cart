@@ -253,12 +253,14 @@ estiver na sala — inclusive quem entrou depois do fim da corrida anterior
 ### Enviar comandos (durante a corrida)
 
 ```json
-{"type": "input", "steer": -0.5, "accelerate": true, "brake": false, "use_item": false}
+{"type": "input", "steer": -0.5, "accelerate": true, "brake": false, "use_item": false, "drift": false}
 ```
 
 - `steer`: direção, de `-1` (esquerda) a `1` (direita). Valores fora do
   intervalo são limitados; valores inválidos viram `0`.
-- `accelerate`, `brake`, `use_item`: booleanos. `brake` freia e, com o
+- `accelerate`, `brake`, `use_item`, `drift`: booleanos. `drift`
+  (Etapa 5A) é o Shift/C segurado: o servidor simula a carga e o
+  impulso do drift autoritativamente, igual ao offline. `brake` freia e, com o
   kart parado (ou já em ré), continua de ré enquanto estiver ativo;
   `accelerate` volta a andar para a frente.
 - O servidor guarda o **último** input de cada jogador e o aplica a cada
@@ -566,16 +568,43 @@ montar a pista e contar as voltas. Espectador também recebe
 - `snapshot` é o estado completo da corrida naquele instante (o mesmo
   formato de `race_started`): `state`, `countdown`, `time`,
   `track_index`, `laps`, `difficulty`, `code`, `dnf_timeout`,
-  `finish_deadline_in` e a lista de `players` com `id`, `name`,
-  `distance`, `lateral`, `speed`, `lap`, `position`, `item`, `finished`
-  e `dnf`.
+  `finish_deadline_in`, a lista de `players` com `id`, `name`,
+  `distance`, `lateral`, `speed`, `lap`, `position`, `item`, `finished`,
+  `dnf` e os estados da Etapa 5A (`shield_time`, `boost_time`,
+  `boost_factor`, `boost_source`, `spin_time`, `grip_time`,
+  `slow_time`, `drifting`, `drift_charge`, `drift_tier`, `drift_cooldown`,
+  `slipstream_time`, `slipstream_factor`, `slide`), além de `pools`
+  (poças de óleo com `owner`) e `projectiles` (cascos em voo com
+  `id`/`projectile_id` -- uid sequencial estável do projétil,
+  correções 7/9 da 5A; o evento `casco_incoming` traz o mesmo
+  `projectile_id`, e é ele que distingue dois/três cascos na
+  fala fundida. **Escopo do id (correção 9): a corrida/sala.**
+  O contador começa em 1 em cada corrida (revanche inclusive)
+  e ids podem repetir entre salas simultâneas ou corridas
+  diferentes -- não é unicidade global. Isso basta porque o
+  cliente só está numa sala por vez e reseta o estado de
+  fusão ao entrar na corrida; dentro da sala, cada projétil
+  (e cada poça de óleo, `pools[].id`) tem id distinto.
+  Mesma seed gera os mesmos ids/eventos/snapshot em qualquer
+  processo. `owner` e `speed`). Cliente novo aceita
+  servidor antigo sem `projectile_id` (sem inventar contagem)
+  e com id grande estilo `id()` (distinção preservada, sem
+  clamp que funde identidades). Id numérico serializado como
+  string normaliza para o mesmo projétil do int (`5`, `"5"`,
+  `"005"`, padding de qualquer comprimento e `5.0` são o
+  mesmo; correção 10), e distância/marco negativos de
+  `casco_incoming` são desconhecidos, nunca "colado". `results`/`dnf` fora do
+  formato (não-lista, entradas não-dict) são normalizados pelo
+  cliente para lista capada/`None`, nunca guardados crus. Eventos de item são roteados por `id` do
+  jogador, nunca por nome.
 - `dnf_timeout` é o prazo (segundos) que os demais têm para terminar
   depois que o primeiro chega (60 por padrão; `null` se desligado no
   servidor). `finish_deadline_in` é quanto falta desse prazo (`null`
   enquanto ninguém terminou ou depois que a corrida encerrou).
-- `item` é `null` (sem item) ou um destes três valores, exatamente como
-  definidos em `kart_acessivel/race.py` (`ITEMS`): `"turbo"`, `"escudo"`
-  ou `"oleo"` (sem acento no protocolo; na tela e na voz vira "óleo").
+- `item` é `null` (sem item) ou um destes seis valores, exatamente como
+  definidos em `kart_acessivel/race.py` (`ITEMS`): `"turbo"`, `"escudo"`,
+  `"oleo"`, `"casco"`, `"recuperacao"` ou `"raio"` (sem acento no
+  protocolo; na tela e na voz viram "óleo"/"recuperação").
   Qualquer outro valor de item não faz parte do protocolo atual.
 - `speed` é a velocidade em metros por segundo; valor negativo indica
   ré (o comando `brake` freia e, com o kart parado, engata a ré).

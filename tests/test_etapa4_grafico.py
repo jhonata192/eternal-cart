@@ -154,7 +154,9 @@ class TestEtapa4CHud(unittest.TestCase):
         try:
             game.speak = lambda *a, **k: None
             total = 1024 * 720
-            for has_item, limit in ((True, 0.14), (False, 0.11)):
+            # Correção 5A: painel de item/estados maior (308x124,
+            # nome/tecla/estados sem sobreposição); teto 17%.
+            for has_item, limit in ((True, 0.17), (False, 0.11)):
                 rects = game._hud_rects(has_item)
                 area = sum(w * h for _x, _y, w, h in rects.values())
                 self.assertLess(area / total, limit, has_item)
@@ -176,6 +178,16 @@ class TestEtapa4CHud(unittest.TestCase):
             self.assertNotIn(gone, hud)
         # O que muda decisao continua, grande e rotulado onde
         # o numero sozinho nao se explica.
-        for kept in ('"VOLTA {lap}/{total_laps}"', '"ITEM"',
-                     '"km/h"', '"ESCUDO ATIVO"', '"TURBO ATIVO"'):
+        for kept in ('"VOLTA {lap}/{total_laps}"', '"ITEM"', '"km/h"'):
             self.assertIn(kept, hud)
+        # Estados ativos e rótulo por origem: comportamento
+        # (correção 2: rótulos curtos que cabem na fonte real).
+        view = {"shield": 1, "boost": 1, "boost_source": "turbo",
+                "slipstream": True, "drifting": True,
+                "drift_tier": 1}
+        texts = [t for t, _c in gm.Game._hud_status_lines(view)]
+        for kept in ("ESCUDO", "TURBO", "VÁCUO", "DRIFT NÍVEL 1"):
+            self.assertIn(kept, texts)
+        view["boost_source"] = "drift"
+        texts = [t for t, _c in gm.Game._hud_status_lines(view)]
+        self.assertIn("DRIFT", texts)

@@ -1,9 +1,16 @@
 # Créditos de áudio — Eternal Cart
 
-Todos os sons do jogo são **arquivos reais** baixados de bibliotecas
+A base dos sons do jogo são **arquivos reais** baixados de bibliotecas
 públicas de assets de jogos, com licença livre verificada nas páginas
 oficiais e nos arquivos `License.txt`/`INFO.txt` dentro dos pacotes
-oficiais. **Nenhum efeito é sintetizado ou gerado por código.** O código
+oficiais. **Exceção declarada (correção da Etapa 5A, 27/12/2026):**
+dezoito arquivos de sinais curtos de itens/drift/vácuo/raio são
+**síntese original do projeto** (`tools/gerar_sons_5a.py`, sem
+sample externo; na correção 2 da 5A casco/casco_hit também viraram
+síntese original por similaridade espectral medida, e na correção
+4 óleo/óleo variantes também, por similaridade nos dois métodos), criados
+para cada significado ter timbre próprio e distinguível — linhas
+marcadas "síntese original" na tabela. O código
 (`kart_acessivel/audio.py`) só carrega os arquivos de `assets/audio/`,
 aplica ganho de mixagem, panorâmica/volume posicional (com
 passa-baixas de um polo por distância, atraso interaural e Doppler
@@ -159,9 +166,9 @@ indicado nas tabelas.
 | `shield.ogg` | escudo (variante 1) | Freesound "Metallic Clang", jasonLON, CC0 — https://freesound.org/s/125404/ | recorte 0-1,0 s + masterização |
 | `shield_2.ogg` | escudo (variante 2) | Freesound "clang_metal_(hit)", Godowan, CC0 — https://freesound.org/s/240463/ | recorte de um clang (0,28-1,28 s) + masterização |
 | `shield_3.ogg` | escudo (variante 3) | Freesound "Metallic clang", tomwilkinson, CC0 — https://freesound.org/s/568786/ | recorte 0,45-1,45 s + masterização |
-| `oil.ogg` | óleo (variante 1) | Freesound "water splash", VacekH, CC0 — https://freesound.org/s/189504/ | recorte 0-1,1 s + masterização |
-| `oil_2.ogg` | óleo (variante 2) | Freesound "water_splash_10shots", vibe_crc, CC0 — https://freesound.org/s/50623/ | recorte de um respingo (1,68-2,48 s) + masterização |
-| `oil_3.ogg` | óleo (variante 3) | Freesound "Water Splash", CountryRoadFilms, CC0 — https://freesound.org/s/449005/ | recorte 6,62-7,62 s + masterização |
+| `oil.ogg` | óleo (variante 1) | **síntese original** (`tools/gerar_sons_5a.py`, correção 4 da 5A; antes Freesound CC0) | splash: glug grave 300 Hz + gotas 1600-3600 Hz, 0,7 s -- longe da passagem de oponente e do vento do vácuo nos dois métodos de similaridade |
+| `oil_2.ogg` | óleo (variante 2) | **síntese original** (correção 4 da 5A) | splash variante: glug 270 Hz + gotas, 0,7 s |
+| `oil_3.ogg` | óleo (variante 3) | **síntese original** (correção 4 da 5A) | splash variante: glug 330 Hz + gotas, 0,7 s |
 | `turbo.ogg` | turbo (variante 1) | Freesound "quick woosh", florianreichelt, CC0 — https://freesound.org/s/683101/ + camada de kart (abaixo) | whoosh 0-0,95 s com camada de motor de kart (passa-altas) + masterização |
 | `turbo_2.ogg` | turbo (variante 2) | Freesound "flyBy", BaDoink, CC0 — https://freesound.org/s/536017/ + camada de kart | idem, outro whoosh/trecho de kart |
 | `opponent_pass.ogg` | oponente passando (posicional) | Freesound "Indoor Go-Kart", qubodup, CC0 — https://freesound.org/s/189629/ | trecho de kart (mesma gravação da variante 2, outro trecho); o carro em pista molhada saiu por escala/identidade; pan animado em jogo |
@@ -178,6 +185,20 @@ indicado nas tabelas.
 | `brake_warning.ogg` | aviso de freio (sinal único) | Kenney Interface Sounds, `Audio/error_004.ogg`, CC0 | zumbido triplo descendente (tons 0,85/0,80/0,75x) com EQ de harmônicos sobre a mesma gravação (shelf +8 dB acima de 750 Hz, pico em 1150 Hz, corte em 320 Hz, joelho suave): banda 800-2500 Hz de -26,2 para -19,8 dB e 800-1500 Hz de -29,7 para -22,6 dB, RMS -15,8 dB após o codec — família distinta de curva (pluck), ping (vidro) e ré (bong) |
 | `curve_announce.ogg` | anúncio de curva chegando (pluck duplo suave, pan = lado) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 (mesma gravação de `curve_end.ogg`) | Etapa 3A: tom 1,20x, passa-baixas 1800 Hz (centroide ~1129 Hz, 0,39 s) -- timbre distinto da correção única aguda |
 | `curve_end.ogg` | fim da curva (sinal único) | Kenney Interface Sounds, `Audio/pluck_002.ogg`, CC0 | pluck duplo centrado, segundo 0,8x do tom |
+| `casco.ogg` | casco lançado (Etapa 5A) | **síntese original** (`tools/gerar_sons_5a.py`) | hiss girando dominante 2,6-6,2 kHz + FM médio ~500 Hz com tremolo de 15 Hz (correção 3; centroide 1549 Hz, 16% da energia <=400 Hz -- antes centroide 397 Hz e 86% <=400 Hz, sumia sob o motor) |
+| `casco_hit.ogg` | casco acertou (Etapa 5A) | **síntese original** (`tools/gerar_sons_5a.py`) | baque grave 190-85 Hz + clang metálico inarmônico 1240/1870/2510/3320 Hz (correção 2) |
+| `recuperacao.ogg` | item recuperação (Etapa 5A, correção 4) | **síntese original** (`tools/gerar_sons_5a.py`) | marimba ascendente 523/659/784/1047 Hz + sub-seno 261 Hz (separa do anúncio de curva nos dois métodos), joelho suave; alvo de normalização/tocado -14,5 dB (`SOUND_TARGET_RMS_DB`) |
+| `raio.ogg` | item raio (Etapa 5A, correção/remaster) | **síntese original** (`tools/gerar_sons_5a.py`) | estalo com presença 800-3200 Hz + bong harmônico tremulado; LUFS -15,4, pico verdadeiro -7,0 dBTP, crista 8,4 dB, 18% da energia abaixo de 250 Hz, 55% em 800-2500 Hz |
+| `drift_charge.ogg` | drift nível 1 (Etapa 5A, correção) | **síntese original** | dois plucks de madeira 660/880 Hz (distintos do bip de curva) |
+| `drift_boost.ogg` | impulso de saída do drift (correção) | **síntese original** | cantada de pneu soltando (squeal 2600-1750 Hz + ruído 2-5 kHz) sobre baque grave (correção 2; similaridade com recuperação 0,94 -> 0,10) |
+| `slipstream.ogg` | vácuo de outro kart (correção 4 da 5A) | **síntese original** | vento arejado 1700-4600 Hz com envelope suave, 1,1 s (antes 350-1400 Hz colidia com freio/óleo) |
+| `casco_incoming.ogg` | casco vindo atrás (correção 5 da 5A) | **síntese original** | warble grave-médio 420±120 Hz a 9 Hz + hiss tremulado 2800-5200 Hz com presença medida (13,5% da energia acima de 1800 Hz, centroide 1011 Hz; antes ~1%), 0,55 s (alarme contínuo, não três pulsos como o freio) |
+| `casco_pass.ogg` | casco cruzou fora da linha, desvio confirmado (correção 4 da 5A) | **síntese original** | whoosh descendente 1200-3000 -> 500-1300 Hz + baque 170 Hz, 0,45 s; centroide 1326 Hz, 7% da energia <=400 Hz (antes 255 Hz, 94% na banda do motor) |
+| `drift_charge2.ogg` | drift nível 2 (correção 5A) | **síntese original** | vidro inarmônico desce-e-sobe 1318/988/1975 Hz (correção 2; tier 2 por timbre/contorno, não contagem) |
+| `drift_charging.ogg` | drift carregando (correção 5 da 5A) | **síntese original** | tick 220 Hz + clique com presença medida (17,2% da energia em 1800-3500 Hz, centroide 692 Hz; antes 0,1%/267 Hz); RMS alvo -14,5 dB a volume cheio, no jogo volume 0,55->1,0 pela carga (nível honesto declarado) |
+| `drift_lost.ogg` | perdeu a carga do drift (correção 5A) | **síntese original** | vidro descendo 880/587 Hz (correção 2; plucks graves colidiam 0,93 com o vento do vácuo) |
+| `drift_fail.ogg` | drift não engatou (correção 5A) | **síntese original** | buzz duplo descendo 560/420 Hz + clique de ruído, energia majoritária acima de 400 Hz (correção 2; antes 185 Hz enterrado no motor) |
+| `slipstream_boost.ogg` | impulso do vácuo (correção 5A) | **síntese original** | vento arejado alto varrendo 700-4200 Hz + chirp 1150-2050 Hz (correção 2; similaridade com drift_lost 0,95 -> 0,50) |
 | `curve_2/3`, `item_near_2/3`, `menu_*_2/3`, `skid_2/3`, `offroad_2/3` | variantes em rodízio | mesmas gravações dos arquivos-base acima | trechos/tons (±5%) da mesma gravação, onset/RMS/centroide casados (ΔRMS ≤ 0,3 dB e centroide ≤ 1,1x medidos após o codec); skid/offroad com crossfade circular + emenda fechada no PCM |
 
 Previews HQ baixados do Freesound (padrão
@@ -265,9 +286,38 @@ nunca acelera, com assobio de kart por cima.
 - **Ré:** lenta real a 0,90-1,32x (combustão ~97-143 Hz) com o bip
   duplo próprio `reverse_beep.ogg` a cada 0,85 s.
 
+## Etapa 5A e Top Speed
+
+Jonathan autorizou trazer tudo do Top Speed (diamondStar35/top_speed,
+GPL-3.0), inclusive assets de sons. Nesta subetapa nenhum arquivo do
+Top Speed foi copiado: a cópia de trabalho daquele repositório foi
+barrada pela verificação de risco de execução do ambiente, e a
+reutilização ficou pendente de aprovação expressa para processar
+aquele clone. Os sons novos da 5A são **síntese original do projeto**
+(`tools/gerar_sons_5a.py`, sem sample externo), conforme a tabela
+de efeitos acima -- nenhum deles é derivação de gravação CC0
+desde a correção 2 da 5A, quando casco/casco_hit também saíram
+das derivações por similaridade espectral medida. Conceitos de linguagem sonora (um som
+por significado, anúncio separado da correção) seguem a inspiração
+já creditada na Etapa 3.
+
 ## SHA-256 dos arquivos em `assets/audio/`
 
 ```
+60abdd1dc6701ca95342f1ce1db3a31d6a7bc07c12b49555802adffca987705c  casco_pass.ogg
+8868590815e2d174a09a1cfd1b44c8e5fb30d3c7cb2dc716941f0053312a77b6  slipstream_boost.ogg
+7e8d857268d689e0068f040285f6f0ed029c2a69bf02d98e98036067bbc16c7e  drift_fail.ogg
+0c82915095fddc7ee73cc305421f31ea974412dec609f2365ca5891285ce3a63  drift_lost.ogg
+4fe246d50d36b045e272f672f47409e7c0fa6c80a755a8ba25e5cefe4054a779  drift_charging.ogg
+ddbdaba80a22935e384c3dc3d488168664cb56e5459bf4e992acf34fa64a562a  drift_charge2.ogg
+ccd9bbb6b9460a113f56b4290502c1599ec916684e4d7dfb432f1c2a6cbbe6b4  casco_incoming.ogg
+d9b115e714384d5312d98de578e323ab96866675f32e9727258487326192becd  casco.ogg
+5bdc69c1db86270a3a0ea2b044642b7cb4f8aa7fb80c4ffa72e4090619cafa25  casco_hit.ogg
+1a5832e84cda77352f94fc4064c600bf0484a52b31b1f2d9d57befb67a9c0a2c  recuperacao.ogg
+2857480b85aec7dd078f5e5e0ff7f9891d62915659292bc0e43673e7b3970b82  raio.ogg
+c5922bb6879828337dfb25bd9824f938a553f657bcdece70aa11bb76bbf1e6b9  drift_charge.ogg
+7882f8d38ffdf406f0c7e82601e3fd546f02641ff293757b8815d8f620c33669  drift_boost.ogg
+1f0f805aa67f589261ec787bc2bdf35ce7001148375ed7270e4463e50a82141b  slipstream.ogg
 23b24d8195e0d198a5b3ff130cd0f8c172fa017d955c238f50b362748245ba3e  back_on_track.ogg
 058854a129661dc8f83b3e37b3ebeeee8b349f5bbdc413f7547b72ee2466cef1  brake_warning.ogg
 e8185fe78c18693f03949854fdb718cbb51b7e95c793d7a1f35a4999c239c0aa  collision.ogg
@@ -310,9 +360,9 @@ b5f630e8e4d1cde7c45b6d4ff9a8222791f106a832c636b058905d56af7116c3  music_results.
 41e6e11f64c483affc7cff0e3a5550689901ee48aaf239cb007717b38c4cceb7  offroad.ogg
 ab443e762df8d17596eb3fcbf08fe4eedace3228fd946db4c9d35662cc14c403  offroad_2.ogg
 6d42b615020b094358d66420f6abd78754be49cd430963b242fd6a17fac7e800  offroad_3.ogg
-2c00eb8db56226cf3ee1a5cace68d67fc797af3b2959e0577c45e6ffac687e25  oil.ogg
-8cb181a7fa9620681e83482c5bc202d0804f1972909d6fa6a8b69e60626f6571  oil_2.ogg
-5426023ccf25c6e1cd2e009647bcefa6ccae23d1027844807a30eddafef3ff14  oil_3.ogg
+13ad7b59afa65e4d270ecc3e394ec51b2f8136c3d55b06c18163f216e40f79bc  oil.ogg
+735e8eebad76a0951391ad209c7a83b090358550fb4777b939f36b37b797f2f0  oil_2.ogg
+ed57f3fb8027990d2e105da7a987605b868c9096a97da269004cc13dfeec7841  oil_3.ogg
 61e17effdd1eb27eadb0b7b07346e3fdd51a72e1d0d5c05b96c752b325f5bab5  opponent_pass.ogg
 b9f2fcbd7c920802d66530df41d45a23a0990b45962f27a7d1575efd9e64faa2  opponent_pass_2.ogg
 806fe0a635bed59ab2657e2e9ea3382606d8dce49ea6376cee084f2b92e85848  pause.ogg

@@ -176,7 +176,9 @@ class GameV17Test(unittest.TestCase):
         self.assertEqual(state(0.0)[0], "off")
         self.assertEqual(state(5.0)[0], "off")      # 18 km/h
         self.assertEqual(state(40.5)[0], "near")    # 146 km/h
-        self.assertEqual(state(42.0), ("active", "ZONA TURBO!"))
+        # Zona turbo = teto atual (5A: MAX_SPEED 44 m/s = 158 km/h).
+        self.assertEqual(state(self.gm.MAX_SPEED),
+                         ("active", "ZONA TURBO!"))
 
     def test_choice_card_lines_fit(self):
         for state in (self.gm.ST_TRACK, self.gm.ST_DIFFICULTY):
@@ -212,7 +214,10 @@ class GameV17Test(unittest.TestCase):
         source = inspect.getsource(self.gm.Game._draw_hud)
         self.assertNotIn("\"CHEGADA\"", source)  # Etapa 4C trilho fino
         self.assertIn("de {total_karts}", source)
-        self.assertIn("int(244 * scale)", inspect.getsource(self.gm.Game._hud_rects))  # Etapa 4C
+        # Painel de item de 308 px (comportamento, correção 2).
+        game = self.gm.Game.__new__(self.gm.Game)
+        game.ui_scale = 1.0
+        self.assertEqual(game._hud_rects(True)["item"][2], 308)
         self.assertNotIn("int(178 * scale)", source)
 
     def test_nameplate_rule_ahead_near_max3(self):
