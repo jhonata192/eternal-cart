@@ -291,6 +291,7 @@ __all__ = [
     "spatial_pcm",
     "positional_gain",
     "positional_level",
+    "TRACK_HALF_WIDTH_M",
     "MUSIC_FILES",
     "MUSIC_GAIN",
     "SOUND_SEMANTIC_MAP",
@@ -387,6 +388,12 @@ SOUND_DESCRIPTIONS = {
     "turbo": "Whoosh com motor de kart subindo: turbo ativado.",
     "collision": "Batida real de carro: colisão.",
     "offroad": "Ronco grave e abafado: kart fora da pista.",
+    "edge_rumble": (
+        "Ronco mais agudo e baixo, do lado da borda: você está na "
+        "zebra, nos últimos metros do asfalto, ainda dentro da "
+        "pista. É aviso de borda, não fora da pista -- o fora da "
+        "pista é o ronco grave panoramizado para o lado de voltar."
+    ),
     "lap": "Jingle curto subindo: volta completada.",
     "finish": "Fanfarra longa: fim da corrida.",
     "position_up": "Jingle curto subindo de tom: ganhou uma posição.",
@@ -477,6 +484,10 @@ SOUND_FILES = {
     "turbo": "turbo.ogg",
     "collision": "collision.ogg",
     "offroad": "offroad.ogg",
+    # Etapa 5C: mesmo arquivo do fora-da-pista, tom fixo 1,30x
+    # (ver _PITCH_STEPS) -- zebra/borda com identidade própria
+    # sem asset novo, como curve_hold/item_aligned da 5B.
+    "edge_rumble": "offroad.ogg",
     "lap": "lap.ogg",
     "finish": "finish.ogg",
     "position_up": "position_up.ogg",
@@ -569,6 +580,13 @@ SOUND_SEMANTIC_MAP = {
                      "distinguir_de": ("countdown", "item_used")},
     "offroad": {"significado": "fora da pista, volte para o asfalto",
                 "urgencia": 3, "distinguir_de": ("skid", "collision")},
+    # Zebra e o mesmo arquivo do offroad com tom de identidade
+    # 1,30x (familia intencional, como curve_hold/curve da 5B):
+    # borda ainda dentro x fora sao estados diferentes.
+    "edge_rumble": {"significado": "na zebra, borda do asfalto "
+                                   "deste lado, ainda dentro",
+                    "urgencia": 2,
+                    "distinguir_de": ("skid", "collision")},
     "back_on_track": {"significado": "voltou para a pista",
                       "urgencia": 2,
                       "distinguir_de": ("curve_end", "menu_select")},
@@ -752,7 +770,7 @@ SOUND_TARGET_RMS_DB = {
     # _SOUND_RMS_NORMALIZE): no canal, com compensação de vozes e
     # pan, eles mediam 8-15 LU abaixo do motor e sumiam na
     # mistura (juiz de hierarquia, motor 7,5).
-    "collision": -13.0, "offroad": -15.2, "lap": -16.5,
+    "collision": -13.0, "offroad": -15.2, "edge_rumble": -18.0, "lap": -16.5,
     "finish": -16.0, "position_up": -17.0, "position_down": -17.0,
     "pause": -21.1, "error": -19.0, "opponent_pass": -15.6,
     "item_near": -12.6, "item_aligned": -12.1,
@@ -816,7 +834,7 @@ _SOUND_GAIN = {name: 1.0 for name in SOUND_FILES}
 #: sem passar do teto -- é a masterização que faltava a esses
 #: quatro, os mascarados na mistura.
 _SOUND_RMS_NORMALIZE = frozenset(
-    {"collision", "brake_warning", "skid", "offroad",
+    {"collision", "brake_warning", "skid", "offroad", "edge_rumble",
      # Secundários renormalizados pelo mesmo motivo: whoosh/turbo
      # mediam -29/-32 RMS no canal com o barramento cheio
      # (compensação genérica + alvo baixo) -- enterrados.
@@ -889,7 +907,7 @@ SOUND_PRIORITY = {
     "lap": 88, "error": 84, "item_box": 82, "shield": 80,
     "position_up": 78, "position_down": 78, "turbo": 76,
     "item_used": 84, "oil": 72, "menu_select": 70, "menu_back": 68,
-    "pause": 66, "offroad": 60, "skid": 58, "opponent_pass": 54,
+    "pause": 66, "offroad": 60, "edge_rumble": 57, "skid": 58, "opponent_pass": 54,
     # Orientação não é a primeira a cair no pool cheio: é o
     # canal principal do jogador cego (teste real: bip de
     # curva/item sumindo na mistura). Acima de loops/menu,
@@ -921,6 +939,7 @@ SOUND_PRIORITY = {
 #: substitui a voz anterior da categoria em vez de empilhar canais.
 _CATEGORY_CAPS = {
     "guidance": 2, "whoosh": 1, "turbo": 1, "skid": 1, "offroad": 1,
+    "edge": 1,
     "brake": 1,
 }
 _SOUND_CATEGORY = {
@@ -928,7 +947,8 @@ _SOUND_CATEGORY = {
     "item_aligned": "guidance", "curve_hold": "guidance",
     "curve_announce": "guidance",
     "opponent_pass": "whoosh", "turbo": "turbo",
-    "skid": "skid", "offroad": "offroad", "brake_warning": "brake",
+    "skid": "skid", "offroad": "offroad", "edge_rumble": "edge",
+    "brake_warning": "brake",
 }
 #: Teto de vozes simultâneas por evento (anti-empilhamento físico).
 _EVENT_CAPS = {"collision": 2, "shield": 2, "oil": 2, "turbo": 1,
@@ -943,7 +963,7 @@ _EVENT_CAPS = {"collision": 2, "shield": 2, "oil": 2, "turbo": 1,
                "opponent_shield": 1, "opponent_oil": 1,
                "opponent_casco": 1, "opponent_recuperacao": 1,
                "opponent_raio": 1, "opponent_drift_boost": 1,
-               "casco_pass": 1}
+               "casco_pass": 1, "edge_rumble": 1}
 
 #: Anti-saturação no mixer: intervalo mínimo (s) entre repetições do
 #: mesmo evento quando nada mudou (mesmo lado/pan/volume parecido) e
@@ -984,6 +1004,9 @@ _SOUND_THROTTLE = {
     # piso de 0,25 s aqui e 0,30 s no jogo: nunca fura a
     # precedência da correção dobrando o bip.
     "curve_hold": (0.66, 0.25),
+    # Zebra: o jogo pede a cada 0,55 s na faixa da borda;
+    # throttle logo abaixo para o ritmo passar sem empilhar.
+    "edge_rumble": (0.50, 0.35),
 }
 
 #: Intervalos do throttle do bip de curva, alinhados à grade de
@@ -1042,7 +1065,7 @@ _CRITICAL_SOUNDS = frozenset(
 #: contínua de aderência do jogador cego; piso de compensação
 #: próprio e sidechain brando enquanto ativos, em vez de caírem
 #: como efeito qualquer quando o barramento enche.
-_STATE_LOOP_SOUNDS = frozenset({"skid", "offroad"})
+_STATE_LOOP_SOUNDS = frozenset({"skid", "offroad", "edge_rumble"})
 #: Secundários de ação: whoosh de passagem, turbo, item, escudo,
 #: óleo e troca de posição são informação de corrida do jogador
 #: cego, não fundo. Na compensação genérica antiga (1/n^0,62)
@@ -1146,6 +1169,11 @@ _PITCH_STEPS = {
     "collision": (1.0, 0.94, 1.05, 0.97, 1.08),
     "skid": (1.0, 0.95, 1.05, 0.98, 1.08),
     "offroad": (1.0, 0.96, 1.04, 0.93, 1.07),
+    # Zebra ~5 semitons acima do fora-da-pista, sem rodízio:
+    # borda (ainda dentro) x fora são estados diferentes e o
+    # tom é a diferença, junto do pan (zebra do lado da borda,
+    # fora panoramizado para o lado de voltar) e do nível.
+    "edge_rumble": (1.30,),
     "opponent_pass": (1.0, 0.96, 1.04),
     "oil": (1.0, 0.95, 1.06),
     "shield": (1.0, 0.97, 1.04),
@@ -2299,6 +2327,41 @@ def _behind_factor(rel_distance, floor):
     return 1.0 - (1.0 - floor) * _behind_share(rel_distance)
 
 
+#: Meia-largura física da pista em metros (lateral 1,0 = borda):
+#: a mesma escala de ``track.TRACK_HALF_WIDTH_M`` e do render 3D.
+#: O áudio não importa track/race (camada de apresentação), então o
+#: valor é declarado aqui e conferido em teste contra a fonte única.
+TRACK_HALF_WIDTH_M = 7.0
+
+
+def _bearing_pan(rel_distance, rel_lateral):
+    """Pan pelo RUMO físico do objeto, não só pela lateral (Etapa 5C).
+
+    Diagnóstico do ponto 3 do Juan ("som não indica claramente onde
+    estão"): o pan antigo era a própria lateral relativa, ignorando
+    a distância longitudinal -- oponente 40 m à frente deslocado
+    0,5 de lateral (3,5 m) soava pan 0,50, como se estivesse ao
+    lado, e oponente COLADO ao lado a 0,3 de lateral (2,1 m) soava
+    pan 0,30, quase no centro. Invertido: longe parecia lado, lado
+    parecia centro. Agora o pan é o seno do rumo (lateral em metros
+    sobre a hipotenusa), exagerado por 1,35 para audiogame (fone
+    estéreo sem HRTF precisa de exagero para o lado ser inequívoco)
+    e limitado a +-0,92 (nunca some num ouvido só): colado ao lado
+    a 0,3 soa ~0,92, a 10 m à frente com 0,5 soa ~0,44, a 40 m com
+    0,5 soa ~0,12 -- frente é frente, lado é lado, e o pan varre
+    continuamente na ultrapassagem, contando a passagem.
+    """
+    lateral_m = _clamp(float(rel_lateral), -2.0, 2.0) \
+        * TRACK_HALF_WIDTH_M
+    distance = float(rel_distance)
+    # +2 m no denominador: objeto exatamente sobre o jogador
+    # (0 m, 0 lateral) é centro, sem divisão por zero nem pan
+    # saturado por deslocamento de centímetros.
+    pan = 1.35 * lateral_m / math.sqrt(
+        lateral_m * lateral_m + distance * distance + 4.0)
+    return _clamp(pan, -0.92, 0.92)
+
+
 def positional_gain(rel_distance, rel_lateral):
     """Converte posição relativa em ``(pan, volume)`` -- áudio 3D simples.
 
@@ -2309,22 +2372,26 @@ def positional_gain(rel_distance, rel_lateral):
         rel_distance: distância em metros ao longo da pista, relativa ao
             jogador: positiva à frente, negativa atrás, 0 ao lado/na mesma
             posição longitudinal.
-        rel_lateral: posição lateral relativa, de -1.0 (totalmente à
-            esquerda do jogador) a +1.0 (totalmente à direita); valores
-            fora da faixa são limitados.
+        rel_lateral: diferença de lateral da física (escala
+            ``track.py``: 1,0 = 7 m, a meia-pista); negativa à
+            esquerda do jogador, positiva à direita. Pode passar de
+            +-1 (jogador numa borda, oponente na outra: até ~2).
 
     Returns:
-        Tupla ``(pan, volume)`` com ``pan`` em -1.0..1.0 seguindo o lateral
-        (esquerda soa à esquerda, direita soa à direita) e ``volume`` em
-        0.0..1.0 caindo com a distância: 1.0 junto ao jogador, cerca de
-        0,53 a 10 m, 0,33 a 20 m, 0,16 a 40 m, 0,08 a 60 m e 0,0 a partir
-        de 100 m (inaudível; o teto cobre o disparo do ping de item, que
-        vai até 90 m -- ver :func:`positional_level` para o nível final
-        dos alertas). Na mesma distância, um som atrás soa mais baixo que
-        um à frente (piso 0,55, transição contínua no cruzamento --
-        sem degrau ao passar ao lado), para o jogador distinguir
-        frente/atrás só pelo volume, já que fones estéreo não
-        posicionam frente/atrás.
+        Tupla ``(pan, volume)`` com ``pan`` pelo rumo físico (ver
+        :func:`_bearing_pan`: lado colado soa lado, frente longe
+        soa frente) e ``volume`` em 0.0..1.0 caindo com a distância
+        EUCLIDIANA (longitudinal + lateral em metros; antes só a
+        longitudinal contava e oponente a 7 m de lado soava como
+        se estivesse sobre o jogador): cerca de 0,53 a 10 m, 0,33
+        a 20 m, 0,16 a 40 m, 0,08 a 60 m e 0,0 a partir de 100 m
+        (inaudível; o teto cobre o disparo do ping de item, que vai
+        até 90 m -- ver :func:`positional_level` para o nível final
+        dos alertas). Na mesma distância, um som atrás soa mais
+        baixo que um à frente (piso 0,55, transição contínua no
+        cruzamento -- sem degrau ao passar ao lado), para o jogador
+        distinguir frente/atrás pelo volume e pelo timbre, já que
+        fones estéreo não posicionam frente/atrás.
         Entradas inválidas (texto, ``None``, NaN) resultam em ``(0.0, 0.0)``
         ou são limitadas, nunca em exceção.
     """
@@ -2337,8 +2404,9 @@ def positional_gain(rel_distance, rel_lateral):
         return (0.0, 0.0)
     if math.isnan(lateral):
         lateral = 0.0
-    pan = _clamp(lateral, -1.0, 1.0)
-    magnitude = abs(distance)
+    pan = _bearing_pan(distance, lateral)
+    lateral_m = _clamp(lateral, -2.0, 2.0) * TRACK_HALF_WIDTH_M
+    magnitude = math.hypot(distance, lateral_m)
     if magnitude >= POSITIONAL_MAX_DISTANCE:
         return (pan, 0.0)
     # Queda por distância (inverso suave) com afunilamento até zero em
@@ -2362,8 +2430,22 @@ def positional_level(name, rel_distance, rel_lateral):
     genérico, sem alteração. Função pura, testável headless.
     """
     pan, volume = positional_gain(rel_distance, rel_lateral)
-    exponent = _POSITIONAL_ALERT_EXPONENT.get(
-        SOUND_ALIASES.get(name, name))
+    canonical = SOUND_ALIASES.get(name, name)
+    # Exceção de orientação (Etapa 5C): o ping da caixa e o alarme
+    # do casco vindo não são fontes físicas, são ORDENS de direção
+    # ("vire para esse lado") -- o pan deles continua sendo a
+    # lateral relativa cheia, mesmo com a caixa a 80 m, senão o
+    # pan por rumo (~0,07) apagaria o lado para onde virar. Todo o
+    # resto (motor/whoosh/colisão/item de oponente) é objeto no
+    # mundo e usa o pan por rumo de positional_gain.
+    if canonical in ("item_near", "casco_incoming"):
+        try:
+            pan = _clamp(float(rel_lateral), -1.0, 1.0)
+        except (TypeError, ValueError):
+            pan = 0.0
+        if math.isnan(pan):
+            pan = 0.0
+    exponent = _POSITIONAL_ALERT_EXPONENT.get(canonical)
     if exponent is not None and volume > 0.0:
         volume = volume ** exponent
     return (pan, _clamp(volume, 0.0, 1.0))
@@ -2378,13 +2460,17 @@ def _positional_engine_level(gain, behind=False, rel_distance=None):
     teto de proximidade 0,38 (+0,02 colado, decaindo em 2,5 m)
     e, em ``_positional_levels_raw``, teto do canal forte 0,46
     -- colado ao lado cai ~3 dB e não passa do motor do
-    jogador (canal ~0,50 em velocidade máxima). O preço
-    consciente, medido nos testes recalibrados: frente/atrás
-    a +-15/25 m ~2,1 dB de nível (a discriminação continua no
-    timbre/centroide do balde), inclinação 10->60 m ~4,8 dB e
-    colado ao lado ~1,3 dB abaixo de 5 m à frente em LUFS
-    total (o canal forte continua sendo o lado do oponente).
-    O piso atrás próprio é 0,78, subindo a 0,92 longe
+    jogador (canal ~0,50 em velocidade máxima). Etapa 5C
+    (ponto 3 do Juan, residual da 5B): a discriminação
+    frente/atrás de nível sobe de ~2,1 para ~2,7 dB a +-15/25 m
+    sem desfazer a hierarquia -- piso atrás 0,78 -> 0,74 (atrás
+    cai só ~0,45 dB, continua acima da cama) e teto de
+    proximidade da FRENTE um fio acima (0,39, transição contínua
+    pelo share atrás; ao lado continua 0,38+0,02 e o teto do
+    canal forte 0,46 segue abaixo do jogador). Inclinação
+    10->60 m ~4,8 dB e colado ao lado abaixo de 5 m à frente em
+    LUFS total (o canal forte continua sendo o lado do
+    oponente). O piso atrás próprio é 0,74, subindo a 0,92 longe
     (>45 m): baixar a faixa inteira enterrava quem vem atrás
     sob a cama de música (juízes 93/94), então a redução é no
     perto/canal forte e o longe/atrás continua acima da cama.
@@ -2408,16 +2494,16 @@ def _positional_engine_level(gain, behind=False, rel_distance=None):
             rel_distance, _POSITIONAL_BEHIND_FACTOR)
         # Atrás próprio escalado pela distância longitudinal:
         # a +-2 m (ao lado) quase não penaliza, a partir de
-        # +-8 m vale o piso cheio 0,78 (Etapa 5B; era 0,72).
-        # Longe (>45 m) o piso sobe até 0,92: a -60 m o atrás
-        # continuava sob a cama mesmo com a lei nova (só
-        # +0,2 dB sobre ela na corrida cheia, juiz 94), e a
-        # discriminação frente/atrás ali já vai no timbre
+        # +-8 m vale o piso cheio 0,74 (Etapa 5C; 0,78 na 5B,
+        # 0,72 antes). Longe (>45 m) o piso sobe até 0,92: a
+        # -60 m o atrás continuava sob a cama mesmo com a lei
+        # nova (só +0,2 dB sobre ela na corrida cheia, juiz 94),
+        # e a discriminação frente/atrás ali já vai no timbre
         # escuro do balde -65.
         distance = abs(float(rel_distance))
         share = _behind_share(rel_distance) * min(
             1.0, distance / 8.0)
-        floor = 0.78 + 0.14 * _clamp((distance - 45.0) / 15.0,
+        floor = 0.74 + 0.18 * _clamp((distance - 45.0) / 15.0,
                                      0.0, 1.0)
         own = 1.0 - (1.0 - floor) * share
     elif behind:
@@ -2442,10 +2528,15 @@ def _positional_engine_level(gain, behind=False, rel_distance=None):
     # Teto de proximidade 0,38, com +0,02 colado ao lado
     # (quem pode bater não some), sempre abaixo do canal do
     # jogador; o teto do canal forte (0,46) é aplicado em
-    # _positional_levels_raw, depois do pan.
+    # _positional_levels_raw, depois do pan. Etapa 5C: à frente
+    # o teto sobe um fio (até 0,39, pelo share contínuo -- sem
+    # degrau no cruzamento) para a frente se separar do atrás
+    # em nível sem o colado ao lado subir junto.
     cap = 0.38
     if rel_distance is not None:
         cap += 0.02 * math.exp(-abs(float(rel_distance)) / 2.5)
+        cap += 0.01 * (1.0 - _behind_share(rel_distance)) \
+            * min(1.0, abs(float(rel_distance)) / 8.0)
     return min(level, cap) * own
 
 
@@ -7516,6 +7607,12 @@ class SoundBank:
             # é correção/freio/ping, e essa diferença de cama
             # também separa ordem de referência.
             self._trigger_sidechain(0.85, 0.18)
+        elif name == "edge_rumble":
+            # Zebra repetida na faixa da borda: sidechain bem
+            # leve, como o pulso de permanência -- referência
+            # contínua não bombeia a cama; quem abre espaço é
+            # correção/freio/fora-da-pista.
+            self._trigger_sidechain(0.88, 0.15)
         elif name in _GUIDANCE_SOUNDS:
             self._trigger_guidance_duck()
         elif name in ("item_used", "item_box", "turbo",
@@ -7720,7 +7817,18 @@ class SoundBank:
             base = max(base, 0.34)
         level = self._volume * self._duck_level \
             * base * self._sidechain_factor()
-        gain_l, gain_r = _pan_gains(self._engine_pan * 0.35)
+        # Pan do motor próprio = referência lateral contínua
+        # (Etapa 5C, lição do Top Speed: "seu motor é sua faixa").
+        # Antes o fator 0,35 sobre o pan do jogo (lateral*0,6)
+        # dava pan efetivo máximo de 0,21 na borda e 0,10 na
+        # borda da banda de orientação -- referência inaudível,
+        # parte da sensação de não saber onde está na pista.
+        # Com 0,55 aqui e lateral*0,75 no jogo: centro 0, borda
+        # da banda de orientação (lateral 0,50) ~0,21, borda da
+        # pista (1,0) ~0,41 -- o motor desloca de
+        # verdade sem sair de um ouvido nem brigar com o pan dos
+        # oponentes (que chega a 0,92 colado ao lado).
+        gain_l, gain_r = _pan_gains(self._engine_pan * 0.55)
         return _cap_channel_levels(level * gain_l, level * gain_r,
                                    cap=0.85)
 

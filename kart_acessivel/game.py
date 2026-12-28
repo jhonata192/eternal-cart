@@ -1521,6 +1521,7 @@ class Game:
         self._in_curve_since = None
         self._curve_end_last = 0.0
         self._offroad_beep_last = 0.0
+        self._edge_rumble_last = 0.0  # zebra/borda (Etapa 5C)
         self._was_offroad = False
         # Acumulador do passo fixo da simulação offline (1/60):
         # a calibração do gameplay vale nesse dt; o dt variável
@@ -3139,8 +3140,11 @@ class Game:
         rel_distance = _safe_float(rel_distance, 0.0,
                                    lo=-1e6, hi=1e6)
         rel_lateral = _safe_float(rel_lateral, 0.0)
-        # Contrato do áudio posicional: lateral relativa em -1..1.
-        rel_lateral = max(-1.0, min(1.0, rel_lateral))
+        # Contrato do áudio posicional (Etapa 5C): diferença de
+        # lateral da física, até ~+-2 (bordas opostas) -- o pan por
+        # rumo do audio.py converte para metros; limitar a +-1
+        # aqui apagava metade da separação real entre os karts.
+        rel_lateral = max(-2.0, min(2.0, rel_lateral))
         if not self.accessibility_on:
             return self.play(name, pan=0.0, volume=volume)
         method = getattr(self.sounds, "play_positional", None)
@@ -3342,6 +3346,26 @@ class Game:
             self.speak_throttled("back_on_track", "De volta à pista.",
                                  6.0, priority="low")
         self._was_offroad = offroad
+
+        # Zebra/borda (Etapa 5C, ponto 3 do Juan; lição do Top
+        # Speed: vibração nos 5% extremos): nos últimos metros do
+        # asfalto (|lateral| 0,80..1,0, ainda DENTRO), ronco agudo
+        # e baixo do lado da borda a cada 0,55 s, crescendo com a
+        # penetração. É a referência de borda que faltava: centro
+        # = silêncio de zebra + motor centrado, perto da borda =
+        # zebra daquele lado, fora = ronco grave panoramizado para
+        # o lado de VOLTAR. Sem ela, a pista parecia pequena
+        # porque a borda só existia no som depois de já ter saído.
+        if not offroad and abs(lateral) >= 0.80 \
+                and abs(view.get("speed") or 0.0) > 8.0:
+            if now - getattr(self, "_edge_rumble_last", 0.0) >= 0.55:
+                self._edge_rumble_last = now
+                penetration = min(1.0, (abs(lateral) - 0.80) / 0.20)
+                edge_side = 1.0 if lateral > 0 else -1.0
+                self.play(
+                    "edge_rumble",
+                    pan=edge_side * (0.55 + 0.35 * penetration),
+                    volume=0.35 + 0.40 * penetration)
 
         # Bipes de orientação vêm do cue_state da simulação, em
         # malha fechada: bip rápido (<= 0,55 s) de um lado = vire
@@ -3683,8 +3707,11 @@ class Game:
                 rel_distance = opponent["distance"] - view["distance"]
                 if abs(rel_distance) > 60.0:
                     continue
-                rel_lateral = max(-1.0, min(
-                    1.0, opponent["lateral"] - view["lateral"]))
+                # Diferença de lateral real (até ~+-2 nas bordas
+                # opostas): o pan por rumo do audio.py precisa da
+                # separação em metros, não do valor saturado em 1.
+                rel_lateral = max(-2.0, min(
+                    2.0, opponent["lateral"] - view["lateral"]))
                 # Negativo = ré (timbre próprio no audio.py); acima de
                 # 1 = turbo. Não cortar o sinal: a ré precisa soar ré.
                 ratio = max(-0.6, min(1.3, (opponent.get("speed") or 0.0)
@@ -3946,7 +3973,13 @@ class Game:
         ratio = max(-0.6, min(1.3, (speed or 0.0) / MAX_SPEED)) if MAX_SPEED else 0.0
         # O motor é som básico do jogo (fica sempre); a panorâmica pela
         # lateral é ajuda de acessibilidade e some com ela desligada.
-        pan = max(-0.8, min(0.8, (lateral or 0.0) * 0.6)) \
+        # Etapa 5C: lateral*0,75 (era 0,6) com o fator 0,55 do
+        # audio.py -- referência lateral contínua legível (centro
+        # 0, borda da banda de orientação 0,50 -> pan efetivo
+        # 0,50*0,75*0,55 ~0,21, borda da pista ~0,41; correção do
+        # juiz de acessibilidade: a primeira versão dizia 0,26,
+        # que seria a banda em 0,62), sem sumir num ouvido só.
+        pan = max(-0.85, min(0.85, (lateral or 0.0) * 0.75)) \
             if self.accessibility_on else 0.0
         try:
             self.sounds.update_engine(ratio, pan)

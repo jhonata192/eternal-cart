@@ -179,8 +179,34 @@ _ITEM_BOX_LATERALS = (0.0, -0.55, 0.55, -0.3, 0.3)
 _ITEM_BOX_LATERAL_TOLERANCE = 0.65
 _CURVE_WARNING_STRENGTH = 0.55  # só curva forte avisa: reta/curva leve = silêncio (rodada 3)
 _CURVE_WARNING_MILESTONES = (130.0, 55.0)  # marcos de proximidade (m): aviso + iminente
-_COLLISION_DISTANCE = 5.0
-_COLLISION_LATERAL = 0.2
+# Caixa de colisão com dimensões reais do kart (Etapa 5C, ponto 3
+# do Juan: carros muito perto / pista pequena). Antes 5,0 m
+# longitudinais x 0,20 de lateral (1,4 m): batia de frente-trás com
+# quase dois comprimentos de kart de folga (colisão fantasma, o
+# pelotão parecia um bolo) e deixava passar lado a lado com as
+# carrocerias sobrepostas. Agora longitudinal ~ comprimento do
+# kart (2,6 m) + margem e lateral ~ largura da CARROCERIA
+# (1,64 m / 7 m de meia-pista = 0,234): contato de carroceria é
+# contato, e andar lado a lado a 0,30 de lateral (2,1 m entre
+# centros) é disputa limpa sem batida. Ressalva honesta (juiz de
+# acessibilidade da 5C): a largura TOTAL com rodas traseiras é
+# 2,12 m (track.KART_WIDTH_M), um fio maior que os 2,1 m desse
+# lado a lado -- as rodas podem encostar visualmente antes da
+# caixa; alargar a caixa até as rodas (0,30) faria o lado a lado
+# limpo virar batida, então a caixa fica na carroceria, declarado.
+_COLLISION_DISTANCE = 3.2
+_COLLISION_LATERAL = 0.24
+# Gate lateral do desvio da IA (correção da 5C, juiz de código):
+# vizinho longitudinalmente perto mas já separado de lateral não
+# empurra a linha ideal -- sem gate, kart na outra borda (1,44 de
+# lateral de distância) ainda deslocava o alvo em 0,5 e o oponente
+# derivava para a zebra sem ninguém por perto. 0,90 = 6,3 m entre
+# centros: dentro disso abrir espaço ainda é manobra de pelotão
+# (gate mais apertado, 0,60, foi medido e piorou o balanceamento
+# -- fácil treinado 100% de vitória, normal novato pódio 25%->8%
+# -- porque o desvio também espalha o pelotão), fora disso já é
+# outra faixa da pista e não desloca a linha de ninguém.
+_AI_AVOID_LATERAL = 0.90
 _COLLISION_COOLDOWN = 2.5
 _LATERAL_LIMIT = 1.4  # parede lateral: não dá para ir muito além da pista
 # Tetos de entidades vivas (poças/projéteis): com 8 karts e itens
@@ -1770,9 +1796,43 @@ def _collide(a, b):
         kart.drift_charge = 0.0
         kart.drift_tier = 0
         kart.drifting = False
-    push = 0.3 if a.lateral >= b.lateral else -0.3
-    a.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, a.lateral + push))
-    b.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, b.lateral - push))
+    # Empurrão de separação menor que o antigo 0,3 (2,1 m de
+    # teleporte lateral por kart): 0,18 separa os centros em
+    # +0,36 de lateral (2,5 m), fora da caixa de colisão.
+    # Clamp de borda (correção da 5C, ressalva do juiz de
+    # acessibilidade): batida encostada na borda NÃO joga ninguém
+    # para fora -- quem já está em |lateral| >= 1 não é empurrado
+    # mais para fora, e quem está dentro para no máximo na borda
+    # (1,0); o que faltar de separação o outro kart compensa
+    # andando para dentro. Sem isso, a=0,95/b=0,85 terminava com
+    # a=1,13: a batida punia com offroad quem estava na pista.
+    push = 0.18 if a.lateral >= b.lateral else -0.18
+
+    def _capped(kart, delta):
+        # Teto de magnitude: nunca além da borda, nem além de onde
+        # já está se já estiver fora (empurrão nunca piora o fora).
+        cap = max(1.0, abs(kart.lateral))
+        return max(-cap, min(cap, kart.lateral + delta))
+
+    a_target = _capped(a, push)
+    b_target = _capped(b, -push)
+    # Separação que o clamp comeu: compensa no outro kart, na
+    # direção do empurrão dele (para dentro, no caso da borda).
+    # Tolerância de epsilon (correção da 5C, juiz de código): o
+    # deslocamento cheio pode computar 0,179999... < 0,18 (ex.:
+    # -1 + 0,18), e sem a tolerância isso disparava o ramo de
+    # compensação do kart errado -- em (-1, -1) a separação
+    # final ficava 0,18, dentro da caixa de colisão (0,24).
+    # 1e-9 fica muito abaixo de qualquer shortfall real do clamp.
+    shortfall = 2.0 * abs(push) - abs(a_target - b_target
+                                      - (a.lateral - b.lateral))
+    if shortfall > 0.0:
+        if abs(a_target - a.lateral) < abs(push) - 1e-9:
+            b_target = _capped(b, -push - math.copysign(shortfall, push))
+        elif abs(b_target - b.lateral) < abs(push) - 1e-9:
+            a_target = _capped(a, push + math.copysign(shortfall, push))
+    a.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, a_target))
+    b.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, b_target))
     return events
 
 
@@ -2232,12 +2292,19 @@ def _crossed_item_box(kart, previous_distance, distance):
 def _grid_slot(index):
     """Posição (distância, lateral) do slot ``index`` do grid de largada.
 
-    Fileiras de dois karts, escalonadas: cada fileira 7 m atrás da
-    anterior e o kart da direita 2,5 m atrás do da esquerda, com laterais
-    opostos. Distâncias e laterais são distintos entre slots vizinhos.
+    Fileiras de dois karts, escalonadas (Etapa 5C, ponto 3 do Juan:
+    carros muito perto): cada fileira 10 m atrás da anterior (o
+    espaçamento longitudinal mínimo do grid do Top Speed lido no
+    ponto 8; antes 7 m, com 8 karts espremidos em 23,5 m) e o kart
+    da direita 3,5 m atrás do da esquerda, com laterais opostos em
+    +-0,58 (4,1 m do centro; antes +-0,45): separação lateral de
+    8,1 m entre os dois da fileira e ainda 1,9 m da roda traseira
+    (largura total 2,12 m) até a borda. Distâncias e laterais são
+    distintos entre slots vizinhos. O jogador continua largando no
+    centro lateral (referência sonora neutra), no meio do pelotão.
     """
     row, col = divmod(index, 2)
-    return -7.0 * row - 2.5 * col, (-0.45 if col == 0 else 0.45)
+    return -10.0 * row - 3.5 * col, (-0.58 if col == 0 else 0.58)
 
 
 class _Countdown:
@@ -2333,6 +2400,14 @@ class Race:
         self._ai = []  # estado interno de cada oponente, na mesma ordem
         opponent_slots = [i for i in range(num_opponents + 1)
                           if i != self._player_grid_index]
+        # Faixas laterais próprias espalhadas pela largura útil da
+        # pista (Etapa 5C, ponto 3 do Juan): 7 faixas distintas de
+        # -0,72 a +0,72 (passo 0,24 = 1,68 m, largura da carroceria), em vez
+        # das 5 antigas (-0,6..+0,6 repetindo a cada 5, com dois
+        # oponentes dividindo a mesma faixa). Embaralhadas pela
+        # seed para a faixa não colar no slot do grid nem no skill.
+        lanes = [-0.72 + 0.24 * i for i in range(7)]
+        self._rng.shuffle(lanes)
         for i in range(num_opponents):
             name = _OPPONENT_NAMES[i % len(_OPPONENT_NAMES)]
             if i >= len(_OPPONENT_NAMES):
@@ -2346,8 +2421,9 @@ class Race:
                                           + self._rng.uniform(-0.004, 0.004))),
                 "phase": self._rng.uniform(0, math.tau),
                 # Faixa lateral própria: o pelotão não anda todo na
-                # mesma linha ideal se batendo (rodada 3).
-                "lane": -0.6 + 0.3 * (i % 5),
+                # mesma linha ideal se batendo (rodada 3; espalhada
+                # pela largura útil na Etapa 5C, ver ``lanes``).
+                "lane": lanes[i % len(lanes)],
                 "offset": self._rng.uniform(-_AI_OFFSET_RANGE[self.difficulty],
                                         _AI_OFFSET_RANGE[self.difficulty]),
                 "item_delay": None,  # espera antes de usar o item pego
@@ -2515,26 +2591,56 @@ class Race:
 
         # Linha ideal simples: busca o lado interno da curva à frente, com um
         # balanço senoidal individual para não andarem todos colados.
-        ideal = max(-0.8, min(0.8, curve_ahead * 0.6))
-        ideal = 0.55 * ideal + 0.45 * ai.get("lane", 0.0)
+        # Etapa 5C (ponto 3 do Juan): a faixa própria entra INTEIRA
+        # na reta -- a mistura antiga (0,55*curva + 0,45*faixa)
+        # comprimia as faixas +-0,6 para +-0,27 na reta e o pelotão
+        # inteiro andava no corredor central de +-0,35, a sensação
+        # de pista pequena com carros colados. Agora a faixa manda
+        # na reta (pelotão espalhado de -0,72 a +0,72) e cede
+        # progressivamente na curva, onde a linha interna importa.
+        lane = ai.get("lane", 0.0)
+        curve_line = max(-0.8, min(0.8, curve_ahead * 0.6))
+        ideal = lane * (1.0 - 0.55 * abs(curve_ahead)) \
+            + 0.55 * curve_line
         ideal += ai["offset"] + math.sin(self.time * 0.5 + ai["phase"]) * _AI_WOBBLE[self.difficulty]
         # Sem item e caixa perto: busca o lateral da caixa, como o
         # jogador precisa fazer (agência espacial vale para todos).
+        # Com desvio da própria faixa (5C): todos mirando o MESMO
+        # lateral exato da caixa era um funil de colisão a cada
+        # 700 m; a tolerância de coleta é 0,65, então buscar a
+        # caixa deslocado de até 0,25 pela faixa ainda pega o item
+        # sem empilhar o pelotão num ponto só.
         if kart.item is None:
             _idx, box_absolute, box_lateral = next_item_box(kart.distance)
             if box_absolute - kart.distance <= 120.0:
-                ideal = box_lateral
-        # Desvia do jogador quando estão lado a lado, para não ficar batendo.
-        if abs(kart.distance - self.player.distance) < 18.0:
-            ideal += 0.55 if kart.lateral >= self.player.lateral else -0.55
+                ideal = box_lateral + 0.35 * lane
+        # Desvio de quem está perto, com TETO no total (5C): antes
+        # cada vizinho somava +-0,5/0,55 sem limite -- com três
+        # karts por perto o alvo saturava no clamp e o oponente
+        # atravessava a pista (e o jogador) de uma vez. Agora os
+        # empurrões são coletados e o total é limitado a +-0,6:
+        # abrir espaço é um deslocamento, não uma soma por vizinho.
+        avoidance = 0.0
+        # Desvia do jogador quando estão lado a lado, para não ficar
+        # batendo. Gate lateral (_AI_AVOID_LATERAL, correção da 5C):
+        # perto no longitudinal mas já separado de lateral não
+        # desloca a linha -- sem gate o desvio empurrava o oponente
+        # para a zebra por causa de kart na outra borda da pista.
+        if (abs(kart.distance - self.player.distance) < 18.0
+                and abs(kart.lateral - self.player.lateral)
+                < _AI_AVOID_LATERAL):
+            avoidance += 0.55 if kart.lateral >= self.player.lateral else -0.55
         # E desvia dos outros oponentes: sem isso o pelotão andava colado
         # na mesma linha ideal e batia dezenas de vezes por corrida
         # (rodada 2: 21-38 colisões IA x IA). Cada um procura seu espaço.
         for other in self.opponents:
             if other is kart or other.finished:
                 continue
-            if abs(kart.distance - other.distance) < 16.0:
-                ideal += 0.5 if kart.lateral >= other.lateral else -0.5
+            if (abs(kart.distance - other.distance) < 16.0
+                    and abs(kart.lateral - other.lateral)
+                    < _AI_AVOID_LATERAL):
+                avoidance += 0.5 if kart.lateral >= other.lateral else -0.5
+        ideal += max(-0.6, min(0.6, avoidance))
         # No vácuo já carregado, sai do alinhamento para passar.
         if kart.slipstream_time > 0.8:
             for other in [self.player] + self.opponents:
@@ -2558,8 +2664,13 @@ class Race:
                  + (ideal - kart.lateral) * 2.0)
         steer = max(-1.0, min(1.0, steer))
         # Perto demais do jogador, vira forte para o lado oposto.
-        if (abs(kart.distance - self.player.distance) < 18.0
-                and abs(kart.lateral - self.player.lateral) < 0.5):
+        # Etapa 5C: só no contato iminente (10 m / 0,35 de lateral);
+        # a janela antiga (18 m / 0,5) fazia o oponente dar volante
+        # cheio e atravessar a frente do jogador ainda longe --
+        # movimento imprevisível que o áudio não acompanhava. Longe
+        # do contato quem manda é a linha ideal com desvio (acima).
+        if (abs(kart.distance - self.player.distance) < 10.0
+                and abs(kart.lateral - self.player.lateral) < 0.35):
             steer = 1.0 if kart.lateral >= self.player.lateral else -1.0
         # Freia sempre que está acima do perfil de velocidade da curva,
         # como um piloto treinado. (Antes só freava em curva forte e

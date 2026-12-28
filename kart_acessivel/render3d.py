@@ -89,11 +89,23 @@ except Exception:  # pragma: no cover
     _build_item_model = None
     _to_render3d_mesh = None
 
-try:  # Lateral física da caixa (fonte única: race.py).
+try:  # Lateral física da caixa e slot do grid (fonte única: race.py).
+    from .race import _grid_slot as _race_grid_slot
     from .race import item_box_lateral as _item_box_lateral
 except Exception:  # pragma: no cover
     def _item_box_lateral(index):
         return (0.0, -0.55, 0.55, -0.3, 0.3)[(max(1, index) - 1) % 5]
+
+    def _race_grid_slot(index):
+        # Espelho de emergência de race._grid_slot (Etapa 5C):
+        # fileiras de 10 m, direita 3,5 m atrás, laterais +-0,58.
+        row, col = divmod(max(0, index), 2)
+        return -10.0 * row - 3.5 * col, (-0.58 if col == 0 else 0.58)
+
+try:  # Escala física da pista (fonte única: track.py, Etapa 5C).
+    from .track import TRACK_HALF_WIDTH_M as _TRACK_HALF_WIDTH_M
+except Exception:  # pragma: no cover
+    _TRACK_HALF_WIDTH_M = 7.0
 
 __all__ = [
     "Mesh",
@@ -124,8 +136,10 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 #: Metade da largura do asfalto, em metros. ``lateral`` 1.0 da física
-#: (borda da pista) corresponde a este deslocamento do centro.
-ROAD_HALF_WIDTH = 7.0
+#: (borda da pista) corresponde a este deslocamento do centro. Fonte
+#: única em ``track.TRACK_HALF_WIDTH_M`` (Etapa 5C): gráfico, física
+#: e áudio posicional leem a mesma escala lateral.
+ROAD_HALF_WIDTH = _TRACK_HALF_WIDTH_M
 
 #: Curvatura (1/m) de uma curva ``curve=1``. Raio de ~278 m na curva
 #: máxima; uma curva 0,8 ao longo de 180 m gira o rumo ~30 graus, que é
@@ -2781,15 +2795,22 @@ def _normalize_view(view, race, track, track_index, player_id):
         # fisica mantem todos na distancia 0 e so aplica os slots
         # no "vai" — sem isto o render empilhava 3-4 karts no
         # mesmo ponto (nomes desligados, digitos sobrepostos
-        # lendo como "8" em todos). Espelha race._grid_slot:
-        # fileiras de dois, 7 m por fileira, direita 2,5 m atras.
-        def _slot(index):
-            row, col = divmod(max(0, index), 2)
-            return -7.0 * row - 2.5 * col
-        player_slot = _slot(int(player.get("position") or 1) - 1)
+        # lendo como "8" em todos). Os slots vem IMPORTADOS de
+        # race._grid_slot (correcao da 5C, juiz de codigo: o
+        # espelho manual antigo -- fileiras de 7 m, direita 2,5 m
+        # atras -- ficou para tras quando a fisica passou a
+        # 10 m/3,5 m na 5C, e o pelotao dava um salto visual no
+        # "vai"). Distancia E lateral visuais = slot fisico
+        # relativo ao slot do jogador (offline ele larga no
+        # centro lateral/distancia 0; online, no slot dele).
+        player_slot = _race_grid_slot(
+            max(0, int(player.get("position") or 1) - 1))[0]
         for kart in opponents:
+            slot_distance, slot_lateral = _race_grid_slot(
+                max(0, int(kart.get("position") or 1) - 1))
             kart["distance"] = player["distance"] + (
-                _slot(int(kart.get("position") or 1) - 1) - player_slot)
+                slot_distance - player_slot)
+            kart["lateral"] = slot_lateral
     for pool in raw_pools:
         pools.append({
             "distance": _clamp(_finite(_get(pool, "distance", 0.0)),

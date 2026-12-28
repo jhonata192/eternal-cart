@@ -10,6 +10,34 @@ reutilizado pelo cliente (áudio) e pelo servidor online.
 import bisect
 from dataclasses import dataclass, field
 
+# Escala física única da pista (Etapa 5C, ponto 3 do Juan: "pista
+# pequena para acomodar os carros"). A lateral da física é abstrata
+# (-1 = borda esquerda, 0 = centro, +1 = borda direita), mas ela TEM
+# escala em metros -- a mesma que o render 3D desenha
+# (``render3d.ROAD_HALF_WIDTH`` importa daqui) e que o áudio
+# posicional usa para converter lateral em metros no pan por rumo.
+# Diagnóstico medido: a pista já tem 14 m de largura (mais que os
+# 10 m do Top Speed lido no ponto 8), ~6,6 larguras totais de kart
+# (com rodas; ~8,5 só de carroceria -- correção do juiz de
+# acessibilidade da 5C: a primeira versão ignorava as rodas e
+# superestimava a folga); o que parecia pequeno era o corredor ÚTIL
+# percebido (banda de orientação +-0,50, faixas da IA comprimidas
+# em +-0,32, grid de 7 m e caixa de colisão de 5 m longitudinais),
+# não a largura bruta. Alargar o número sem mexer nisso só
+# afastaria a borda da referência sonora.
+TRACK_HALF_WIDTH_M = 7.0  # lateral 1.0 (borda) = 7 m do centro
+TRACK_WIDTH_M = 2.0 * TRACK_HALF_WIDTH_M  # 14 m de asfalto
+# Largura TOTAL do kart no modelo 3D (render3d.WHEEL_LAYOUT): roda
+# traseira centrada em +-0,86 m com 0,40 m de largura, ou seja
+# 2 x (0,86 + 0,20) = 2,12 m de fora a fora. A carroceria sozinha
+# (side pods) tem 1,64 m -- é ela que a caixa de colisão lateral
+# de race.py aproxima, então as rodas traseiras podem encostar
+# visualmente um fio antes do contato de carroceria; declarado
+# aqui para nenhuma conta de folga usar o número menor sem dizer.
+KART_WIDTH_M = 2.12  # largura total, rodas traseiras incluídas
+KART_BODY_WIDTH_M = 1.64  # só a carroceria (side pods) no modelo 3D
+KART_LENGTH_M = 2.6  # comprimento aproximado do modelo 3D
+
 
 @dataclass
 class Segment:
