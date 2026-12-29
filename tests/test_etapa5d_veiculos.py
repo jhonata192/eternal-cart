@@ -562,8 +562,15 @@ class FluxoJogoTest(unittest.TestCase):
         self.game_module = game_module
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self._saved_home = os.environ.get("HOME")
+        # Path.home() no Windows lê USERPROFILE, não HOME: sem
+        # isolar os dois, a config salva vazava para a pasta real
+        # do runner e o veículo de um teste (moto) contaminava o
+        # próximo (menu abrindo em moto, ficha de 162 no lugar da
+        # de 158) -- mesmo isolamento do test_game_smoke.
+        self._saved_home = {key: os.environ.get(key)
+                            for key in ("HOME", "USERPROFILE")}
         os.environ["HOME"] = self._tmp.name
+        os.environ["USERPROFILE"] = self._tmp.name
         self.addCleanup(self._restore_home)
         _FakeSpeech.instances.clear()
         _FakeSounds.instances.clear()
@@ -575,10 +582,11 @@ class FluxoJogoTest(unittest.TestCase):
         self.addCleanup(self._quit)
 
     def _restore_home(self):
-        if self._saved_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = self._saved_home
+        for key, value in self._saved_home.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
     def _quit(self):
         try:

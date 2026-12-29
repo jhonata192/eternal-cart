@@ -554,18 +554,15 @@ TUTORIAL_PAGES: list[str] = [
     (
         "Para começar. Na primeira abertura o jogo pergunta se "
         "quer acessibilidade, com leitor de tela já falando; a "
-        "escolha fica salva e F2 liga e desliga a qualquer hora. "
-        "Ao jogar offline você escolhe a pista, depois o veículo "
-        "e depois a dificuldade. O carro, Carro Lume Kart S, é "
-        "estável e resistente; a moto, Moto Vento Falcão, é mais "
-        "rápida, desvia e faz curva mais rápido, mas colisão, "
-        "óleo e sair da pista custam bem mais nela: é o veículo "
-        "de especialista. Ao focar em cada veículo você ouve o "
-        "nome, depois o motor sem fala por cima e em seguida a "
-        "ficha falada; a tecla I repete a ficha e a escolha fica "
-        "salva. Comece no fácil, de "
-        "carro, freie ao ouvir curva forte e faça "
-        "freio e drift andarem juntos. Boa corrida!"
+        "escolha fica salva e F2 liga e desliga. Offline, você "
+        "escolhe pista, veículo e dificuldade. O carro Lume "
+        "Kart S é estável e resistente; a moto Vento Falcão é "
+        "mais rápida e ágil, mas colisão, óleo e sair da pista "
+        "custam bem mais: é de especialista. Ao focar num "
+        "veículo, ouve o nome, o motor sem fala por cima e a "
+        "ficha; I repete a ficha e a escolha fica salva. "
+        "Comece no fácil, de carro, freie ao ouvir curva forte "
+        "e faça freio e drift juntos. Boa corrida!"
     ),
 ]
 

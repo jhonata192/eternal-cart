@@ -504,6 +504,28 @@ class UidPorCorridaTest(unittest.TestCase):
                         num_opponents=5, seed=seed)
             events = []
             for step in range(800):
+                if step == 300:
+                    # Etapa 5D: o pelotão com motos mudou a
+                    # trajetória da seed 2024 e nenhum casco
+                    # natural mirava mais o jogador na janela
+                    # (ids == [] no CI, com o determinismo
+                    # intacto). Encenar o atirador garante o
+                    # projétil sem depender da trajetória: um
+                    # oponente 35 m atrás, na mesma linha, com
+                    # casco e sem espera de IA; os demais saem
+                    # da linha entre ele e o jogador.
+                    shooter = race.opponents[0]
+                    shooter.distance = race.player.distance - 35.0
+                    shooter.lateral = race.player.lateral
+                    shooter.speed = race.player.speed
+                    shooter.item = "casco"
+                    race._ai[0]["item_delay"] = 0.0
+                    race._ai[0]["item_waited"] = 0.0
+                    for other in race.opponents[1:]:
+                        if (shooter.distance < other.distance
+                                < race.player.distance + 5.0):
+                            other.distance = (
+                                race.player.distance + 80.0)
                 events.extend(race.update(
                     0.05, steer=simple_steer(track, race.player),
                     accelerate=True,
