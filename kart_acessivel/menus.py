@@ -13,9 +13,11 @@ from typing import Any, Iterable, Optional
 
 try:  # Importação normal como parte do pacote kart_acessivel.
     from .config import DIFFICULTIES, DIFFICULTY_LABELS
+    from .vehicles import VEHICLE_IDS, get_vehicle, vehicle_ficha
 except ImportError:  # Execução/teste do arquivo isolado.
     try:
         from config import DIFFICULTIES, DIFFICULTY_LABELS  # type: ignore
+        from vehicles import VEHICLE_IDS, get_vehicle, vehicle_ficha  # type: ignore
     except ImportError:
         DIFFICULTIES = ["facil", "normal", "dificil"]  # type: ignore
         DIFFICULTY_LABELS = {  # type: ignore
@@ -23,6 +25,16 @@ except ImportError:  # Execução/teste do arquivo isolado.
             "normal": "Normal",
             "dificil": "Difícil",
         }
+        VEHICLE_IDS = ["carro", "moto"]  # type: ignore
+
+        def get_vehicle(value):  # type: ignore
+            class _Spec:
+                label = "Moto Vento Falcão" if value == "moto" \
+                    else "Carro Lume Kart S"
+            return _Spec()
+
+        def vehicle_ficha(value):  # type: ignore
+            return get_vehicle(value).label + "."
 
 __all__ = [
     "MenuItem",
@@ -30,6 +42,7 @@ __all__ = [
     "accessibility_menu",
     "main_menu",
     "track_menu",
+    "vehicle_menu",
     "difficulty_menu",
     "pause_menu",
     "online_menu",
@@ -218,7 +231,7 @@ def main_menu() -> Menu:
             MenuItem(
                 "Configurações",
                 "settings",
-                description="Acessibilidade, volumes, velocidade da fala, voltas, dificuldade e servidor.",
+                description="Acessibilidade, volumes, velocidade da fala, voltas, dificuldade, veículo e servidor.",
             ),
             MenuItem("Sair", "quit", description="Fecha o jogo."),
         ],
@@ -251,6 +264,36 @@ def track_menu(tracks: Iterable[Any]) -> Menu:
             )
         )
     return Menu("Escolha a pista", items)
+
+
+def vehicle_menu() -> Menu:
+    """Menu de veículo (Etapa 5D), antes da dificuldade.
+
+    Cada item anuncia a ficha completa do veículo (marca fictícia,
+    velocidade máxima, pontos fortes e fracos) -- a escolha é
+    informada pelo ouvido, sem depender da tela. ``value`` é o
+    identificador (carro/moto); o carro é o recomendado para
+    começar e o padrão de quem nunca escolheu.
+    """
+    return Menu(
+        "Escolha o veículo",
+        [
+            MenuItem(
+                label=get_vehicle(vehicle).label,
+                action="vehicle",
+                value=vehicle,
+                recommended=(vehicle == "carro"),
+                description=(
+                    vehicle_ficha(vehicle)
+                    + " Ao focar, você ouve primeiro o nome, depois "
+                    "o motor sem fala por cima e em seguida esta "
+                    "ficha; a tecla I repete a ficha completa. "
+                    "Enter confirma e vai para a dificuldade."
+                ),
+            )
+            for vehicle in VEHICLE_IDS
+        ],
+    )
 
 
 def difficulty_menu() -> Menu:
@@ -401,6 +444,17 @@ def settings_menu(settings: Any) -> Menu:
                 description=adjust,
             ),
             MenuItem(
+                f"Veículo: {get_vehicle(getattr(settings, 'vehicle', 'carro')).label}",
+                "settings_vehicle",
+                value=getattr(settings, "vehicle", "carro"),
+                description=(
+                    f"{adjust} Carro é estável e resistente; moto é "
+                    "mais rápida e ágil, mas frágil em colisão, óleo "
+                    "e fora da pista. A escolha também aparece antes "
+                    "da dificuldade ao jogar offline e fica salva."
+                ),
+            ),
+            MenuItem(
                 f"Nome do jogador: {getattr(settings, 'player_name', 'Jogador')}",
                 "settings_player_name",
                 value=getattr(settings, "player_name", "Jogador"),
@@ -501,7 +555,16 @@ TUTORIAL_PAGES: list[str] = [
         "Para começar. Na primeira abertura o jogo pergunta se "
         "quer acessibilidade, com leitor de tela já falando; a "
         "escolha fica salva e F2 liga e desliga a qualquer hora. "
-        "Comece no fácil, freie ao ouvir curva forte e faça "
+        "Ao jogar offline você escolhe a pista, depois o veículo "
+        "e depois a dificuldade. O carro, Carro Lume Kart S, é "
+        "estável e resistente; a moto, Moto Vento Falcão, é mais "
+        "rápida, desvia e faz curva mais rápido, mas colisão, "
+        "óleo e sair da pista custam bem mais nela: é o veículo "
+        "de especialista. Ao focar em cada veículo você ouve o "
+        "nome, depois o motor sem fala por cima e em seguida a "
+        "ficha falada; a tecla I repete a ficha e a escolha fica "
+        "salva. Comece no fácil, de "
+        "carro, freie ao ouvir curva forte e faça "
         "freio e drift andarem juntos. Boa corrida!"
     ),
 ]
@@ -725,8 +788,25 @@ TUTORIAL_DETAIL_PAGES: list[str] = [
         "No menu principal, escolha Jogar offline para correr contra "
         "adversários controlados pelo computador, sem precisar de "
         "internet. "
-        "Você escolhe a pista e a dificuldade: fácil, normal ou "
-        "difícil, e o número de voltas vem das Configurações. "
+        "Você escolhe a pista, depois o veículo e depois a "
+        "dificuldade: fácil, normal ou difícil, e o número de "
+        "voltas vem das Configurações. O carro, Carro Lume Kart "
+        "S, marca fictícia Lume, faz 158 quilômetros por hora, é "
+        "estável e aguenta melhor colisão, óleo, casco e terra. "
+        "A moto, Moto Vento Falcão, marca fictícia Vento, faz "
+        "162 quilômetros por hora, desvia e faz curva mais "
+        "rápido, passa em espaços apertados e tem motor de som "
+        "mais agudo; em troca colisão, óleo e casco custam bem "
+        "mais, fora da pista ela perde muita velocidade, a "
+        "retomada é um pouco mais lenta e turbo e drift rendem "
+        "menos: é o veículo de especialista, e no difícil ela "
+        "pune muito mais o erro que o carro. No menu de veículo, "
+        "ao focar você ouve o nome, depois um trecho do motor sem "
+        "fala por cima e em seguida a ficha completa; a tecla I "
+        "repete a ficha, Enter confirma, Escape "
+        "volta para a pista, e a escolha fica salva também nas "
+        "Configurações. Parte dos adversários do computador "
+        "corre de moto, com som de motor próprio. "
         "É o melhor modo para treinar o lado do motor e os avisos de "
         "curva antes de enfrentar outros jogadores."
     ),
@@ -753,7 +833,8 @@ TUTORIAL_DETAIL_PAGES: list[str] = [
         "posicional, e a escolha fica salva. "
         "Lá você também ajusta o volume dos efeitos, o volume e a "
         "velocidade da voz de reserva, o número de voltas, a "
-        "dificuldade, seu nome de jogador e o endereço e a porta do "
+        "dificuldade, o veículo, seu nome de jogador e o endereço "
+        "e a porta do "
         "servidor. Falando pelo leitor de tela, NVDA, JAWS ou Orca, "
         "o volume e a velocidade são os do próprio leitor: zerar o "
         "volume da voz aqui não silencia o leitor. Esses ajustes "

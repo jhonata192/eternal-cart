@@ -659,7 +659,8 @@ class EngineCacheAndCrossfadeTest(unittest.TestCase):
 
     def test_warmup_precomputes_whole_engine_grid(self):
         from kart_acessivel.audio import (
-            ENGINE_REAL_FILE, ENGINE_REVERSE_FILE)
+            ENGINE_REAL_FILE, ENGINE_REVERSE_FILE,
+            _ENGINE_MOTO_ANCHOR_RATIOS, _engine_key_for)
 
         bank = self.make_bank()
         bank._warm_sound_cache()
@@ -668,8 +669,15 @@ class EngineCacheAndCrossfadeTest(unittest.TestCase):
         # derivam da âncora mais próxima em fundo.
         anchors = {(ENGINE_REAL_FILE, round(1.0 + 0.20 * i, 2), 0, 0)
                    for i in range(13)}
-        anchors |= {(ENGINE_REVERSE_FILE, round(0.30 + 0.02 * i, 2),
-                     0, 0) for i in range(8)}
+        # Moto (5D): grade alcançável inteira fixada (lenta ao
+        # turbo 1,22, fatores a <=0,60) -- sem os extremos mal
+        # posicionados 1,42/4,83 da primeira versão.
+        anchors |= {_engine_key_for(ratio, vehicle="moto")
+                    for ratio in _ENGINE_MOTO_ANCHOR_RATIOS}
+        # Ré: âncoras a cada 0,06 (derivação cobre +-0,031);
+        # eram 8 a cada 0,02 -- margem de warmup (Etapa 5D).
+        anchors |= {(ENGINE_REVERSE_FILE, factor, 0, 0)
+                    for factor in bank._POSITIONAL_REVERSE_FACTORS}
         self.assertTrue(anchors.issubset(bank._engine_pcm_cache))
         self.assertTrue(anchors.issubset(bank._pinned_engine_keys))
         self.assertLessEqual(len(bank._engine_pcm_cache),

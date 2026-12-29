@@ -46,14 +46,14 @@ PROFILES = {
 
 
 def run_race(track_index=0, difficulty="normal", profile="treinado",
-             seed=0, laps=None, use_items=True):
+             seed=0, laps=None, use_items=True, vehicle="carro"):
     """Uma corrida completa do piloto audível; registro determinístico."""
     if laps is None:
         laps = Settings().laps
     params = PROFILES[profile]
     track = get_tracks()[track_index]
     race = Race(track, difficulty=difficulty, laps=laps,
-                num_opponents=NUM_OPPONENTS, seed=seed)
+                num_opponents=NUM_OPPONENTS, seed=seed, vehicle=vehicle)
     rng = random.Random(20000 + seed)
     decision = (0.0, True, False, False)
     t_decide = 0.0
@@ -110,7 +110,7 @@ def run_race(track_index=0, difficulty="normal", profile="treinado",
         if t_decide <= 0:
             t_decide = params["react"]
             state = cue_state(track, player.distance, player.speed,
-                              player.lateral, difficulty)
+                              player.lateral, difficulty, vehicle)
             steer = (float(state["guidance_side"])
                      if state["beep_interval"] is not None else 0.0)
             if steer and rng.random() < params["steer_error"]:

@@ -726,12 +726,15 @@ class NetClient:
     # Ações do jogador (cliente -> servidor)
     # ------------------------------------------------------------------
     def create_room(self, name: str, track_index: int = 0,
-                    difficulty: str = "normal", laps: int = 3) -> None:
+                    difficulty: str = "normal", laps: int = 3,
+                    vehicle: str = "carro") -> None:
         """Pede ao servidor para criar uma sala e entrar nela como anfitrião.
 
         A resposta chega como mensagem ``room_created`` (ou ``error``),
         retirada com :meth:`poll` ou :meth:`wait_for`. A dificuldade é
-        guardada na sala e vale na física da corrida online.
+        guardada na sala e vale na física da corrida online. O
+        veículo (Etapa 5D) é o campo opcional ``vehicle``: servidor
+        antigo ignora, servidor novo guarda e devolve no snapshot.
         """
         try:
             track_index = int(track_index)
@@ -744,10 +747,13 @@ class NetClient:
             "track_index": track_index,
             "difficulty": str(difficulty),
             "laps": laps,
+            "vehicle": ("moto" if str(vehicle).strip().lower() == "moto"
+                        else "carro"),
             "version": PROTOCOL_VERSION,
         })
 
-    def join_room(self, code: str, name: str) -> None:
+    def join_room(self, code: str, name: str,
+                  vehicle: str = "carro") -> None:
         """Pede para entrar na sala de código ``code`` com o nome ``name``.
 
         A resposta chega como mensagem ``joined`` (ou ``error``). Ao
@@ -764,6 +770,8 @@ class NetClient:
             "type": "join_room",
             "code": code,
             "name": self._clean_name(name),
+            "vehicle": ("moto" if str(vehicle).strip().lower() == "moto"
+                        else "carro"),
             "version": PROTOCOL_VERSION,
         })
 

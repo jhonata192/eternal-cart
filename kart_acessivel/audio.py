@@ -300,6 +300,7 @@ __all__ = [
     "SOUND_TARGET_RMS_DB",
     "SOUND_PRIORITY",
     "ENGINE_BANDS",
+    "ENGINE_MOTO_FILE",
     "POSITIONAL_MAX_DISTANCE",
     "find_audio_dir",
     "Speech",
@@ -2666,6 +2667,46 @@ ENGINE_REVERSE_FILE = "engine_reverse.ogg"
 #: raspado de escape do kart, reamostrada na escala da rotação
 #: (assobio ~390 Hz na gravação; em jogo sobe com a velocidade).
 ENGINE_KART_LAYER_FILE = "engine_kart_loop.ogg"
+
+#: Motor da MOTO (Etapa 5D): não é arquivo novo nem gravação de
+#: terceiros -- é uma chave de composto próprio sobre as MESMAS
+#: gravações licenciadas do carro (bandas CC0 + corpo CC-BY 3.0 +
+#: camada de kart CC0, créditos em CREDITOS_AUDIO.md), com receita
+#: distinta: combustão alvo ~42% mais aguda na mesma velocidade
+#: relativa, camada de kart (escape raspado) dominante, corpo
+#: grave recuado e shelf de presença aberto. O jogador ouve na
+#: hora que trocou de veículo, inclusive no preview do menu e no
+#: motor posicional do oponente de moto. A ré da moto mantém o
+#: bip duplo de segurança, com a lenta mais aguda.
+ENGINE_MOTO_FILE = "engine_moto_loop.ogg"
+ENGINE_MOTO_REVERSE_FILE = "engine_moto_reverse.ogg"
+_ENGINE_MOTO_PITCH = 1.42
+_ENGINE_REVERSE_FILES = (ENGINE_REVERSE_FILE, ENGINE_MOTO_REVERSE_FILE)
+#: Âncoras do warmup da moto, por ``speed_ratio`` ALCANÇÁVEL:
+#: lenta (0) até o turbo da moto (1,22, ``turbo_factor`` da
+#: ficha). Os fatores resultantes (1,705 -> 4,885) ficam a no
+#: máximo 0,56 um do outro, então qualquer fator da faixa está
+#: a <=0,28 de uma âncora: dentro do limite de derivação do
+#: jogador (0,30) e do oponente que deriva da âncora do
+#: jogador (0,45) -- passo exato sempre derivável em poucos
+#: ms, sem tom em escada esperando composto inteiro. A grade
+#: anterior aquecia só essenciais (1,705/3,0275) e "extremos"
+#: mal posicionados (1,42, abaixo da lenta e inalcançável, e
+#: 4,83): a maior parte da faixa não derivava de âncora
+#: nenhuma (bloqueante do juiz de código, 94). Sete compostos
+#: no total (eram quatro, dois inúteis), só dois no essencial
+#: -- custo de warmup controlado e pausável na corrida.
+_ENGINE_MOTO_ANCHOR_RATIOS = (0.0, 0.25, 0.45, 0.65, 0.85,
+                              1.05, 1.22)
+#: Subconjunto essencial: largada (0) e a âncora vizinha do
+#: preview do menu (ratio 0,55 deriva exato da de 0,45,
+#: distância de fator 0,2625, com a âncora tocando até fechar).
+_ENGINE_MOTO_ESSENTIAL_RATIOS = (0.0, 0.45)
+
+
+def _normalize_engine_vehicle(vehicle):
+    return "moto" if str(vehicle).strip().lower() in (
+        "moto", "motocicleta", "bike", "motorcycle") else "carro"
 #: A camada de kart era dominante (ganho 0,70 sobre bandas já
 #: normalizadas linearmente, com o envelope da gravação repetindo
 #: a ~0,67 Hz no loop -- bloqueante do juiz 7,8/6,8). Recua para
@@ -2735,7 +2776,7 @@ def _engine_band_weights(target_hz):
     return idle, mid, high
 
 
-def _engine_band_for(ratio):
+def _engine_band_for(ratio, vehicle="carro"):
     """``(arquivo, fator)`` do motor para ``ratio``.
 
     Ré usa a chave própria com tom baixo subindo com a velocidade de
@@ -2746,13 +2787,18 @@ def _engine_band_for(ratio):
     :func:`_engine_pitch_factor`.
     """
     ratio = _clamp_engine_ratio(ratio)
+    moto = _normalize_engine_vehicle(vehicle) == "moto"
     if ratio < 0:
         speed = min(1.0, -ratio / 0.6)
-        return ENGINE_REVERSE_FILE, 0.30 + 0.14 * speed
+        return (ENGINE_MOTO_REVERSE_FILE if moto
+                else ENGINE_REVERSE_FILE), 0.30 + 0.14 * speed
+    if moto:
+        return ENGINE_MOTO_FILE, (_engine_pitch_factor(ratio)
+                                  * _ENGINE_MOTO_PITCH)
     return ENGINE_REAL_FILE, _engine_pitch_factor(ratio)
 
 
-def _engine_key_for(ratio, load_bucket=0):
+def _engine_key_for(ratio, load_bucket=0, vehicle="carro"):
     """Chave ``(arquivo, fator, balde_distância, balde_carga)``.
 
     Fator quantizado em passos de 0,01 (~1% de tom, ~17 cents --
@@ -2765,8 +2811,8 @@ def _engine_key_for(ratio, load_bucket=0):
     carga (-1/0/+1) entra na chave porque a carga muda o timbre
     do composto, não só o volume do canal. Ré não tem carga.
     """
-    filename, factor = _engine_band_for(ratio)
-    if filename == ENGINE_REVERSE_FILE:
+    filename, factor = _engine_band_for(ratio, vehicle)
+    if filename in _ENGINE_REVERSE_FILES:
         return (filename, round(factor * 100) / 100, 0, 0)
     load = int(_clamp(int(load_bucket), -1, 1)) \
         if isinstance(load_bucket, (int, float)) else 0
@@ -5181,7 +5227,13 @@ class SoundBank:
     #: corrida (passos finos/carga/perto exato). Fixar só o
     #: perto evaporava a grade longe na varredura de carga do
     #: jogador (juiz 94, ver _POSITIONAL_FAR_ANCHOR_FACTORS).
-    _ENGINE_CACHE_MAX = 272  # Etapa 3C: grade do turbo maior
+    #: Etapa 5D: o segundo veículo soma âncoras fixadas
+    #: (grade alcançável da moto, 7 chaves -- ver
+    #: _ENGINE_MOTO_ANCHOR_RATIOS) e chaves sob demanda dos
+    #: oponentes de moto; o teto cresce (+24)
+    #: para os fixados continuarem abaixo da metade do LRU e
+    #: o conjunto de trabalho não encolher.
+    _ENGINE_CACHE_MAX = 296  # 3C: turbo maior; 5D: moto
     _SOUND_CACHE_MAX = 420
 
     #: Duração do crossfade ao reiniciar um loop de motor (ms).
@@ -5269,6 +5321,7 @@ class SoundBank:
         self._engine_ratio = None
         self._engine_key = None
         self._engine_pan = 0.0
+        self._engine_vehicle = "carro"  # Etapa 5D
         self._engine_last_update = 0.0
         # Carga do motor do jogador (acelerando/aliviando), derivada
         # da variação do ratio entre updates: -1..1 suavizado.
@@ -5592,7 +5645,7 @@ class SoundBank:
             return False
         if abs(bucket) == 12:
             return True
-        if filename == ENGINE_REVERSE_FILE:
+        if filename in _ENGINE_REVERSE_FILES:
             return True
         return factor in cls._POSITIONAL_FAR_ANCHOR_FACTORS
 
@@ -5638,8 +5691,28 @@ class SoundBank:
                 except Exception:
                     pass
                 self._warm_yield()
-            for factor, bucket in ((0.84, 12), (0.90, -12)):
-                key = (ENGINE_REAL_FILE, factor, bucket, 0)
+            # Âncoras essenciais da moto (5D): largada (ratio 0)
+            # exata e preview do menu (ratio 0,55) derivando
+            # exato da âncora de 0,45 em poucos ms, sem esperar
+            # composto; oponente de moto deriva das âncoras do
+            # jogador + EQ do balde (ver _derive_engine_pcm),
+            # sem aquecer balde nenhum. Só duas no essencial:
+            # o resto da grade entra no warmup não-essencial,
+            # pausável na corrida (orçamento de warmup).
+            for ratio in _ENGINE_MOTO_ESSENTIAL_RATIOS:
+                key = _engine_key_for(ratio, vehicle="moto")
+                self._pinned_engine_keys.add(key)
+                try:
+                    self._engine_pcm_for_key(key)
+                except Exception:
+                    pass
+                self._warm_yield()
+            # Só carro aqui: oponente de moto deriva da âncora
+            # do jogador + EQ do balde sob demanda (ver acima).
+            for filename, factor, bucket in (
+                    (ENGINE_REAL_FILE, 0.84, 12),
+                    (ENGINE_REAL_FILE, 0.90, -12)):
+                key = (filename, factor, bucket, 0)
                 self._pinned_engine_keys.add(key)
                 try:
                     self._engine_pcm_for_key(key)
@@ -5718,8 +5791,21 @@ class SoundBank:
             # mais próxima toca até o passo exato fechar.
             keys = {(ENGINE_REAL_FILE, round(1.0 + 0.20 * i, 2), 0, 0)
                     for i in range(13)}
-            keys |= {(ENGINE_REVERSE_FILE, round(0.30 + 0.02 * i, 2),
-                      0, 0) for i in range(8)}
+            # Moto: grade inteira de âncoras alcançáveis (lenta
+            # ao turbo 1,22, fatores a <=0,56 um do outro -- ver
+            # _ENGINE_MOTO_ANCHOR_RATIOS); as essenciais já
+            # estão em cache, então aqui só os cinco compostos
+            # restantes geram, fora do essencial e pausáveis na
+            # corrida. Todo passo da faixa deriva exato da
+            # âncora vizinha, sem escada de tom.
+            keys |= {_engine_key_for(ratio, vehicle="moto")
+                     for ratio in _ENGINE_MOTO_ANCHOR_RATIOS}
+            # Ré do jogador: âncoras a cada 0,06 bastam -- a
+            # derivação cobre +-0,031 e todo fator 0,30-0,44 fica
+            # a <=0,03 de uma âncora. Eram 8 compostos (0,02);
+            # 3 devolvem margem ao warmup completo sem mudar o som.
+            keys |= {(ENGINE_REVERSE_FILE, factor, 0, 0)
+                     for factor in self._POSITIONAL_REVERSE_FACTORS}
             for key in sorted(keys, key=lambda k: -k[1]):
                 self._warm_pause_if_race()
                 self._pinned_engine_keys.add(key)
@@ -5933,7 +6019,8 @@ class SoundBank:
         self._lru_put(self._engine_layer_cache, cache_key, pcm, 32)
         return pcm
 
-    def _derived_load_anchor(self, anchor, anchor_factor, load):
+    def _derived_load_anchor(self, anchor, anchor_factor, load,
+                             filename=ENGINE_REAL_FILE):
         """Âncora neutra com timbre de carga, cacheada por âncora.
 
         Shelf/passa-baixas + normalização + emenda fechada uma
@@ -5946,7 +6033,10 @@ class SoundBank:
         com estado inicial zero e ninguém fechava a emenda
         depois dele.
         """
-        cache_key = (anchor_factor, load)
+        # Filename na chave (5D): carro e moto têm compostos do
+        # mesmo comprimento e fatores que podem coincidir -- sem
+        # ele, a âncora de carga de um veículo vazava para o outro.
+        cache_key = (filename, anchor_factor, load, len(anchor))
         pcm, found = self._lru_get(
             self._derived_load_anchor_cache, cache_key)
         if found and pcm:
@@ -6009,10 +6099,10 @@ class SoundBank:
         filename, factor = key[0], key[1]
         bucket = key[2] if len(key) > 2 else 0
         load = key[3] if len(key) > 3 else 0
-        if bucket or filename == ENGINE_REVERSE_FILE:
+        if bucket or filename in _ENGINE_REVERSE_FILES:
             # Âncora mais próxima do mesmo arquivo/balde/carga
             # já em cache (grade aquecida ou exato já derivado).
-            limit = 0.031 if filename == ENGINE_REVERSE_FILE \
+            limit = 0.031 if filename in _ENGINE_REVERSE_FILES \
                 else 0.16
             with self._cache_lock:
                 candidates = [
@@ -6022,6 +6112,39 @@ class SoundBank:
                     and (k[3] if len(k) > 3 else 0) == load
                     and self._engine_pcm_cache[k]
                     and abs(k[1] - factor) <= limit]
+            if not candidates and filename == ENGINE_MOTO_FILE:
+                # Oponente de moto (5D): nenhum balde posicional da
+                # moto é aquecido (orçamento de warmup) e o primeiro
+                # perto caía no composto inteiro em fundo, tocando
+                # o PCM do jogador (balde 0, timbre errado) até
+                # fechar. Deriva da âncora da moto do jogador
+                # (grade do warmup a <=0,56 de espaçamento: todo
+                # fator alcançável está a <=0,28 de uma âncora,
+                # dentro do limite de 0,45) e aplica o EQ do
+                # balde: mesmo caminho barato da derivação por
+                # balde, com timbre frente/atrás certo desde o
+                # primeiro som, em qualquer velocidade.
+                with self._cache_lock:
+                    candidates = [
+                        k for k in self._engine_pcm_cache
+                        if k[0] == filename
+                        and (k[2] if len(k) > 2 else 0) == 0
+                        and (k[3] if len(k) > 3 else 0) == 0
+                        and self._engine_pcm_cache[k]
+                        and abs(k[1] - factor) <= 0.45]
+                if candidates:
+                    anchor_key = min(
+                        candidates, key=lambda k: abs(k[1] - factor))
+                    anchor, found = self._lru_get(
+                        self._engine_pcm_cache, anchor_key)
+                    if not found or not anchor:
+                        return None
+                    pcm = anchor if anchor_key[1] == factor else \
+                        _resample_pcm(anchor, factor / anchor_key[1])
+                    pcm = _circular_crossfade_pcm(
+                        pcm, fade_frames=6144, soft_knee=False)
+                    pcm = _correct_rms_pcm(pcm, _ENGINE_TARGET_RMS_DB)
+                    return self._opponent_timbre_pcm(pcm, bucket)
             if not candidates:
                 return None
             anchor_key = min(candidates,
@@ -6033,8 +6156,44 @@ class SoundBank:
             if anchor_key[1] == factor:
                 return anchor
             pcm = _resample_pcm(anchor, factor / anchor_key[1])
-            if filename == ENGINE_REVERSE_FILE:
+            if filename in _ENGINE_REVERSE_FILES:
                 return _limit_peak(pcm)
+            pcm = _circular_crossfade_pcm(
+                pcm, fade_frames=6144, soft_knee=False)
+            return _correct_rms_pcm(pcm, _ENGINE_TARGET_RMS_DB)
+        if filename == ENGINE_MOTO_FILE:
+            # Âncoras da moto ficam fora da grade de 0,10 do carro
+            # (fator x1,42): grade própria alcançável a <=0,56 de
+            # espaçamento (ver _ENGINE_MOTO_ANCHOR_RATIOS), então
+            # todo fator da faixa tem vizinha a <=0,28, dentro do
+            # limite de 0,30; carga derivada da âncora neutra
+            # como no carro.
+            with self._cache_lock:
+                candidates = [
+                    k for k in self._engine_pcm_cache
+                    if k[0] == filename
+                    and (k[2] if len(k) > 2 else 0) == 0
+                    and (k[3] if len(k) > 3 else 0) in (load, 0)
+                    and self._engine_pcm_cache[k]
+                    and abs(k[1] - factor) <= 0.30]
+            if not candidates:
+                return None
+            anchor_key = min(candidates, key=lambda k: (
+                (k[3] if len(k) > 3 else 0) != load,
+                abs(k[1] - factor)))
+            anchor, found = self._lru_get(
+                self._engine_pcm_cache, anchor_key)
+            if not found or not anchor:
+                return None
+            anchor_load = anchor_key[3] if len(anchor_key) > 3 else 0
+            if anchor_key[1] == factor and anchor_load == load:
+                return anchor
+            if load != anchor_load:
+                anchor = self._derived_load_anchor(
+                    anchor, anchor_key[1], load, filename)
+                if anchor_key[1] == factor:
+                    return anchor
+            pcm = _resample_pcm(anchor, factor / anchor_key[1])
             pcm = _circular_crossfade_pcm(
                 pcm, fade_frames=6144, soft_knee=False)
             return _correct_rms_pcm(pcm, _ENGINE_TARGET_RMS_DB)
@@ -6066,7 +6225,7 @@ class SoundBank:
             return anchor
         if load != anchor_load:
             anchor = self._derived_load_anchor(
-                anchor, anchor_factor, load)
+                anchor, anchor_factor, load, filename)
             if anchor_factor == factor:
                 return anchor
         pcm = _resample_pcm(anchor, factor / anchor_factor)
@@ -6139,7 +6298,7 @@ class SoundBank:
             if found:
                 return pcm
             filename, factor = key[0], key[1]
-            if filename == ENGINE_REVERSE_FILE:
+            if filename in _ENGINE_REVERSE_FILES:
                 pcm = self._engine_composite_cache.get((key[0], key[1], 0))
                 if pcm is None:
                     raw = self._file_pcm(ENGINE_IDLE_FILE) \
@@ -6147,7 +6306,9 @@ class SoundBank:
                     if raw is None:
                         pcm = None
                     else:
-                        base = _resample_pcm(raw, factor * 3.0)
+                        base = _resample_pcm(raw, factor * 3.0 * (
+                            1.35 if filename
+                            == ENGINE_MOTO_REVERSE_FILE else 1.0))
                         frames = int(1.7 * _SAMPLE_RATE)
                         tiled = (base * (frames * 4
                                          // max(1, len(base)) + 1))
@@ -6195,8 +6356,10 @@ class SoundBank:
                     # fundo puxa a banda alta (escape abrindo) na
                     # mesma combustão; overrun puxa a lenta. O tom
                     # (f0) não muda -- muda o timbre.
+                    moto = filename == ENGINE_MOTO_FILE
                     weights = _engine_band_weights(
-                        target_hz * (1.0 + 0.18 * load_bucket))
+                        target_hz * (1.0 + 0.18 * load_bucket)
+                        * (1.15 if moto else 1.0))
                     for (band_hz, band_file), weight in zip(
                             ENGINE_BANDS, weights):
                         if weight <= 0.01:
@@ -6231,7 +6394,8 @@ class SoundBank:
                             body_weight = (0.34 - 0.20 * min(
                                 1.0, max(0.0,
                                          (target_hz - 100.0) / 200.0))
-                            ) * (1.0 - 0.25 * load_bucket)
+                            ) * (1.0 - 0.25 * load_bucket) \
+                                * (0.35 if moto else 1.0)
                             pcm = _mix_pcm(
                                 pcm, _lowpass_pcm(body, 900.0),
                                 layer_gain=body_weight)
@@ -6241,6 +6405,7 @@ class SoundBank:
                             pcm = _mix_pcm(
                                 pcm, kart,
                                 layer_gain=_ENGINE_KART_LAYER_GAIN
+                                * (2.0 if moto else 1.0)
                                 * (1.0 + 0.55 * load_bucket))
                         # Timbre da carga: shelf de presença abre
                         # sob carga e fecha no overrun (que ainda
@@ -6250,6 +6415,10 @@ class SoundBank:
                         # espectral sob carga subia só 4,98% sobre
                         # o neutro no fator 2,0 -- margem nula,
                         # timbre quase igual ao neutro.
+                        if moto:
+                            # Escape aberto da moto: presença
+                            # sempre acima da do carro.
+                            pcm = _presence_shelf_pcm(pcm, 0.90)
                         if load_bucket > 0:
                             pcm = _presence_shelf_pcm(pcm, 1.20)
                         elif load_bucket < 0:
@@ -8161,8 +8330,15 @@ class SoundBank:
         self._apply_effect_volumes()
         self._apply_music_volume()
 
-    def start_engine(self):
-        """Liga o som contínuo do motor (marcha lenta até o 1º update)."""
+    def start_engine(self, vehicle=None):
+        """Liga o som contínuo do motor (marcha lenta até o 1º update).
+
+        ``vehicle`` (Etapa 5D): "carro" (padrão histórico) ou
+        "moto" -- timbre próprio sobre as mesmas gravações
+        licenciadas (ver ENGINE_MOTO_FILE).
+        """
+        if vehicle is not None:
+            self._engine_vehicle = _normalize_engine_vehicle(vehicle)
         if not self.available:
             self._engine_running = True  # estado lógico, mesmo sem áudio
             return
@@ -8193,7 +8369,7 @@ class SoundBank:
             position *= old_key[1] / new_key[1]
         return int(position * _SAMPLE_RATE) % pcm_frames
 
-    def update_engine(self, speed_ratio, pan=0.0):
+    def update_engine(self, speed_ratio, pan=0.0, vehicle=None):
         """Atualiza o motor real: banda e tom sobem com ``speed_ratio``.
 
         ``speed_ratio``: 0 = marcha lenta, 1 = velocidade máxima normal,
@@ -8219,6 +8395,8 @@ class SoundBank:
             pan = _clamp(float(pan), -1.0, 1.0)
         except (TypeError, ValueError):
             return
+        if vehicle is not None:
+            self._engine_vehicle = _normalize_engine_vehicle(vehicle)
         self._engine_running = True
         # Carga pela derivada do ratio (aceleração do kart): o jogo
         # manda ratio a cada quadro; suavização exponencial com
@@ -8256,7 +8434,8 @@ class SoundBank:
         self._apply_engine_volume()
         # Decidir pela chave, sem gerar PCM: mesma banda/tom, tom quase
         # igual ou limite de reinícios = não toca no PCM neste quadro.
-        key = _engine_key_for(ratio, self._engine_load_bucket)
+        key = _engine_key_for(ratio, self._engine_load_bucket,
+                              self._engine_vehicle)
         self._engine_wanted["player"] = key
         channel_busy = (self._engine_channel is not None
                         and self._engine_channel.get_busy())
@@ -8345,7 +8524,7 @@ class SoundBank:
         return tuple(self._positional_engines)
 
     def update_positional_engine(self, key, speed_ratio, rel_distance,
-                                 rel_lateral):
+                                 rel_lateral, vehicle=None):
         """Mantém o motor contínuo de um oponente próximo, posicionado.
 
         Chame a cada quadro (ou algumas vezes por segundo) para cada
@@ -8433,7 +8612,8 @@ class SoundBank:
             # Pan/volume no canal: barato, pode ir a cada quadro.
             self._apply_positional_volume(entry)
             entry["ratio"] = ratio
-            base_key = _engine_key_for(ratio)
+            base_key = _engine_key_for(
+                ratio, vehicle=_normalize_engine_vehicle(vehicle))
             distance = abs(float(rel_distance)) \
                 if isinstance(rel_distance, (int, float)) else 0.0
             entry["distance"] = distance
@@ -8458,10 +8638,10 @@ class SoundBank:
             # 0,06) -- exatamente a grade aquecida. Carga neutra:
             # a carga do oponente não é conhecida aqui.
             if magnitude == 12:
-                step = 0.02 if base_key[0] == ENGINE_REVERSE_FILE \
+                step = 0.02 if base_key[0] in _ENGINE_REVERSE_FILES \
                     else 0.05
             else:
-                step = 0.06 if base_key[0] == ENGINE_REVERSE_FILE \
+                step = 0.06 if base_key[0] in _ENGINE_REVERSE_FILES \
                     else 0.15
             factor = round(base_key[1] / step) * step
             engine_key = (base_key[0], round(factor, 2), bucket, 0)

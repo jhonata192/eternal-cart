@@ -118,6 +118,9 @@ __all__ = [
     "track_slope",
     "sample_centerline",
     "build_kart_mesh",
+    "build_moto_mesh",
+    "MOTO_WHEEL_LAYOUT",
+    "MOTO_LOD_FACE_BUDGETS",
     "build_wheel_mesh",
     "build_item_box_mesh",
     "build_scenery_mesh",
@@ -1449,6 +1452,139 @@ def build_kart_mesh(color=(0, 170, 255), color_index=0, detail=True,
     return b.mesh
 
 
+
+#: Rodas da moto: duas, em linha (x=0) -- a silhueta estreita é a
+#: leitura imediata de "moto" de trás e de lado.
+MOTO_WHEEL_LAYOUT = (
+    (0.0, 0.42, -0.92, 0.42, 0.20, False),
+    (0.0, 0.40, 0.98, 0.40, 0.16, True),
+)
+
+#: Orçamento de faces da moto de runtime (corpo + 2 rodas), por LOD.
+MOTO_LOD_FACE_BUDGETS = (520, 320, 160)
+
+
+def build_moto_mesh(color=(0, 170, 255), color_index=0, detail=True,
+                    include_wheels=False, lod=None, outline=None,
+                    number=None):
+    """Moto de runtime com piloto (Etapa 5D), sem as rodas.
+
+    Silhueta propositalmente distinta do kart em qualquer LOD:
+    corpo estreito (tanque/rabeta), piloto inclinado sobre o
+    tanque com braços no guidão e pernas dobradas, garfo dianteiro,
+    escapamento lateral e placa/lanterna na rabeta alta. Mesma
+    identidade de cor/capacete do kart para o pelotão ler como um
+    conjunto. ``include_wheels=True`` junta as duas rodas em linha
+    (exportação OBJ); no jogo são instâncias separadas.
+    """
+    if lod is None:
+        lod = 0 if detail else 1
+    lod = max(0, min(2, int(lod)))
+    body = tuple(color[:3])
+    body_dark = _shade(body, 0.62)
+    body_light = _blend(body, _WHITE, 0.22)
+    accent = _GOLD if color_index % len(_kart_colors()) == 0 else _WHITE
+    body_lum = 0.299 * body[0] + 0.587 * body[1] + 0.114 * body[2]
+    if body_lum > 205:
+        helmet, band = (24, 32, 64), _WHITE
+        suit, suit_light = (72, 92, 142), (150, 172, 212)
+    else:
+        helmet = _WHITE
+        band = _shade(body, 0.72) if body_lum > 170 else body
+        suit = _blend(body, (16, 24, 56), 0.52)
+        suit_light = _blend(body, (255, 255, 255), 0.38)
+    hc_outline = tuple(outline[:3]) if outline else None
+    outline = hc_outline or (16, 18, 28)
+    if number is None and color_index % len(_kart_colors()) != 0:
+        number = color_index % 10 + 1
+    b = _Builder("moto")
+    seg = 6 if lod == 0 else (5 if lod == 1 else 4)
+    # Motor/quadro central estreito e tanque afunilado.
+    b.box((0, 0.48, -0.05), (0.42, 0.42, 1.15), _DARK, "motor")
+    b.tapered_box((0, 0.82, 0.28), (0.52, 0.95), (0.34, 0.62), 0.34,
+                  body, "tanque", pitch=math.radians(-7))
+    # Rabeta alta e afunilada (a leitura traseira da moto).
+    b.tapered_box((0, 0.92, -0.78), (0.46, 0.85), (0.20, 0.42), 0.30,
+                  body, "rabeta", pitch=math.radians(13))
+    _quad_top(b, 0, 1.10, -0.82, 0.24, 0.55, body_light, "padrao")
+    # Carenagem dianteira/bico e bolha.
+    b.tapered_box((0, 0.78, 0.92), (0.50, 0.62), (0.30, 0.34), 0.52,
+                  body, "carenagem", pitch=math.radians(16))
+    if lod < 2:
+        b.box((0, 1.16, 0.72), (0.40, 0.34, 0.05), (120, 190, 235),
+              "bolha", pitch=math.radians(28))
+        _quad_rear(b, 0, 0.78, 1.24, 0.30, 0.14, (255, 240, 190),
+                   "farol")
+    # Garfo dianteiro e balança traseira até os eixos.
+    for side in (-1, 1):
+        _limb(b, (side * 0.13, 1.02, 0.62), (side * 0.10, 0.40, 0.98),
+              0.045, _METAL, "garfo", segments=seg)
+        _limb(b, (side * 0.16, 0.52, -0.18), (side * 0.11, 0.42, -0.92),
+              0.05, _DARK, "balanca", segments=seg)
+    # Guidão com manoplas.
+    b.cylinder((0, 1.08, 0.58), 0.035, 0.78, _METAL, "guidao",
+               axis=(1, 0, 0), segments=seg)
+    for side in (-1, 1):
+        b.cylinder((side * 0.36, 1.08, 0.58), 0.05, 0.16, _DARK,
+                   "manopla", axis=(1, 0, 0), segments=seg)
+    # Escapamento lateral subindo para a rabeta.
+    _limb(b, (0.24, 0.38, 0.05), (0.30, 0.72, -1.02), 0.085,
+          (170, 178, 190), "escapamento", segments=seg,
+          radius_end=0.105)
+    _quad_rear(b, 0.30, 0.72, -1.13, 0.16, 0.16, (30, 30, 38),
+               "escapamento-boca")
+    # Lanterna e placa na rabeta.
+    _quad_rear(b, 0, 1.02, -1.24, 0.34, 0.10, (235, 55, 55),
+               "lanterna")
+    if lod < 2:
+        b.box((0, 0.78, -1.26), (0.42, 0.34, 0.04), _WHITE, "placa",
+              pitch=math.radians(-10))
+        if number is not None:
+            _digit_quads(b, str(number)[-1], 0, 0.78, -1.29,
+                         0.20, 0.26, outline)
+        else:
+            _quad_rear(b, 0, 0.78, -1.29, 0.16, 0.16, _GOLD, "placa")
+    # Piloto inclinado sobre o tanque: tronco, braços ao guidão,
+    # pernas dobradas com joelho para fora, capacete à frente.
+    b.box((0, 1.18, -0.18), (0.56, 0.62, 0.40), suit, "macacao",
+          pitch=math.radians(32))
+    _quad_rear(b, 0, 1.34, -0.44, 0.40, 0.14, body, "macacao-faixa")
+    for side in (-1, 1):
+        _limb(b, (side * 0.30, 1.32, 0.02), (side * 0.42, 1.10, 0.34),
+              0.11, suit_light, "manga", segments=seg, radius_end=0.09)
+        _limb(b, (side * 0.42, 1.10, 0.34), (side * 0.36, 1.08, 0.58),
+              0.085, suit_light, "manga", segments=seg, radius_end=0.07)
+        _limb(b, (side * 0.24, 0.98, -0.42), (side * 0.44, 0.66, 0.02),
+              0.13, suit, "perna", segments=seg, radius_end=0.10)
+        _limb(b, (side * 0.44, 0.66, 0.02), (side * 0.30, 0.42, -0.28),
+              0.095, suit, "perna", segments=seg, radius_end=0.075)
+        b.box((side * 0.30, 0.38, -0.20), (0.14, 0.09, 0.30), _DARK,
+              "bota")
+    b.sphere((0, 1.58, 0.16), 0.31, helmet, "capacete",
+             segments=8 if lod == 0 else 6, rings=3,
+             scale=(0.94, 1.0, 1.05))
+    if lod == 0:
+        b.box((0, 1.58, 0.50), (0.40, 0.15, 0.12), (26, 44, 84),
+              "viseira", pitch=math.radians(-8))
+        b.torus((0, 1.30, 0.16), 0.26, 0.03, band, "capacete-borda",
+                axis=(0, 1, 0), segments=6, tube_segments=3)
+    else:
+        _quad_rear(b, 0, 1.58, 0.50, 0.40, 0.15, (26, 44, 84),
+                   "viseira")
+    if hc_outline:
+        b.box((0, 0.30, 0), (0.62, 0.08, 2.3), hc_outline, "contorno")
+    if include_wheels:
+        rear = build_wheel_mesh(0.42, 0.20, accent, lod=lod)
+        front = build_wheel_mesh(0.40, 0.16, accent, lod=lod)
+        lift = (0.01767266, 0.01798866, 0.0)[lod]
+        return merge_meshes([
+            (b.mesh, (0, 0, 0), 0.0),
+            (rear, (0, 0.42 + 0.42 * lift, -0.92), 0.0),
+            (front, (0, 0.40 + 0.40 * lift, 0.98), 0.0),
+        ], name="moto")
+    return b.mesh
+
+
 #: Chama do turbo: centro/raio no referencial do kart. O topo da
 #: chama (0,38 + 0,22 = 0,60) fica ABAIXO da base dos dígitos da
 #: placa traseira (0,605) e o centro sai para os lados: as duas
@@ -2001,6 +2137,7 @@ def build_scenery_mesh(kind, detail=True, direction=1):
 #: Construtores exportáveis (nome do arquivo -> função sem argumentos).
 MODEL_BUILDERS = {
     "kart": lambda: build_kart_mesh(include_wheels=True),
+    "moto": lambda: build_moto_mesh(include_wheels=True),
     "roda": lambda: build_wheel_mesh(),
     "caixa-de-item": build_item_box_mesh,
     "arvore": lambda: build_scenery_mesh("tree"),
@@ -2647,6 +2784,10 @@ def _kart_entry(raw, index, is_player=False):
                                    "recuperacao") else "",
         "item": _valid_item(raw),
         "finished": bool(_get(raw, "finished", False)),
+        # Etapa 5D: veículo (snapshot antigo sem o campo = carro).
+        "vehicle": ("moto" if str(_get(raw, "vehicle", "")).strip()
+                    .lower() in ("moto", "motocicleta", "bike")
+                    else "carro"),
         "is_player": is_player,
         "position": position,
     }
@@ -3401,6 +3542,15 @@ class Renderer3D:
         return self._mesh(
             ("kart", index, lod, color, outline),
             lambda: build_kart_mesh(color, index, lod=lod,
+                                    outline=outline))
+
+    def _moto_mesh(self, color_index, lod, colors=None, outline=None):
+        colors = colors or _kart_colors()
+        index = color_index % len(colors)
+        color = tuple(colors[index][:3])
+        return self._mesh(
+            ("moto", index, lod, color, outline),
+            lambda: build_moto_mesh(color, index, lod=lod,
                                     outline=outline))
 
     def _wheel_mesh(self, radius, width, accent, lod):
@@ -4861,8 +5011,14 @@ class Renderer3D:
             yaw += _clamp(steer, -1.0, 1.0) * 0.17
         if kart["spin"] > 0:
             yaw += (1.15 - min(1.15, kart["spin"])) * math.tau * 1.6
+        is_moto = kart.get("vehicle") == "moto"
         roll = -_clamp(steer, -1.0, 1.0) * 0.045 if kart["is_player"] \
             else -frame.curve * 0.05
+        if is_moto:
+            # Moto inclina de verdade para dentro da curva/volante.
+            lean = _clamp(steer, -1.0, 1.0) if kart["is_player"] \
+                else frame.curve
+            roll = -lean * 0.22 * min(1.0, abs(speed) / 25.0)
         # Etapa 4A: pitch sutil de aceleracao — turbo levanta o
         # nariz, re/freio mergulha; movimento legivel de tras.
         pitch = 0.0
@@ -4878,9 +5034,13 @@ class Renderer3D:
         # v13: duas elipses aninhadas (halo + núcleo) bem mais
         # escuras que o asfalto — a elipse única (30,32,40) tinha
         # quase a luminância da pista e o kart flutuava no print.
-        for rx, rz, tone in ((1.52, 2.08, (34, 38, 52)),
-                             (1.32, 1.86, (22, 24, 34)),
-                             (1.05, 1.52, (8, 9, 16))):
+        shadow_radii = ((0.85, 1.95, (34, 38, 52)),
+                        (0.68, 1.75, (22, 24, 34)),
+                        (0.48, 1.45, (8, 9, 16))) if is_moto else \
+            ((1.52, 2.08, (34, 38, 52)),
+             (1.32, 1.86, (22, 24, 34)),
+             (1.05, 1.52, (8, 9, 16)))
+        for rx, rz, tone in shadow_radii:
             shadow = []
             for step in range(10):
                 angle = -step / 10 * math.tau
@@ -4888,7 +5048,9 @@ class Renderer3D:
                     lateral_m + math.cos(angle) * rx,
                     ground + 0.03, math.sin(angle) * rz))
             batch.add_world_polygon(shadow, tone, depth_bias=-0.6)
-        mesh = self._kart_mesh(color_index, lod, colors, outline)
+        mesh = (self._moto_mesh(color_index, lod, colors, outline)
+                if is_moto else
+                self._kart_mesh(color_index, lod, colors, outline))
         matrix, translation = _instance_matrix(batch.camera, *basis, origin)
         # Viés: o kart desenha depois do quad de terreno vizinho, cuja
         # centroide pode estar mais perto da câmera (enterro por
@@ -4900,7 +5062,8 @@ class Renderer3D:
         # Rodas: giram com a distância; dianteiras esterçam.
         wheel_steer = _clamp(steer, -1.0, 1.0) * 0.42 \
             if kart["is_player"] else frame.curve * 0.3
-        for wx, wy, wz, radius, width, is_front in WHEEL_LAYOUT:
+        for wx, wy, wz, radius, width, is_front in (
+                MOTO_WHEEL_LAYOUT if is_moto else WHEEL_LAYOUT):
             if lod < 2:
                 # Faixa/sulco do pneu tocam o chao (excedente/LOD).
                 wy += radius * (0.01767266, 0.01798866)[lod]
@@ -4927,12 +5090,12 @@ class Renderer3D:
             core = self._mesh("flame-core", lambda: _Builder("chama").cone(
                 (0, 0, -0.4), 0.105, 0.95, (255, 222, 80), "chama",
                 axis=(0, 0, -1), segments=7).mesh)
-            for side in (-1, 1):
+            for side in ((0,) if is_moto else (-1, 1)):
                 flicker = 1.0 if reduce_motion else \
                     0.82 + 0.38 * abs(math.sin(now * 39.0 + side * 2.0))
                 flame_origin = _add(origin, _add(
-                    _scale(right, side * _FLAME_X),
-                    _add(_scale(up, _FLAME_Y),
+                    _scale(right, 0.30 if is_moto else side * _FLAME_X),
+                    _add(_scale(up, 0.72 if is_moto else _FLAME_Y),
                          _scale(forward, -1.5))))
                 # Aberta para fora e levemente para baixo, longe da
                 # placa: yaw contrário ao lado gira a ponta p/ fora.

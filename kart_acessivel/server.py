@@ -19,8 +19,13 @@ Cliente -> servidor:
     {"type":"hello","version":1}
     {"type":"list_rooms","version":1}        (lista as salas públicas)
     {"type":"create_room","name":...,"room_name":...,"track_index":0,
-     "difficulty":"normal","laps":3,"version":1}
-    {"type":"join_room","code":"ABCD","name":...,"version":1}
+     "difficulty":"normal","laps":3,"vehicle":"carro","version":1}
+    {"type":"join_room","code":"ABCD","name":...,"vehicle":"moto",
+     "version":1}
+        (``vehicle`` é opcional, Etapa 5D: ausente = cliente antigo
+         corre de carro; "carro"/"moto" válidos; outro valor é
+         erro explícito sem criar/entrar em sala. O snapshot de
+         cada jogador traz o veículo dele.)
         (espera/finished com vaga: jogador no lobby; corrida em
          andamento ou jogadores lotados: espectador na fila de
          promoção; role:"spectator" explícito = só assistir)
@@ -158,9 +163,29 @@ from collections import deque
 try:  # Import relativo (uso normal, como pacote).
     from .race import OnlineRace
     from .track import get_tracks
+    from .vehicles import VEHICLE_IDS
 except ImportError:  # pragma: no cover - execução direta do arquivo.
     from race import OnlineRace  # type: ignore[no-redef]
     from track import get_tracks  # type: ignore[no-redef]
+    from vehicles import VEHICLE_IDS  # type: ignore[no-redef]
+
+
+def _parse_vehicle(message):
+    """Veículo opcional de create/join (Etapa 5D, compatibilidade).
+
+    Ausente (cliente antigo) -> ``"carro"``; ``"carro"``/``"moto"``
+    (caixa/espaços tolerados) -> o veículo; qualquer outro valor ->
+    ``None`` (erro explícito, sem criar/entrar em sala, como a
+    dificuldade inválida).
+    """
+    if "vehicle" not in message:
+        return "carro"
+    raw = message.get("vehicle")
+    if isinstance(raw, str):
+        value = raw.strip().lower()
+        if value in VEHICLE_IDS:
+            return value
+    return None
 
 __all__ = [
     "KartServer", "DEFAULT_HOST", "DEFAULT_PORT", "MAX_PLAYERS",
@@ -770,6 +795,7 @@ class _Client:
     """
 
     __slots__ = ("sock", "addr", "player_id", "name", "room", "ready",
+                 "vehicle",
                  "role", "spectating_id", "_last_list_at",
                  "input", "alive", "protocol_version", "last_seen",
                  "last_input_at", "msg_times", "join_failures",
@@ -794,6 +820,8 @@ class _Client:
         self.name = "Jogador"
         self.room: _Room | None = None
         self.ready = False
+        # Veículo escolhido (Etapa 5D); cliente antigo = carro.
+        self.vehicle = "carro"
         # Papel na sala: "player" (joga), "spectator" (só assiste) ou
         # None fora de sala. Espectador nunca entra na simulação, não
         # marca ready, não inicia e o input dele é ignorado.
@@ -1179,6 +1207,7 @@ class _Room:
                     "name": p.name,
                     "role": "player",
                     "ready": p.ready,
+                    "vehicle": getattr(p, "vehicle", "carro"),
                     "connected": p.connected,
                     "is_host": p.player_id == self.host_id,
                     "is_admin": p.player_id == self.host_id,
@@ -1190,6 +1219,7 @@ class _Room:
                     "id": p.player_id,
                     "name": p.name,
                     "role": "spectator",
+                    "vehicle": getattr(p, "vehicle", "carro"),
                     "connected": p.connected,
                     "spectating_id": p.spectating_id,
                     "wants_player": p.wants_player,
@@ -2513,6 +2543,11 @@ class KartServer:
             client.send_error("Dificuldade inválida: use 'facil', 'normal' "
                               "ou 'dificil'.")
             return
+        vehicle = _parse_vehicle(message)
+        if vehicle is None:
+            client.send_error("Veículo inválido: use 'carro' ou 'moto'.",
+                              code="invalid_vehicle")
+            return
         laps = message.get("laps", 3)
         if isinstance(laps, bool) or not isinstance(laps, int):
             client.send_error("laps deve ser um número inteiro de voltas.")
@@ -2587,6 +2622,7 @@ class KartServer:
                 room.creator_id = client.player_id
                 client.name = self._unique_name(room, host_name)
                 client.ready = False
+                client.vehicle = vehicle
                 client.role = "player"
                 client.wants_player = False
                 client.spectating_id = None
@@ -2723,6 +2759,11 @@ class KartServer:
             client.send_error("Você já está em uma sala; saia dela antes "
                               "de entrar em outra.", code="already_in_room")
             return
+        vehicle = _parse_vehicle(message)
+        if vehicle is None:
+            client.send_error("Veículo inválido: use 'carro' ou 'moto'.",
+                              code="invalid_vehicle")
+            return
         requested = message.get("role")
         if requested is not None and requested not in ("player",
                                                         "spectator"):
@@ -2852,6 +2893,7 @@ class KartServer:
                 client.name = self._unique_name(
                     room, _clean_name(message.get("name")))
                 client.ready = False
+                client.vehicle = vehicle
                 client.role = role
                 # Fila: quem caiu de espectador por estado/lotação
                 # quer jogar; voluntário explícito só se pedir.
@@ -3282,7 +3324,9 @@ class KartServer:
                                   difficulty=room.difficulty)
                 now = time.monotonic()
                 for player in room.players:
-                    race.add_player(player.player_id, player.name)
+                    race.add_player(
+                        player.player_id, player.name,
+                        getattr(player, "vehicle", "carro"))
                     player.input = dict(_NEUTRAL_INPUT)
                     player.last_input_at = now
                 race.start()

@@ -125,7 +125,7 @@ mudança de sala (criar/entrar/sair/`ready`/início/fim).
 ### Criar sala (virar admin)
 
 ```json
-{"type": "create_room", "name": "Ana", "room_name": "Corrida da Ana", "track_index": 0, "difficulty": "normal", "laps": 3, "version": 1}
+{"type": "create_room", "name": "Ana", "room_name": "Corrida da Ana", "track_index": 0, "difficulty": "normal", "laps": 3, "vehicle": "carro", "version": 1}
 ```
 
 - `name`: nome do jogador (texto; é limpo e limitado a 24 caracteres).
@@ -139,6 +139,11 @@ mudança de sala (criar/entrar/sair/`ready`/início/fim).
   escolhe a pista, as voltas e a dificuldade é o anfitrião, e é isso
   que vale para todos.
 - `laps`: número de voltas (inteiro, limitado ao intervalo de 1 a 10).
+- `vehicle` (opcional, Etapa 5D): `"carro"` ou `"moto"`, o veículo
+  de quem cria a sala. Ausente = cliente antigo, corre de carro;
+  outro valor → `error` `invalid_vehicle`, sem criar sala. O
+  veículo vale na física online e volta no estado da sala e no
+  snapshot de cada jogador (`vehicle`).
 - `room_name` (opcional): nome público da sala na lista (limpo, até 40
   caracteres; padrão "Sala de <nome>"). `private: true` (opcional;
   também `is_private`, `visibility: "private"/"public"` e `public`
@@ -153,10 +158,14 @@ mudança de sala (criar/entrar/sair/`ready`/início/fim).
 ### Entrar em uma sala (da lista)
 
 ```json
-{"type": "join_room", "code": "ABCD", "name": "Bruno", "version": 1}
+{"type": "join_room", "code": "ABCD", "name": "Bruno", "vehicle": "moto", "version": 1}
 ```
 
 O `code` vem do item escolhido em `list_rooms` (o jogador não digita).
+`vehicle` é opcional, igual ao `create_room`: ausente = carro
+(cliente antigo), `"carro"`/`"moto"` válidos, outro valor →
+`error` `invalid_vehicle` sem entrar na sala. Espectador também
+guarda a escolha, para quando for promovido a jogador.
 O **papel é decidido pelo estado da sala**:
 
 - `lobby` (não iniciada) ou `finished` (aguardando revanche) **com

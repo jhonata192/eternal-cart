@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .track import Track
+from .vehicles import get_vehicle, normalize_vehicle
 
 MAX_SPEED = 44.0  # velocidade máxima normal, em m/s (cerca de 158 km/h)
 # Velocidade segura ABSOLUTA das curvas: base fixa de 42 m/s,
@@ -595,7 +596,7 @@ def _normalize_difficulty(difficulty):
     return _DIFFICULTY_ALIASES.get(str(difficulty).lower(), "normal")
 
 
-def curve_safe_speed(curve, difficulty="normal"):
+def curve_safe_speed(curve, difficulty="normal", vehicle="carro"):
     """Velocidade (m/s) que uma curva aceita sem derrapagem.
 
     Curvas leves (``|curve| <= 0,30``) aceitam 42 m/s (a base
@@ -612,7 +613,9 @@ def curve_safe_speed(curve, difficulty="normal"):
     quem muda com a dificuldade são os oponentes.
     """
     excess = max(0.0, abs(curve) - _CURVE_SCRUB_THRESHOLD)
-    return _CURVE_SAFE_BASE * max(
+    # Etapa 5D: a moto faz a mesma curva um pouco mais rápido
+    # (curve_safe_factor da ficha); o carro lê a tabela pura.
+    return _CURVE_SAFE_BASE * get_vehicle(vehicle).curve_safe_factor * max(
         0.4, 1.0 - _CURVE_SCRUB * excess
         - _CURVE_SCRUB_QUADRATIC * excess * excess)
 
@@ -705,6 +708,18 @@ class Kart:
     finished: bool = False
     finish_time: Optional[float] = None
     is_player: bool = False
+    # Etapa 5D: veículo deste kart ("carro" padrão = física atual).
+    vehicle: str = "carro"
+
+    def __post_init__(self):
+        self.vehicle = normalize_vehicle(self.vehicle)
+        if self.boost_time <= 0:
+            self.boost_factor = get_vehicle(self.vehicle).turbo_factor
+
+    @property
+    def spec(self):
+        """Ficha do veículo (vehicles.VehicleSpec)."""
+        return get_vehicle(self.vehicle)
 
 
 # Correções 7/9 da 5A: uid sequencial estável POR CORRIDA.
@@ -765,7 +780,7 @@ class _Projectile:
     uid: int = 0  # contador da corrida/sala (correção 9)
 
 
-def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
+def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=None,
               allow_reverse=True, difficulty="normal", accel_factor=1.0,
               slide_build_factor=1.0, drift=False):
     """Avança a física de um kart por ``dt`` segundos e retorna eventos.
@@ -808,6 +823,12 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     if dt <= 0:
         return events
     steer = max(-1.0, min(1.0, float(steer)))
+    # Etapa 5D: ficha do veículo manda na física deste kart.
+    # max_speed=None = teto do veículo (jogador); a IA passa o
+    # alvo dela (ritmo x ficha) explicitamente.
+    spec = get_vehicle(getattr(kart, "vehicle", "carro"))
+    if max_speed is None:
+        max_speed = spec.max_speed
 
     offroad = abs(kart.lateral) > 1.0
     if offroad and not getattr(kart, "_was_offroad", False):
@@ -819,7 +840,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     # de 3 m/s acima da velocidade segura não derrapa, para um erro
     # pequeno de ponto de freada não custar a curva inteira.
     curve = _smoothed_curve(track, kart.distance)
-    safe_speed = curve_safe_speed(curve, difficulty)
+    safe_speed = curve_safe_speed(curve, difficulty, spec.id)
     # --- Drift-boost: carga, disparo e perda (ver docstring) ---
     kart.drift_cooldown = max(
         0.0, getattr(kart, "drift_cooldown", 0.0) - dt)
@@ -879,7 +900,8 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         if want_drift:
             kart.drift_charge = min(
                 _DRIFT_TIER2_CHARGE + 0.4,
-                kart.drift_charge + dt * (0.75 + 0.5 * abs(curve)))
+                kart.drift_charge + dt * (0.75 + 0.5 * abs(curve))
+                * spec.drift_charge_factor)
         tier = (2 if kart.drift_charge >= _DRIFT_TIER2_CHARGE
                 else 1 if kart.drift_charge >= _DRIFT_TIER1_CHARGE
                 else 0)
@@ -891,7 +913,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
             if kart.drift_charge >= 0.3:
                 events.append(("drift_lost", {"tier": kart.drift_tier}))
         elif kart.drift_tier >= 1:
-            factor, duration = _DRIFT_BOOST[kart.drift_tier]
+            factor, duration = spec.drift_boost[kart.drift_tier - 1]
             # Não rebaixa um turbo de item já ativo, mais forte.
             if kart.boost_time <= 0 or factor > kart.boost_factor:
                 kart.boost_factor = factor
@@ -921,7 +943,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     # derrapagem no fácil subsidiava frear tarde/voar e invertia o
     # ensinamento do tutorial (ver constantes acima).
     severity = _SLIDE_SEVERITY[_normalize_difficulty(difficulty)]
-    slide_depth = _SLIDE_DEPTH * severity
+    slide_depth = spec.slide_depth * severity
     # Derrapagem e fenômeno de curva: em reta/curva leve nao ha
     # perda de aderencia por velocidade (o excesso pós-turbo na
     # reta so decai pelo clamp do teto, sem slide nem arrasto).
@@ -944,7 +966,8 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
             build *= 0.15  # drift intencional não é derrapagem
         if kart.grip_time > 0:
             build *= 0.35  # item recuperação: aderência extra
-        slide = min(1.0, slide + dt * severity * slide_build_factor * build)
+        slide = min(1.0, slide + dt * severity * slide_build_factor
+                    * spec.slide_build_factor * build)
         if slide > 0.25 and not getattr(kart, "_was_sliding", False):
             events.append(("slide", {"strength": abs(curve)}))
     elif kart.speed < slide_safe:
@@ -979,20 +1002,25 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     if kart.slow_time > 0:
         effective_max *= _RAIO_SLOW_FACTOR
     if offroad:
-        offroad_cap = _OFFROAD_MAX_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+        # Teto de terra da ficha; o fácil perdoa na mesma proporção
+        # de sempre (17/14 no carro).
+        offroad_cap = spec.offroad_max * (
+            _OFFROAD_MAX_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+            / _OFFROAD_MAX_SPEED)
         if kart.grip_time > 0:
             offroad_cap += 3.0  # recuperação volta à pista mais fácil
         effective_max = min(effective_max, offroad_cap * (1.3 if kart.boost_time > 0 else 1.0))
-    reverse_max = _OFFROAD_REVERSE_MAX_SPEED if offroad else _REVERSE_MAX_SPEED
+    reverse_max = (min(_OFFROAD_REVERSE_MAX_SPEED, spec.reverse_max * 0.5)
+                   if offroad else spec.reverse_max)
 
     if offroad and kart.spin_time <= 0:
         # Atrito extra fora da pista, sempre em direção a zero, aplicado
         # antes do pedal: assim a ré na terra estabiliza no teto dela
         # (-4 m/s), só acelerando mais devagar até lá.
         if kart.speed > 0:
-            kart.speed = max(0.0, kart.speed - _OFFROAD_FRICTION * dt)
+            kart.speed = max(0.0, kart.speed - spec.offroad_friction * dt)
         else:
-            kart.speed = min(0.0, kart.speed + _OFFROAD_FRICTION * dt)
+            kart.speed = min(0.0, kart.speed + spec.offroad_friction * dt)
 
     # Aceleração, freio/ré e atrito. Velocidade negativa é ré.
     if kart.spin_time > 0:
@@ -1005,7 +1033,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
         if kart.speed > 0:
             # Freando para frente: para em zero neste passo; a ré só engata
             # no passo seguinte, se o freio continuar segurado.
-            kart.speed = max(0.0, kart.speed - 28.0 * dt)
+            kart.speed = max(0.0, kart.speed - spec.brake_decel * dt)
         elif allow_reverse:
             # Parado ou já de ré: engata/acelera a ré até o teto. Se já
             # estiver acima do teto (entrou na terra de ré), o corte gradual
@@ -1015,12 +1043,12 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
                                  kart.speed - _REVERSE_ACCELERATION * dt)
         else:
             # Sem ré (IA): o freio só traz a velocidade de volta a zero.
-            kart.speed = min(0.0, kart.speed + 28.0 * dt)
+            kart.speed = min(0.0, kart.speed + spec.brake_decel * dt)
     elif accelerate:
         if kart.speed < 0:
             # Acelerar de ré primeiro freia a ré até parar; a aceleração
             # para frente começa no passo seguinte.
-            kart.speed = min(0.0, kart.speed + 28.0 * dt)
+            kart.speed = min(0.0, kart.speed + spec.brake_decel * dt)
         else:
             # Acelera forte no início e mais devagar perto da velocidade máxima.
             # Etapa 1: retomada 20% mais forte para todos (jogador e
@@ -1028,7 +1056,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
             # corrida rumo a 2-3 min e erro de curva/offroad custa
             # menos tempo de retomada, sem mudar teto nem curva segura.
             headroom = max(0.0, 1.0 - kart.speed / effective_max) if effective_max > 0 else 0.0
-            extra = accel_factor
+            extra = accel_factor * spec.accel_factor
             if getattr(kart, "slipstream_factor", 1.0) > 1.02:
                 extra *= 1.20  # no vácuo a retomada é mais forte (suavizado na 5A)
             if kart.grip_time > 0:
@@ -1113,11 +1141,12 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     # Com velocidade negativa (ré), o termo do volante inverte o sinal, como
     # num carro real; o centrífugo usa o quadrado e segue empurrando para
     # fora, mas na ré ele é pequeno (velocidade baixa).
-    speed_ratio = kart.speed / MAX_SPEED
+    speed_ratio = kart.speed / spec.max_speed
     if kart.spin_time <= 0:
         # Derrapando, o volante responde menos (subesterço); no turbo,
         # a assistência de direção responde mais.
-        steer_gain = _BOOST_STEER_GAIN if kart.boost_time > 0 else 1.0
+        steer_gain = (_BOOST_STEER_GAIN if kart.boost_time > 0
+                      else 1.0) * spec.steer_gain
         if kart.drifting:
             steer_gain = max(steer_gain, 1.15)  # drift vira um pouco mais
         # Assistência de borda (ver _EDGE_ASSIST_START): só amortece
@@ -1137,7 +1166,8 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
                          * speed_ratio * dt)
     # A curva já vem suavizada entre segmentos; derrapando, o empurrão
     # para fora é ainda maior; no turbo, a assistência segura o kart.
-    centrífugal = _CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+    centrífugal = (_CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
+                   * spec.centrifugal_factor)
     if kart.boost_time > 0:
         centrífugal *= _BOOST_CENTRIFUGAL_FACTOR
     if kart.drifting:
@@ -1164,7 +1194,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=MAX_SPEED,
     kart.shield_time = max(0.0, kart.shield_time - dt)
     kart.boost_time = max(0.0, kart.boost_time - dt)
     if kart.boost_time <= 0:
-        kart.boost_factor = _BOOST_FACTOR
+        kart.boost_factor = spec.turbo_factor
         kart.boost_source = ""
     kart.spin_time = max(0.0, kart.spin_time - dt)
     kart.grip_time = max(0.0, kart.grip_time - dt)
@@ -1231,7 +1261,8 @@ def _use_item(kart, pools, owner, karts=None, projectiles=None,
     kart.item = None
     data = {"item": item}
     if item == "turbo":
-        kart.boost_factor = _BOOST_FACTOR
+        kart.boost_factor = get_vehicle(
+            getattr(kart, "vehicle", "carro")).turbo_factor
         kart.boost_time = _BOOST_TIME
         kart.boost_source = "turbo"
     elif item == "escudo":
@@ -1364,7 +1395,8 @@ def _update_slipstream(karts, dt):
             continue
         was = kart.slipstream_time
         kart.slipstream_time += dt
-        kart.slipstream_factor = 1.0 + _SLIP_MAX_BONUS * min(
+        kart.slipstream_factor = 1.0 + _SLIP_MAX_BONUS * get_vehicle(
+            getattr(kart, "vehicle", "carro")).slipstream_factor * min(
             1.0, kart.slipstream_time / 1.2)
         if was < 0.4 <= kart.slipstream_time \
                 and not getattr(kart, "_slip_announced", False):
@@ -1379,6 +1411,8 @@ def _update_slipstream(karts, dt):
             kart._slip_burst_done = True
             kart._slip_cooldown = _SLIP_BURST_COOLDOWN
             factor, duration = _SLIP_BURST
+            factor = 1.0 + (factor - 1.0) * get_vehicle(
+                getattr(kart, "vehicle", "carro")).slipstream_factor
             if kart.boost_time <= 0 or factor > kart.boost_factor:
                 kart.boost_factor = factor
                 kart.boost_time = max(kart.boost_time, duration)
@@ -1719,7 +1753,8 @@ def _step_projectiles(projectiles, karts, owners, dt, track=None):
                     events.append((owner_kart, "casco_blocked",
                                    {"name": hit.name}))
             elif hit.spin_time <= 0:
-                hit.spin_time = _CASCO_SPIN_TIME
+                hit.spin_time = _CASCO_SPIN_TIME * get_vehicle(
+                    getattr(hit, "vehicle", "carro")).spin_factor
                 hit.speed *= _SPIN_SPEED_FACTOR
                 events.append((hit, "spin",
                                {"name": hit.name, "cause": "casco"}))
@@ -1762,7 +1797,8 @@ def _check_oil(kart, previous_distance, pools, owner):
             events.append(("shield_block",
                            {"name": kart.name, "cause": "oleo"}))
         elif kart.spin_time <= 0:
-            kart.spin_time = _SPIN_TIME
+            kart.spin_time = _SPIN_TIME * get_vehicle(
+                getattr(kart, "vehicle", "carro")).spin_factor
             kart.speed *= _SPIN_SPEED_FACTOR
             events.append(("spin", {"name": kart.name, "cause": "oleo"}))
     return events
@@ -1775,23 +1811,37 @@ def _age_pools(pools, dt):
     return [pool for pool in pools if pool.age <= _OIL_TTL]
 
 
-def _collide(a, b):
-    """Colisão entre dois karts; retorna eventos (um por kart protegido).
+def _collision_thresholds(a, b):
+    """(distância, lateral) de contato entre dois veículos.
 
-    A penalidade é simétrica (os dois perdem o mesmo tanto de velocidade),
-    exceto quem está de escudo: perde bem menos e gera ``shield_block``
-    com ``cause="collision"``. Os karts são empurrados para lados opostos
-    para se separarem.
+    Caixa por ficha (Etapa 5D): carro x carro reproduz os valores
+    da 5C (3,2 m x 0,24); a moto, estreita e curta, passa onde o
+    carro não passa -- contato só com os centros mais perto.
+    """
+    spec_a = get_vehicle(getattr(a, "vehicle", "carro"))
+    spec_b = get_vehicle(getattr(b, "vehicle", "carro"))
+    return (spec_a.half_length + spec_b.half_length,
+            spec_a.half_width + spec_b.half_width)
+
+
+def _collide(a, b):
+    """Colisão entre dois veículos; retorna eventos (um por protegido).
+
+    A penalidade é da ficha de cada um (Etapa 5D): carro x carro é
+    a simétrica de sempre (0,85; escudo 0,95 com ``shield_block``);
+    a moto frágil perde mais velocidade e é empurrada mais longe.
+    Os veículos são empurrados para lados opostos para se separarem.
     """
     events = []
     for kart, other in ((a, b), (b, a)):
+        spec = get_vehicle(getattr(kart, "vehicle", "carro"))
         if kart.shield_time > 0:
-            kart.speed *= 0.95
+            kart.speed *= spec.shield_collision_keep
             events.append(("shield_block",
                            {"name": kart.name, "cause": "collision",
                             "other": other.name}))
         else:
-            kart.speed *= 0.85
+            kart.speed *= spec.collision_keep
     for kart in (a, b):  # bater perde a carga do drift
         kart.drift_charge = 0.0
         kart.drift_tier = 0
@@ -1806,7 +1856,10 @@ def _collide(a, b):
     # (1,0); o que faltar de separação o outro kart compensa
     # andando para dentro. Sem isso, a=0,95/b=0,85 terminava com
     # a=1,13: a batida punia com offroad quem estava na pista.
-    push = 0.18 if a.lateral >= b.lateral else -0.18
+    push_a = get_vehicle(getattr(a, "vehicle", "carro")).collision_push
+    push_b = get_vehicle(getattr(b, "vehicle", "carro")).collision_push
+    sign = 1.0 if a.lateral >= b.lateral else -1.0
+    push = sign * push_a
 
     def _capped(kart, delta):
         # Teto de magnitude: nunca além da borda, nem além de onde
@@ -1815,7 +1868,7 @@ def _collide(a, b):
         return max(-cap, min(cap, kart.lateral + delta))
 
     a_target = _capped(a, push)
-    b_target = _capped(b, -push)
+    b_target = _capped(b, -sign * push_b)
     # Separação que o clamp comeu: compensa no outro kart, na
     # direção do empurrão dele (para dentro, no caso da borda).
     # Tolerância de epsilon (correção da 5C, juiz de código): o
@@ -1824,13 +1877,13 @@ def _collide(a, b):
     # compensação do kart errado -- em (-1, -1) a separação
     # final ficava 0,18, dentro da caixa de colisão (0,24).
     # 1e-9 fica muito abaixo de qualquer shortfall real do clamp.
-    shortfall = 2.0 * abs(push) - abs(a_target - b_target
-                                      - (a.lateral - b.lateral))
+    shortfall = (push_a + push_b) - abs(a_target - b_target
+                                        - (a.lateral - b.lateral))
     if shortfall > 0.0:
-        if abs(a_target - a.lateral) < abs(push) - 1e-9:
-            b_target = _capped(b, -push - math.copysign(shortfall, push))
-        elif abs(b_target - b.lateral) < abs(push) - 1e-9:
-            a_target = _capped(a, push + math.copysign(shortfall, push))
+        if abs(a_target - a.lateral) < push_a - 1e-9:
+            b_target = _capped(b, -sign * (push_b + shortfall))
+        elif abs(b_target - b.lateral) < push_b - 1e-9:
+            a_target = _capped(a, sign * (push_a + shortfall))
     a.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, a_target))
     b.lateral = max(-_LATERAL_LIMIT, min(_LATERAL_LIMIT, b_target))
     return events
@@ -1883,7 +1936,9 @@ def _curve_warnings(kart, track, warned):
                             "curve": segment.curve,
                             "distance": distance,
                             "milestone": milestone,
-                            "safe_speed": curve_safe_speed(segment.curve),
+                            "safe_speed": curve_safe_speed(
+                                segment.curve, vehicle=getattr(
+                                    kart, "vehicle", "carro")),
                             "relevance": "forte",
                         }))
                     break
@@ -2029,7 +2084,8 @@ def _next_curve_ahead(track, distance, min_strength):
     return best
 
 
-def _guidance(track, distance, speed, lateral, difficulty="normal"):
+def _guidance(track, distance, speed, lateral, difficulty="normal",
+              vehicle="carro"):
     """Orientação de direção em malha fechada (ver contrato acima).
 
     Retorna dict com ``side`` (-1/0/1: vire para esse lado agora),
@@ -2046,7 +2102,8 @@ def _guidance(track, distance, speed, lateral, difficulty="normal"):
     ``current_curve``/``upcoming_curve``/``time_to_curve``.
     """
     speed = max(0.0, float(speed))
-    sr = min(1.3, speed / MAX_SPEED)
+    spec = get_vehicle(vehicle)
+    sr = min(1.3, speed / spec.max_speed)
     current = _smoothed_curve(track, distance)
     upcoming = _next_curve_ahead(track, distance,
                                  _GUIDANCE_CURVE_STRENGTH)
@@ -2063,8 +2120,8 @@ def _guidance(track, distance, speed, lateral, difficulty="normal"):
                               / _GUIDANCE_BLEND_TIME))
         curve_ff = current * (1.0 - weight) + upcoming_curve * weight
     target = max(-0.15, min(0.15, 0.15 * curve_ff))
-    centrífugal = _CENTRIFUGAL_BY_DIFFICULTY[
-        _normalize_difficulty(difficulty)]
+    centrífugal = (_CENTRIFUGAL_BY_DIFFICULTY[
+        _normalize_difficulty(difficulty)] * spec.centrifugal_factor)
     drift_rate = -curve_ff * centrífugal * sr * sr
     # Previsão SEM volante: é a deriva que o piloto precisa corrigir.
     # (Incluir o volante atual foi testado e piorou: com o atraso de
@@ -2073,7 +2130,7 @@ def _guidance(track, distance, speed, lateral, difficulty="normal"):
     predicted = lateral + drift_rate * _GUIDANCE_HORIZON
     error = target - predicted
     desired_velocity = max(-0.65, min(0.65, error * 0.9))
-    authority = 1.6 * max(0.12, sr)
+    authority = 1.6 * spec.steer_gain * max(0.12, sr)
     steer_needed = (desired_velocity - drift_rate) / authority
     result = {
         "side": 0, "urgency": 0.0, "magnitude": 0.0, "proximity": 0.6,
@@ -2140,7 +2197,8 @@ def _guidance(track, distance, speed, lateral, difficulty="normal"):
     return result
 
 
-def cue_state(track, distance, speed, lateral=0.0, difficulty="normal"):
+def cue_state(track, distance, speed, lateral=0.0, difficulty="normal",
+              vehicle="carro"):
     """Estado de cues sonoros num ponto da pista (função pura, testável).
 
     Campos de curva/freio (``curve`` com sinal, ``direction``,
@@ -2157,7 +2215,8 @@ def cue_state(track, distance, speed, lateral=0.0, difficulty="normal"):
     box_index, box_absolute, box_lateral = next_item_box(distance)
     box_side = ("centro" if abs(box_lateral - lateral) < 0.2
                 else "esquerda" if box_lateral < lateral else "direita")
-    guidance = _guidance(track, distance, speed, lateral, difficulty)
+    guidance = _guidance(track, distance, speed, lateral, difficulty,
+                         vehicle)
     state = {
         "curve": 0.0, "direction": None, "strength": 0.0,
         "distance": None, "safe_speed": None, "speed_excess": 0.0,
@@ -2186,10 +2245,12 @@ def cue_state(track, distance, speed, lateral=0.0, difficulty="normal"):
     if found is None:
         return state
     ahead, curve, _index, _lap = found
-    safe = curve_safe_speed(curve)
+    safe = curve_safe_speed(curve, difficulty, vehicle)
     excess = speed - safe
     braking_distance = max(
-        0.0, (speed * speed - safe * safe) / (2.0 * _BRAKE_WARNING_DECEL))
+        0.0, (speed * speed - safe * safe)
+        / (2.0 * min(_BRAKE_WARNING_DECEL,
+                     get_vehicle(vehicle).brake_decel)))
     margin = ahead - braking_distance
     state.update({
         "curve": curve,
@@ -2213,7 +2274,7 @@ def cue_state(track, distance, speed, lateral=0.0, difficulty="normal"):
 
 
 def brake_warning_cue(track, distance, speed, lateral=0.0,
-                      difficulty="normal"):
+                      difficulty="normal", vehicle="carro"):
     """Cue do tom de freio para chamada por quadro, ou ``None``.
 
     Retorna ``{"pan": lado_da_curva, "urgency": excesso_relativo_0_a_1,
@@ -2226,7 +2287,8 @@ def brake_warning_cue(track, distance, speed, lateral=0.0,
     coalesce (~1/s, prioridade 92; curva forte mag>=0,55 nunca é
     suprimida, curva fraca cede 0,20 s e ping cede 0,35 s).
     """
-    state = cue_state(track, distance, speed, lateral, difficulty)
+    state = cue_state(track, distance, speed, lateral, difficulty,
+                      vehicle)
     if not state["brake_needed"]:
         return None
     return {
@@ -2350,9 +2412,13 @@ class _Countdown:
 class Race:
     """Corrida do jogador contra oponentes controlados pela IA."""
 
-    def __init__(self, track, difficulty="normal", laps=3, num_opponents=5, seed=None):
+    def __init__(self, track, difficulty="normal", laps=3, num_opponents=5,
+                 seed=None, vehicle="carro", opponent_vehicles=None):
         self.track = track
         self.difficulty = _normalize_difficulty(difficulty)
+        # Etapa 5D: veículo do jogador; oponentes têm variedade
+        # própria (ver atribuição abaixo), salvo lista explícita.
+        self.vehicle = normalize_vehicle(vehicle)
         self.laps = max(1, int(laps))
         self._rng = random.Random(seed)
         num_opponents = max(0, int(num_opponents))
@@ -2366,7 +2432,8 @@ class Race:
             self._player_grid_index)
         # O jogador larga no centro lateral da pista (referência sonora
         # neutra); os oponentes ocupam os laterais dos slots vizinhos.
-        self.player = Kart(name="Você", lateral=0.0, is_player=True)
+        self.player = Kart(name="Você", lateral=0.0, is_player=True,
+                           vehicle=self.vehicle)
         self._grid = [(self.player, 0.0)]
         low, high = _DIFFICULTY_SPEED[self.difficulty]
         # Pelotão espalhado pela faixa da dificuldade (embaralhado
@@ -2429,6 +2496,23 @@ class Race:
                 "item_delay": None,  # espera antes de usar o item pego
                 "item_waited": 0.0,
             })
+        # Variedade do pelotão (5D): ~3 motos em 7 oponentes,
+        # embaralhadas por RNG próprio derivado da seed -- não
+        # consome o fluxo principal (skills/faixas da mesma seed
+        # não mudam) e a mesma seed repete o mesmo pelotão.
+        if opponent_vehicles is not None:
+            assigned = [normalize_vehicle(v)
+                        for v in list(opponent_vehicles)[:num_opponents]]
+            assigned += ["carro"] * (num_opponents - len(assigned))
+        else:
+            motos = round(num_opponents * 3 / 7)
+            assigned = (["moto"] * motos
+                        + ["carro"] * (num_opponents - motos))
+            random.Random(
+                (seed if isinstance(seed, int) else 0) ^ 0x5D07
+            ).shuffle(assigned)
+        for kart, vehicle_id in zip(self.opponents, assigned):
+            kart.vehicle = vehicle_id
         self.time = 0.0
         self._countdown = _Countdown()
         self.state = "countdown"  # "countdown" | "racing" | "finished"
@@ -2499,7 +2583,7 @@ class Race:
         """
         state = cue_state(self.track, self.player.distance,
                           self.player.speed, self.player.lateral,
-                          self.difficulty)
+                          self.difficulty, self.player.vehicle)
         player = self.player
         state.update({
             "drift_charge": player.drift_charge,
@@ -2529,7 +2613,7 @@ class Race:
         """
         return brake_warning_cue(self.track, self.player.distance,
                                  self.player.speed, self.player.lateral,
-                                 self.difficulty)
+                                 self.difficulty, self.player.vehicle)
 
     # -- IA -----------------------------------------------------------------
 
@@ -2556,8 +2640,13 @@ class Race:
         curve_ahead = self.track.curve_at(kart.distance + 60.0)
         # Mesmo com rubber-banding a favor, o teto da IA fica abaixo do
         # teto do jogador: ninguém anda mais que MAX_SPEED sem turbo.
-        target_max = MAX_SPEED * max(0.5, min(_AI_SPEED_CAP,
-                                              ai["skill"] + rubber))
+        # Ritmo = habilidade x forma do veículo (5D): a moto da IA
+        # anda mais de reta/curva e retoma mais forte, mas o ritmo
+        # médio do pelotão continua sendo a habilidade -- veículo
+        # não é um segundo nível de dificuldade escondido.
+        spec = get_vehicle(kart.vehicle)
+        target_max = spec.max_speed * spec.ai_pace_factor * max(
+            0.5, min(_AI_SPEED_CAP, ai["skill"] + rubber))
         # Perfil de velocidade: para cada ponto à frente, a maior
         # velocidade da qual ainda dá para frear até a velocidade segura
         # da curva naquele ponto. A IA freia tarde, como um bom piloto,
@@ -2572,7 +2661,7 @@ class Race:
         for ahead in (0.0, 20.0, 40.0, 60.0, 90.0, 120.0):
             safe = curve_safe_speed(
                 self.track.curve_at(kart.distance + ahead),
-                self.difficulty) * factor
+                self.difficulty, kart.vehicle) * factor
             allowed = math.sqrt(safe * safe + 2.0 * _AI_BRAKE_PROFILE_DECEL[self.difficulty] * ahead)
             target_max = min(target_max, allowed)
 
@@ -2660,7 +2749,7 @@ class Race:
         ideal = max(-0.85, min(0.85, ideal))
         # Compensa a centrífuga virando para dentro da curva, como o jogador.
         steer = (0.72 * _smoothed_curve(self.track, kart.distance)
-                 * max(0.0, kart.speed) / MAX_SPEED
+                 * max(0.0, kart.speed) / spec.max_speed
                  + (ideal - kart.lateral) * 2.0)
         steer = max(-1.0, min(1.0, steer))
         # Perto demais do jogador, vira forte para o lado oposto.
@@ -2875,14 +2964,16 @@ class Race:
                 events.append(("opponent_shield_block",
                                {"name": kart.name, "cause": "casco"}))
 
-        # Colisões jogador x oponente, com tempo de espera entre repetições.
-        # Penalidade simétrica; escudo protege também da colisão.
+        # Colisões jogador x oponente, com tempo de espera entre
+        # repetições. Caixa e penalidade da ficha de cada veículo
+        # (5D); escudo protege também da colisão.
         for kart in self.opponents:
             cooldown = self._collision_cooldowns.get(kart.name, 0.0) - dt
             self._collision_cooldowns[kart.name] = max(0.0, cooldown)
+            dist_box, lat_box = _collision_thresholds(player, kart)
             if (cooldown <= 0 and not kart.finished
-                    and abs(kart.distance - player.distance) < _COLLISION_DISTANCE
-                    and abs(kart.lateral - player.lateral) < _COLLISION_LATERAL):
+                    and abs(kart.distance - player.distance) < dist_box
+                    and abs(kart.lateral - player.lateral) < lat_box):
                 shield_events = _collide(player, kart)
                 self._collision_cooldowns[kart.name] = _COLLISION_COOLDOWN
                 events.append(("collision", {"name": kart.name}))
@@ -2895,12 +2986,11 @@ class Race:
                 key = (kart.name, other.name)
                 cooldown = self._ai_collision_cooldowns.get(key, 1.0) - dt
                 self._ai_collision_cooldowns[key] = max(0.0, cooldown)
+                dist_box, lat_box = _collision_thresholds(kart, other)
                 if (cooldown <= 0 and not kart.finished
                         and not other.finished
-                        and abs(kart.distance - other.distance)
-                        < _COLLISION_DISTANCE
-                        and abs(kart.lateral - other.lateral)
-                        < _COLLISION_LATERAL):
+                        and abs(kart.distance - other.distance) < dist_box
+                        and abs(kart.lateral - other.lateral) < lat_box):
                     _collide(kart, other)
                     # Espera maior entre oponentes: contato repetido no
                     # pelotão não vira sequência de batidas.
@@ -2963,9 +3053,12 @@ class Race:
                                    _CUE_CURVE_STRENGTH)
         if found is not None:
             ahead, curve, index, lap_index = found
-            safe = curve_safe_speed(curve)
-            braking_distance = max(0.0, (player.speed ** 2 - safe ** 2)
-                                   / (2.0 * _BRAKE_WARNING_DECEL))
+            safe = curve_safe_speed(curve, self.difficulty,
+                                    player.vehicle)
+            braking_distance = max(
+                0.0, (player.speed ** 2 - safe ** 2)
+                / (2.0 * min(_BRAKE_WARNING_DECEL,
+                             get_vehicle(player.vehicle).brake_decel)))
             key = (lap_index, index)
             if (ahead > 0.0 and key not in self._brake_warned
                     and not braking  # quem já está freando não ouve o tom
@@ -3027,10 +3120,13 @@ class Race:
         previous_time = self.time
         for kart, ai in unfinished:
             remaining = max(0.0, self.total_distance - kart.distance)
-            pace = MAX_SPEED * ai["skill"] * 0.88  # ritmo médio com curvas
+            spec = get_vehicle(kart.vehicle)
+            pace = (spec.max_speed * spec.ai_pace_factor
+                    * ai["skill"] * 0.88)  # ritmo médio com curvas
             if kart.speed > 10.0:
-                pace = 0.65 * pace + 0.35 * min(kart.speed, MAX_SPEED)
-            pace = max(16.0, min(MAX_SPEED, pace))
+                pace = 0.65 * pace + 0.35 * min(kart.speed,
+                                                spec.max_speed)
+            pace = max(16.0, min(spec.max_speed, pace))
             estimated = self.time + remaining / pace
             # Tempos estritamente crescentes na ordem da pista.
             estimated = max(estimated, previous_time + 0.05)
@@ -3047,6 +3143,8 @@ class Race:
                 "time": kart.finish_time,
                 "estimated": bool(getattr(kart, "estimated_finish", False)),
                 "is_player": kart.is_player,
+                "vehicle": normalize_vehicle(
+                    getattr(kart, "vehicle", "carro")),
             })
         return results
 
@@ -3097,11 +3195,17 @@ class OnlineRace:
     def total_distance(self):
         return self.laps * self.track.lap_length
 
-    def add_player(self, player_id, name):
-        """Adiciona um jogador (ou retorna o existente, se o id repetir)."""
+    def add_player(self, player_id, name, vehicle="carro"):
+        """Adiciona um jogador (ou retorna o existente, se o id repetir).
+
+        ``vehicle`` é opcional (Etapa 5D): cliente antigo sem o
+        campo corre de carro, como sempre; valor inválido também
+        degrada para o carro, nunca derruba a sala.
+        """
         if player_id in self.players:
             return self.players[player_id]
-        kart = Kart(name=name, is_player=True)
+        kart = Kart(name=name, is_player=True,
+                    vehicle=normalize_vehicle(vehicle))
         # Slot do grid escalonado pela ordem de entrada (distância do
         # slot só vale a partir do "vai"; na contagem todos ficam na linha).
         kart.lateral = _grid_slot(len(self.players))[1]
@@ -3141,7 +3245,7 @@ class OnlineRace:
             kart.speed = 0.0
             kart.item = None
             kart.shield_time = kart.boost_time = kart.spin_time = 0.0
-            kart.boost_factor = _BOOST_FACTOR
+            kart.boost_factor = get_vehicle(kart.vehicle).turbo_factor
             kart.grip_time = kart.slow_time = 0.0
             kart.drift_charge = 0.0
             kart.drift_tier = 0
@@ -3293,9 +3397,13 @@ class OnlineRace:
                                        _CUE_CURVE_STRENGTH)
             if found is not None:
                 ahead, curve, index, lap_index = found
-                safe = curve_safe_speed(curve)
-                braking_distance = max(0.0, (kart.speed ** 2 - safe ** 2)
-                                       / (2.0 * _BRAKE_WARNING_DECEL))
+                safe = curve_safe_speed(curve, self.difficulty,
+                                        kart.vehicle)
+                braking_distance = max(
+                    0.0, (kart.speed ** 2 - safe ** 2)
+                    / (2.0 * min(
+                        _BRAKE_WARNING_DECEL,
+                        get_vehicle(kart.vehicle).brake_decel)))
                 key = (lap_index, index)
                 warned = self._brake_warned.setdefault(player_id, set())
                 if (ahead > 0.0 and key not in warned
@@ -3326,12 +3434,13 @@ class OnlineRace:
                 cooldown = self._collision_cooldowns.get(key, 1.0) - dt
                 self._collision_cooldowns[key] = max(0.0, cooldown)
                 a, b = self.players[id_a], self.players[id_b]
+                dist_box, lat_box = _collision_thresholds(a, b)
                 if (cooldown <= 0 and not a.finished and not b.finished
-                        and abs(a.distance - b.distance) < _COLLISION_DISTANCE
-                        and abs(a.lateral - b.lateral) < _COLLISION_LATERAL):
+                        and abs(a.distance - b.distance) < dist_box
+                        and abs(a.lateral - b.lateral) < lat_box):
                     shield_a = a.shield_time > 0
                     shield_b = b.shield_time > 0
-                    _collide(a, b)  # simétrico; escudo reduz a penalidade
+                    _collide(a, b)  # penalidade da ficha; escudo reduz
                     self._collision_cooldowns[key] = _COLLISION_COOLDOWN
                     result[id_a].append(("collision", {"name": b.name}))
                     result[id_b].append(("collision", {"name": a.name}))
@@ -3407,6 +3516,8 @@ class OnlineRace:
             "slipstream_factor": kart.slipstream_factor,
             "slipstream_time": kart.slipstream_time,
             "slide": kart.slide,
+            "vehicle": normalize_vehicle(
+                getattr(kart, "vehicle", "carro")),
             "finished": kart.finished,
         } for player_id, kart in self.players.items()]
         players.sort(key=lambda p: p["position"])

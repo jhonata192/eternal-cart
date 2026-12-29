@@ -14,8 +14,22 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional, Union
 
+try:  # Catálogo de veículos (Etapa 5D); arquivo isolado degrada.
+    from .vehicles import DEFAULT_VEHICLE, VEHICLE_IDS, normalize_vehicle
+except ImportError:  # pragma: no cover - execução isolada
+    try:
+        from vehicles import DEFAULT_VEHICLE, VEHICLE_IDS, normalize_vehicle  # type: ignore
+    except ImportError:
+        VEHICLE_IDS = ["carro", "moto"]  # type: ignore
+        DEFAULT_VEHICLE = "carro"  # type: ignore
+
+        def normalize_vehicle(value):  # type: ignore
+            return value if value in VEHICLE_IDS else DEFAULT_VEHICLE
+
+
 __all__ = [
     "DEFAULT_KEYS",
+    "VEHICLE_IDS",
     "DIFFICULTIES",
     "DIFFICULTY_LABELS",
     "Settings",
@@ -124,6 +138,8 @@ class Settings:
     # permitindo ajustar de 1 a 10 voltas.
     laps: int = 2
     difficulty: str = "normal"
+    # Etapa 5D: veículo escolhido (carro/moto), salvo entre sessões.
+    vehicle: str = DEFAULT_VEHICLE
     track_index: int = 0
     keys: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_KEYS))
     server_address: str = "127.0.0.1"
@@ -156,6 +172,8 @@ class Settings:
 
         difficulty = str(self.difficulty).strip().lower() if self.difficulty else ""
         self.difficulty = difficulty if difficulty in DIFFICULTIES else "normal"
+
+        self.vehicle = normalize_vehicle(self.vehicle)
 
         self.track_index = int(
             round(_clamp_number(self.track_index, 0, _MAX_TRACK_INDEX, 0))
@@ -204,6 +222,7 @@ class Settings:
             "speech_rate": self.speech_rate,
             "laps": self.laps,
             "difficulty": self.difficulty,
+            "vehicle": self.vehicle,
             "track_index": self.track_index,
             "keys": dict(self.keys),
             "server_address": self.server_address,
@@ -227,6 +246,7 @@ class Settings:
             "speech_rate",
             "laps",
             "difficulty",
+            "vehicle",
             "track_index",
             "keys",
             "server_address",

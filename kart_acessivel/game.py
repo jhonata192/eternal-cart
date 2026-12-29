@@ -76,6 +76,7 @@ _race_mod = _import_sibling("race")
 _audio_mod = _import_sibling("audio")
 _config_mod = _import_sibling("config")
 _menus_mod = _import_sibling("menus")
+_vehicles_mod = _import_sibling("vehicles")
 _net_mod = _import_sibling("net_client")
 _art_mod = _import_sibling("art")
 #: Módulo de arte do designer (ou ``None``: desenho interno de reserva).
@@ -86,6 +87,51 @@ art = _art_mod
 _render3d_mod = _import_sibling("render3d")
 
 MAX_SPEED = getattr(_race_mod, "MAX_SPEED", 42.0) if _race_mod else 42.0
+
+
+def _normalize_vehicle(value):
+    fn = getattr(_vehicles_mod, "normalize_vehicle", None)
+    if callable(fn):
+        try:
+            return fn(value)
+        except Exception:
+            pass
+    return "moto" if str(value or "").strip().lower() in (
+        "moto", "motocicleta", "bike", "motorcycle") else "carro"
+
+
+def _vehicle_spec(value):
+    fn = getattr(_vehicles_mod, "get_vehicle", None)
+    if callable(fn):
+        try:
+            return fn(value)
+        except Exception:
+            pass
+    return None
+
+
+def _vehicle_label(value):
+    spec = _vehicle_spec(value)
+    if spec is not None:
+        return str(getattr(spec, "label", "") or _normalize_vehicle(value))
+    return ("Moto Vento Falcão" if _normalize_vehicle(value) == "moto"
+            else "Carro Lume Kart S")
+
+
+def _vehicle_top_speed(value):
+    spec = _vehicle_spec(value)
+    top = getattr(spec, "max_speed", None)
+    if isinstance(top, (int, float)) and top > 0:
+        return float(top)
+    return 45.1 if _normalize_vehicle(value) == "moto" else MAX_SPEED
+
+
+def _vehicle_turbo_factor(value):
+    spec = _vehicle_spec(value)
+    factor = getattr(spec, "turbo_factor", None)
+    if isinstance(factor, (int, float)) and factor > 1.0:
+        return float(factor)
+    return 1.22 if _normalize_vehicle(value) == "moto" else 1.35
 
 # ---------------------------------------------------------------------------
 # Fallbacks mínimos (só usados se o módulo real não existir)
@@ -131,8 +177,9 @@ def _fb_get_tracks():
 
 
 class _FbKart:
-    def __init__(self, name, distance=0.0, lateral=0.0):
+    def __init__(self, name, distance=0.0, lateral=0.0, vehicle="carro"):
         self.name = name
+        self.vehicle = _normalize_vehicle(vehicle)
         self.distance = distance
         self.lateral = lateral
         self.speed = 0.0
@@ -143,16 +190,21 @@ class _FbKart:
 class _FbRace:
     """Corrida simples de reserva, seguindo a mesma interface de race.Race."""
 
-    def __init__(self, track, difficulty="normal", laps=3, num_opponents=7, seed=None):
+    def __init__(self, track, difficulty="normal", laps=3, num_opponents=7,
+                 seed=None, vehicle="carro", opponent_vehicles=None):
         self.track = track
         self.difficulty = difficulty
         self.laps = laps
+        self.vehicle = _normalize_vehicle(vehicle)
         self.rng = random.Random(seed)
-        self.player = _FbKart("Você")
+        self.player = _FbKart("Você", vehicle=self.vehicle)
         names = ["Luna", "Theo", "Maya", "Ravi", "Iris", "Caio", "Nina", "Enzo"]
+        opp_vehicles = list(opponent_vehicles or [])
         self.opponents = [
             _FbKart(names[i % len(names)], distance=-4.0 * (i + 1),
-                    lateral=self.rng.uniform(-0.6, 0.6))
+                    lateral=self.rng.uniform(-0.6, 0.6),
+                    vehicle=(opp_vehicles[i] if i < len(opp_vehicles)
+                             else ("moto" if i % 3 == 2 else "carro")))
             for i in range(num_opponents)
         ]
         self._opp_skill = [self.rng.uniform(0.72, 0.95) for _ in self.opponents]
@@ -291,11 +343,12 @@ class _FbSoundBank:
         level = float(volume or 0.0) / (1.0 + abs(float(rel_distance or 0.0)) / 18.0)
         self.play(name, pan=pan, volume=max(0.0, min(1.0, level)))
 
-    def start_engine(self):
-        pass
+    def start_engine(self, vehicle=None):
+        self.engine_vehicle = _normalize_vehicle(vehicle)
 
-    def update_engine(self, speed_ratio, pan=0.0):
-        pass
+    def update_engine(self, speed_ratio, pan=0.0, vehicle=None):
+        if vehicle is not None:
+            self.engine_vehicle = _normalize_vehicle(vehicle)
 
     def stop_engine(self):
         pass
@@ -325,7 +378,7 @@ class _FbSettings:
     def __init__(self, voice_volume=1.0, fx_volume=1.0, speech_rate=180, laps=2,
                  difficulty="normal", track_index=0, keys=None,
                  server_address="127.0.0.1", server_port=8765, player_name="Jogador",
-                 accessibility_enabled=None):
+                 accessibility_enabled=None, vehicle="carro"):
         self.voice_volume = voice_volume
         self.fx_volume = fx_volume
         self.speech_rate = speech_rate
@@ -337,8 +390,10 @@ class _FbSettings:
         self.server_port = server_port
         self.player_name = player_name
         self.accessibility_enabled = accessibility_enabled
+        self.vehicle = _normalize_vehicle(vehicle)
 
     def validate(self):
+        self.vehicle = _normalize_vehicle(getattr(self, "vehicle", "carro"))
         self.laps = max(1, min(10, int(self.laps)))
         return self
 
@@ -421,6 +476,37 @@ def _fb_track_menu(tracks):
         _FbMenuItem(t.name, "track", i, t.description) for i, t in enumerate(tracks)])
 
 
+def _fb_vehicle_menu():
+    return _FbMenu("Escolha o veículo", [
+        _FbMenuItem(
+            "Carro Lume Kart S", "vehicle", "carro",
+            "Carro Lume Kart S, marca fictícia Lume. Velocidade "
+            "máxima de 158 quilômetros por hora. Pontos fortes: "
+            "aguenta melhor colisão, óleo e casco, anda melhor fora "
+            "da pista e o turbo e o drift rendem mais. Pontos "
+            "fracos: é mais lento de reta e desvia mais devagar. "
+            "Recomendado para começar e para o difícil. Ao focar, "
+            "você ouve o nome, depois o motor sem fala por cima e "
+            "em seguida a ficha; a tecla I repete a ficha. Enter "
+            "confirma e vai para a dificuldade."),
+        _FbMenuItem(
+            "Moto Vento Falcão", "vehicle", "moto",
+            "Moto Vento Falcão, marca fictícia Vento. Velocidade "
+            "máxima de 162 quilômetros por hora. Pontos fortes: é "
+            "mais rápida de reta, desvia e faz curva mais rápido, "
+            "passa em espaços mais apertados e o freio é bem forte. "
+            "Pontos fracos: colisão, óleo e casco custam bem mais, "
+            "fora da pista ela perde muita velocidade, a retomada "
+            "é um pouco mais lenta, o freio forte exige dosar e o "
+            "turbo e o drift rendem menos. Veículo de especialista: "
+            "no difícil e para quem está começando, ela pune "
+            "muito mais o erro que o carro. Ao focar, você ouve o "
+            "nome, depois o motor sem fala por cima e em seguida a "
+            "ficha; a tecla I repete a ficha. Enter confirma e vai "
+            "para a dificuldade."),
+    ])
+
+
 def _fb_difficulty_menu():
     return _FbMenu("Escolha a dificuldade", [
         _FbMenuItem(_FB_DIFFICULTY_LABELS[d], "difficulty", d) for d in _FB_DIFFICULTIES])
@@ -459,6 +545,12 @@ def _fb_settings_menu(settings):
         _FbMenuItem(f"Voltas: {settings.laps}", "settings_laps"),
         _FbMenuItem(f"Dificuldade: {_FB_DIFFICULTY_LABELS.get(settings.difficulty, settings.difficulty)}",
                     "settings_difficulty"),
+        _FbMenuItem(f"Veículo: {_vehicle_label(getattr(settings, 'vehicle', 'carro'))}",
+                    "settings_vehicle",
+                    _normalize_vehicle(getattr(settings, "vehicle", "carro")),
+                    "Carro é estável e resistente; moto é mais rápida "
+                    "e ágil, mas frágil. Enter ou setas laterais "
+                    "alternam e a escolha fica salva."),
         _FbMenuItem("Voltar", "settings_back"),
     ])
 
@@ -474,6 +566,12 @@ _FB_TUTORIAL_PAGES = [
     "dizer vire para o lado do bip agora; se ele trocar de lado, corrija "
     "para o outro lado. Não segure a seta a curva inteira. No fim da curva, "
     "um pluck duplo no centro avisa que ela acabou.",
+    "Ao jogar offline, escolha a pista, depois o veículo e depois a "
+    "dificuldade. O carro é estável e resistente; a moto é mais rápida "
+    "e ágil, mas frágil em colisão, óleo e fora da pista. Ao focar em "
+    "cada veículo, você ouve o nome, depois o motor sem fala por cima e "
+    "em seguida a ficha; a tecla I repete a ficha e a escolha fica salva. "
+    "A moto é o veículo de especialista.",
     "Espaço usa o item que você pegou nas caixas de item. Tab fala sua posição, "
     "volta e velocidade. A tecla I fala qual item você tem. F3 repete a "
     "última fala e F4 cala a fala.",
@@ -544,6 +642,7 @@ accessibility_menu = getattr(_menus_mod, "accessibility_menu", None) \
     or _fb_accessibility_menu
 main_menu = getattr(_menus_mod, "main_menu", None) or _fb_main_menu
 track_menu = getattr(_menus_mod, "track_menu", None) or _fb_track_menu
+vehicle_menu = getattr(_menus_mod, "vehicle_menu", None) or _fb_vehicle_menu
 difficulty_menu = getattr(_menus_mod, "difficulty_menu", None) or _fb_difficulty_menu
 pause_menu = getattr(_menus_mod, "pause_menu", None) or _fb_pause_menu
 online_menu = getattr(_menus_mod, "online_menu", None) or _fb_online_menu
@@ -1138,6 +1237,7 @@ def _normalize_accessibility(value):
 ST_ACCESSIBILITY = "accessibility"
 ST_MAIN = "main"
 ST_TRACK = "track"
+ST_VEHICLE = "vehicle"
 ST_DIFFICULTY = "difficulty"
 ST_TUTORIAL = "tutorial"
 ST_SETTINGS = "settings"
@@ -1583,6 +1683,15 @@ class Game:
         self.selected_track_index = self._clamp_track(
             getattr(self.settings, "track_index", 0))
         self.selected_difficulty = getattr(self.settings, "difficulty", "normal")
+        self.selected_vehicle = _normalize_vehicle(
+            getattr(self.settings, "vehicle", "carro"))
+        self._vehicle_preview_until = 0.0
+        self._vehicle_preview_vehicle = None
+        # Sequência nome curto -> preview sem fala -> ficha (só na
+        # primeira vez por veículo na sessão; refoco é curto e a
+        # tecla I repete a ficha completa).
+        self._vehicle_preview_pending = None
+        self._vehicle_ficha_heard = set()
         self._use_item_pressed = False
         self._last_position = None
         self._last_curve_speech = 0.0
@@ -3505,6 +3614,19 @@ class Game:
         return getattr(settings, "difficulty", None) \
             or getattr(self, "selected_difficulty", None) or "normal"
 
+    def _view_vehicle(self, view):
+        """Veículo do jogador nesta view (online: o do snapshot).
+
+        A view online já traz o veículo autoritativo do servidor;
+        sem ele (snapshot antigo), vale ``_current_vehicle()``
+        (escolha salva). Nunca o padrão cego: a orientação online
+        de moto tem que usar a segura/freio/direção da moto.
+        """
+        vehicle = view.get("vehicle") if isinstance(view, dict) else None
+        if vehicle is None:
+            vehicle = self._current_vehicle()
+        return _normalize_vehicle(vehicle)
+
     def _cue_state(self, view):
         """cue_state da simulação (offline) ou função pura (online)."""
         race = getattr(self, "race", None)
@@ -3516,7 +3638,8 @@ class Game:
             if _race_mod is not None and hasattr(_race_mod, "cue_state"):
                 return _race_mod.cue_state(
                     view["track"], view["distance"], view["speed"],
-                    view["lateral"], self._online_difficulty())
+                    view["lateral"], self._online_difficulty(),
+                    vehicle=self._view_vehicle(view))
         except Exception:
             return None
         return None
@@ -3592,7 +3715,8 @@ class Game:
                     _race_mod, "brake_warning_cue"):
                 cue = _race_mod.brake_warning_cue(
                     view["track"], view["distance"], view["speed"],
-                    view["lateral"], self._online_difficulty())
+                    view["lateral"], self._online_difficulty(),
+                    vehicle=self._view_vehicle(view))
         except Exception:
             cue = None
         if not cue:
@@ -3714,8 +3838,10 @@ class Game:
                     2.0, opponent["lateral"] - view["lateral"]))
                 # Negativo = ré (timbre próprio no audio.py); acima de
                 # 1 = turbo. Não cortar o sinal: a ré precisa soar ré.
+                opp_vehicle = _normalize_vehicle(opponent.get("vehicle"))
+                opp_top = _vehicle_top_speed(opp_vehicle)
                 ratio = max(-0.6, min(1.3, (opponent.get("speed") or 0.0)
-                                      / MAX_SPEED)) if MAX_SPEED else 0.0
+                                      / opp_top)) if opp_top else 0.0
                 key = opponent.get("id") or opponent["name"]
                 active.add(key)
                 values = {
@@ -3727,6 +3853,7 @@ class Game:
                     "rel_lateral": rel_lateral,
                     "relative_lateral": rel_lateral,
                     "lateral": rel_lateral, "pan": rel_lateral,
+                    "vehicle": opp_vehicle,
                 }
                 try:
                     params = inspect.signature(method).parameters
@@ -3923,10 +4050,33 @@ class Game:
         return ("Drift não engata: rápido demais para a curva, "
                 "freie antes de entrar.")
 
+    def _current_vehicle(self):
+        view_vehicle = None
+        try:
+            view = self._race_view()
+            if view:
+                view_vehicle = view.get("vehicle")
+        except Exception:
+            view_vehicle = None
+        if view_vehicle is None:
+            race = getattr(self, "race", None)
+            player = getattr(race, "player", None)
+            view_vehicle = getattr(player, "vehicle", None)
+        if view_vehicle is None:
+            view_vehicle = getattr(self, "selected_vehicle", None) \
+                or getattr(getattr(self, "settings", None), "vehicle", None)
+        return _normalize_vehicle(view_vehicle)
+
     def _engine_start(self):
         if not self._engine_on:
+            vehicle = self._current_vehicle()
             try:
-                self.sounds.start_engine()
+                self.sounds.start_engine(vehicle=vehicle)
+            except TypeError:
+                try:
+                    self.sounds.start_engine()
+                except Exception:
+                    pass
             except Exception:
                 pass
             self._engine_on = True
@@ -3970,7 +4120,10 @@ class Game:
             return
         # Razão com sinal: negativa na ré (o audio.py tem timbre de
         # engrenagem de ré até -0,6), acima de 1 no turbo.
-        ratio = max(-0.6, min(1.3, (speed or 0.0) / MAX_SPEED)) if MAX_SPEED else 0.0
+        vehicle = self._current_vehicle()
+        top_speed = _vehicle_top_speed(vehicle)
+        ratio = max(-0.6, min(1.3, (speed or 0.0) / top_speed)) \
+            if top_speed else 0.0
         # O motor é som básico do jogo (fica sempre); a panorâmica pela
         # lateral é ajuda de acessibilidade e some com ela desligada.
         # Etapa 5C: lateral*0,75 (era 0,6) com o fator 0,55 do
@@ -3982,10 +4135,15 @@ class Game:
         pan = max(-0.85, min(0.85, (lateral or 0.0) * 0.75)) \
             if self.accessibility_on else 0.0
         try:
-            self.sounds.update_engine(ratio, pan)
+            self.sounds.update_engine(ratio, pan, vehicle=vehicle)
         except TypeError:
             try:
-                self.sounds.update_engine(ratio)
+                self.sounds.update_engine(ratio, pan)
+            except TypeError:
+                try:
+                    self.sounds.update_engine(ratio)
+                except Exception:
+                    pass
             except Exception:
                 pass
         except Exception:
@@ -4033,6 +4191,156 @@ class Game:
             text += f". {description}"
         return text
 
+    def _preview_vehicle_engine(self, vehicle):
+        """Toca ~1,1 s do motor do veículo focado (Etapa 5D).
+
+        Só no menu de veículo e sem ligar o motor da corrida: o
+        prazo é conferido em ``_update_vehicle_preview`` e qualquer
+        saída da tela para o som, para o loop nunca vazar para a
+        dificuldade, o menu ou a corrida. Quem chama garante que
+        não há fala por cima (ver ``_focus_vehicle_item``): preview
+        sob a ficha longa, duckado pela voz, era inaudível.
+        """
+        vehicle = _normalize_vehicle(vehicle)
+        try:
+            self.sounds.start_engine(vehicle=vehicle)
+        except TypeError:
+            try:
+                self.sounds.start_engine()
+            except Exception:
+                return False
+        except Exception:
+            return False
+        try:
+            self.sounds.update_engine(0.55, 0.0, vehicle=vehicle)
+        except TypeError:
+            try:
+                self.sounds.update_engine(0.55, 0.0)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        self._vehicle_preview_vehicle = vehicle
+        self._vehicle_preview_until = time.monotonic() + 1.1
+        return True
+
+    def _stop_vehicle_preview(self):
+        """Cancela sequência pendente e para o preview se tocando."""
+        self._vehicle_preview_pending = None
+        if getattr(self, "_vehicle_preview_until", 0.0):
+            self._vehicle_preview_until = 0.0
+            self._vehicle_preview_vehicle = None
+            if not getattr(self, "_engine_on", False):
+                try:
+                    self.sounds.stop_engine()
+                except Exception:
+                    pass
+
+    def _focus_vehicle_item(self, item, title=False, interrupt=True):
+        """Foco num veículo: nome curto -> motor -> ficha (1ª vez).
+
+        Correção dos juízes da 5D: antes a ficha longa falava e o
+        preview começava junto, enterrado sob a fala/duck. Agora o
+        nome curto fala primeiro, o preview só entra quando a fala
+        cala (``_update_vehicle_preview``) e a ficha completa vem
+        DEPOIS do motor, só na primeira vez que o veículo é focado
+        na sessão. Refoco anuncia só nome/salvo + como repetir
+        (tecla I), sem repetir a ficha inteira. Mover/confirmar/
+        voltar cancela o que estiver pendente ou tocando.
+        """
+        self._stop_vehicle_preview()
+        vehicle = _normalize_vehicle(getattr(item, "value", None))
+        label = getattr(item, "label", "") or _vehicle_label(vehicle)
+        description = str(getattr(item, "description", "") or "")
+        saved = "veículo salvo" in description.lower()
+        heard = vehicle in getattr(self, "_vehicle_ficha_heard", set())
+        short = f"{label}."
+        if saved:
+            short += " Veículo salvo."
+        if title:
+            short = f"Escolha o veículo. {short}"
+        if heard:
+            short += " Aperte I para ouvir a ficha completa."
+        self.speak(short, interrupt=interrupt)
+        self._vehicle_preview_pending = {
+            "vehicle": vehicle,
+            # Ficha só depois do preview e só na primeira vez.
+            "ficha": None if heard else (description or label),
+            "phase": "wait_speech",
+            # Piso: mesmo se o backend disser que calou cedo, o
+            # nome curto termina antes do motor entrar.
+            "at": time.monotonic() + min(
+                2.5, self._speech_estimate(short)),
+        }
+
+    def _repeat_vehicle_ficha(self):
+        """Tecla I no menu de veículo: ficha completa e depois motor."""
+        item = getattr(self.menu, "current", None)
+        if item is None:
+            return
+        self._stop_vehicle_preview()
+        vehicle = _normalize_vehicle(getattr(item, "value", None))
+        description = str(getattr(item, "description", "") or "")
+        label = getattr(item, "label", "") or _vehicle_label(vehicle)
+        text = description or label
+        self.speak(text)
+        heard = getattr(self, "_vehicle_ficha_heard", None)
+        if heard is None:
+            heard = self._vehicle_ficha_heard = set()
+        heard.add(vehicle)
+        self._vehicle_preview_pending = {
+            "vehicle": vehicle, "ficha": None, "phase": "wait_speech",
+            "at": time.monotonic() + min(
+                12.0, self._speech_estimate(text)),
+        }
+
+    def _update_vehicle_preview(self, now):
+        """Avança a sequência do preview; chamado todo quadro."""
+        if self.state != ST_VEHICLE:
+            if getattr(self, "_vehicle_preview_pending", None) \
+                    or getattr(self, "_vehicle_preview_until", 0.0):
+                self._stop_vehicle_preview()
+            return
+        pending = getattr(self, "_vehicle_preview_pending", None)
+        if pending is None:
+            if getattr(self, "_vehicle_preview_until", 0.0) \
+                    and now >= self._vehicle_preview_until:
+                self._stop_vehicle_preview()
+            return
+        if pending["phase"] == "wait_speech":
+            # Sem acessibilidade não há fala para enterrar o motor:
+            # preview imediato. Com fala, espera calar de verdade
+            # (backend/estimativa) -- é o que tira o duck de cima.
+            if self.accessibility_on and (
+                    now < pending["at"] or self._speech_is_busy(now)):
+                return
+            if self._preview_vehicle_engine(pending["vehicle"]):
+                pending["phase"] = "playing"
+            else:
+                pending["phase"] = "playing"
+                self._vehicle_preview_until = now
+            return
+        # phase == "playing": motor soando sozinho; ao expirar,
+        # para e só então a ficha fala (nunca os dois juntos).
+        if now < getattr(self, "_vehicle_preview_until", 0.0):
+            return
+        ficha = pending.get("ficha")
+        vehicle = pending["vehicle"]
+        self._vehicle_preview_pending = None
+        self._vehicle_preview_until = 0.0
+        self._vehicle_preview_vehicle = None
+        if not getattr(self, "_engine_on", False):
+            try:
+                self.sounds.stop_engine()
+            except Exception:
+                pass
+        if ficha:
+            heard = getattr(self, "_vehicle_ficha_heard", None)
+            if heard is None:
+                heard = self._vehicle_ficha_heard = set()
+            heard.add(vehicle)
+            self.speak(ficha)
+
     def _menu_move(self, delta):
         if self.menu is None:
             return
@@ -4042,6 +4350,9 @@ class Game:
             pass
         self.play("menu_move")
         item = getattr(self.menu, "current", None)
+        if self.state == ST_VEHICLE:
+            self._focus_vehicle_item(item)
+            return
         label = getattr(item, "label", "")
         description = getattr(item, "description", "")
         self.speak(f"{label}. {description}" if description else label)
@@ -4064,6 +4375,30 @@ class Game:
                 if "salva" not in description.lower():
                     try:
                         item.description = ("Pista salva. " + description).strip()
+                    except Exception:
+                        pass
+                break
+        self._menu_scroll = 0
+        return menu
+
+    def _preselected_vehicle_menu(self):
+        """Menu de veículo já focado no veículo salvo (Etapa 5D)."""
+        menu = vehicle_menu()
+        saved = _normalize_vehicle(
+            getattr(self.settings, "vehicle", None)
+            or getattr(self, "selected_vehicle", "carro"))
+        self.selected_vehicle = saved
+        for index, item in enumerate(self._menu_items(menu)):
+            if _normalize_vehicle(getattr(item, "value", None)) == saved:
+                try:
+                    menu.index = index
+                except Exception:
+                    pass
+                description = str(getattr(item, "description", "") or "")
+                if "veículo salvo" not in description.lower():
+                    try:
+                        item.description = (
+                            "Veículo salvo. " + description).strip()
                     except Exception:
                         pass
                 break
@@ -4294,10 +4629,13 @@ class Game:
                     return
                 self.play("menu_move")
                 item = items[index]
-                label = getattr(item, "label", "")
-                description = getattr(item, "description", "")
-                self.speak(f"{label}. {description}" if description
-                           else label)
+                if self.state == ST_VEHICLE:
+                    self._focus_vehicle_item(item)
+                else:
+                    label = getattr(item, "label", "")
+                    description = getattr(item, "description", "")
+                    self.speak(f"{label}. {description}" if description
+                               else label)
 
     def _on_mouse_click(self, event):
         if event.button != 1:
@@ -4456,13 +4794,49 @@ class Game:
                 _save_settings(self.settings)
                 track = self.tracks[self.selected_track_index]
                 self.speak(f"Pista escolhida: {track.name}.")
-                self._set_menu(ST_DIFFICULTY,
-                               self._preselected_difficulty_menu(),
+                self._set_menu(ST_VEHICLE,
+                               self._preselected_vehicle_menu(),
                                announce=False)
-                self.speak(self._menu_announcement(self.menu), interrupt=False)
+                # Nome curto (atrás do "Pista escolhida") -> motor
+                # sem fala -> ficha na primeira vez.
+                self._focus_vehicle_item(
+                    getattr(self.menu, "current", None), title=True,
+                    interrupt=False)
             elif action == "back":
                 self.play("menu_back")
                 self._set_menu(ST_MAIN, main_menu())
+            return
+
+        if state == ST_VEHICLE:
+            if action == "speak_item" or key == pygame.K_i:
+                self._repeat_vehicle_ficha()
+            elif action == "menu_up" or key in (pygame.K_LEFT, pygame.K_a):
+                self._menu_move(-1)
+            elif action == "menu_down" or key in (pygame.K_RIGHT, pygame.K_d):
+                self._menu_move(1)
+            elif action == "confirm":
+                self._stop_vehicle_preview()
+                self.play("menu_select")
+                item = getattr(self.menu, "current", None)
+                self.selected_vehicle = _normalize_vehicle(
+                    getattr(item, "value", self.selected_vehicle))
+                try:
+                    self.settings.vehicle = self.selected_vehicle
+                except Exception:
+                    pass
+                _save_settings(self.settings)
+                self.speak(
+                    f"Veículo escolhido: "
+                    f"{_vehicle_label(self.selected_vehicle)}.")
+                self._set_menu(ST_DIFFICULTY,
+                               self._preselected_difficulty_menu(),
+                               announce=False)
+                self.speak(self._menu_announcement(self.menu),
+                           interrupt=False)
+            elif action == "back":
+                self._stop_vehicle_preview()
+                self.play("menu_back")
+                self._set_menu(ST_TRACK, self._preselected_track_menu())
             return
 
         if state == ST_DIFFICULTY:
@@ -4485,10 +4859,16 @@ class Game:
                     self.selected_difficulty, str(self.selected_difficulty)) \
                     if isinstance(DIFFICULTY_LABELS, dict) else str(self.selected_difficulty)
                 self._start_offline_race(
-                    announce_prefix=f"Dificuldade {label}. ")
+                    announce_prefix=(
+                        f"{_vehicle_label(self.selected_vehicle)}. "
+                        f"Dificuldade {label}. "))
             elif action == "back":
                 self.play("menu_back")
-                self._set_menu(ST_TRACK, self._preselected_track_menu())
+                self._set_menu(ST_VEHICLE,
+                               self._preselected_vehicle_menu(),
+                               announce=False)
+                self._focus_vehicle_item(
+                    getattr(self.menu, "current", None), title=True)
             return
 
         if state == ST_TUTORIAL:
@@ -4895,6 +5275,27 @@ class Game:
         elif any(k in hint for k in ("laps", "voltas", "volta")):
             s.laps = int(max(1, min(10, int(s.laps) + delta)))
             changed = f"Voltas por corrida: {s.laps}."
+        elif action == "settings_vehicle" or "veículo" in label \
+                or "veiculo" in hint:
+            current = _normalize_vehicle(
+                getattr(s, "vehicle", None)
+                or getattr(self, "selected_vehicle", "carro"))
+            order = ["carro", "moto"]
+            chosen = order[(order.index(current) + delta) % len(order)]
+            try:
+                s.vehicle = chosen
+            except Exception:
+                pass
+            self.selected_vehicle = chosen
+            # Salva NA HORA (como o doc/menu promete): antes só
+            # gravava ao sair das Configurações e fechar o jogo
+            # dali perdia a troca.
+            _save_settings(s)
+            changed = (f"Veículo: {_vehicle_label(chosen)}. "
+                       + ("Estável e resistente."
+                          if chosen == "carro" else
+                          "Mais rápida e ágil, mas frágil em colisão, "
+                          "óleo e fora da pista."))
         elif any(k in hint for k in ("difficulty", "dificuldade")):
             s.difficulty = cycle(DIFFICULTIES, s.difficulty)
             self.selected_difficulty = s.difficulty
@@ -4998,11 +5399,21 @@ class Game:
     def _start_offline_race(self, announce_prefix=""):
         track = self.tracks[self.selected_track_index]
         laps = int(getattr(self.settings, "laps", 3) or 3)
+        self._stop_vehicle_preview()
+        vehicle = _normalize_vehicle(
+            getattr(self, "selected_vehicle", None)
+            or getattr(self.settings, "vehicle", "carro"))
+        self.selected_vehicle = vehicle
+        seed = random.randrange(1 << 30)
         try:
             self.race = Race(track, self.selected_difficulty, laps, 7,
-                             random.randrange(1 << 30))
+                             seed, vehicle=vehicle)
         except TypeError:
-            self.race = Race(track, self.selected_difficulty, laps, 7)
+            try:
+                self.race = Race(track, self.selected_difficulty, laps, 7,
+                                 seed)
+            except TypeError:
+                self.race = Race(track, self.selected_difficulty, laps, 7)
         self.state = ST_RACE
         self._intro_music_until = 0.0
         self._music("race")  # trilha de corrida (ducking sob a voz)
@@ -5062,6 +5473,7 @@ class Game:
         except Exception:
             pass
         self._flush_pending_speech()
+        self._update_vehicle_preview(time.monotonic())
         if (self._intro_music_until
                 and time.monotonic() >= self._intro_music_until
                 and self.state not in (ST_RACE, ST_ONLINE_RACE,
@@ -5898,6 +6310,7 @@ class Game:
             parts.append(f"volta {min(lap, total_laps)} de {total_laps}")
         parts.append(f"velocidade {kmh} quilômetros por hora"
                      + (" de ré" if speed < -0.5 else ""))
+        parts.append(_vehicle_label(self._current_vehicle()))
         view = self._race_view()
         if view:
             if view.get("time") is not None:
@@ -6003,11 +6416,24 @@ class Game:
     def _create_room(self):
         try:
             self._connect_net()
-            result = self.net.create_room(
-                getattr(self.settings, "player_name", "Jogador"),
-                self.selected_track_index,
-                getattr(self.settings, "difficulty", "normal"),
-                int(getattr(self.settings, "laps", 3) or 3))
+            # Só o campo opcional com a escolha já salva (5D):
+            # nenhum fluxo online novo nem endereço novo.
+            vehicle = _normalize_vehicle(
+                getattr(self.settings, "vehicle", None)
+                or getattr(self, "selected_vehicle", "carro"))
+            try:
+                result = self.net.create_room(
+                    getattr(self.settings, "player_name", "Jogador"),
+                    self.selected_track_index,
+                    getattr(self.settings, "difficulty", "normal"),
+                    int(getattr(self.settings, "laps", 3) or 3),
+                    vehicle=vehicle)
+            except TypeError:
+                result = self.net.create_room(
+                    getattr(self.settings, "player_name", "Jogador"),
+                    self.selected_track_index,
+                    getattr(self.settings, "difficulty", "normal"),
+                    int(getattr(self.settings, "laps", 3) or 3))
         except Exception as exc:  # NetError, OSError, etc.
             self._online_error(exc, "Não foi possível criar a sala")
             return
@@ -6083,7 +6509,18 @@ class Game:
     def _join_room(self, code):
         try:
             self._connect_net()
-            self.net.join_room(code, getattr(self.settings, "player_name", "Jogador"))
+            vehicle = _normalize_vehicle(
+                getattr(self.settings, "vehicle", None)
+                or getattr(self, "selected_vehicle", "carro"))
+            try:
+                self.net.join_room(
+                    code,
+                    getattr(self.settings, "player_name", "Jogador"),
+                    vehicle=vehicle)
+            except TypeError:
+                self.net.join_room(
+                    code,
+                    getattr(self.settings, "player_name", "Jogador"))
         except Exception as exc:
             self._online_error(exc, f"Não foi possível entrar na sala {code}")
             return
@@ -6934,6 +7371,7 @@ class Game:
             if num("slipstream_factor") else 1.0
         raw_source = _safe_text(_get(src, "boost_source"), 24)
         return {
+            "vehicle": _normalize_vehicle(_get(src, "vehicle")),
             "shield": clamped(0.0, 10.0, "shield_time", "shield"),
             "boost": clamped(0.0, 10.0, "boost_time", "boost"),
             "boost_factor": clamped(0.5, 2.0, "boost_factor")
@@ -7692,19 +8130,23 @@ class Game:
     # -- desenho: kart -------------------------------------------------------------
     def _draw_kart(self, cx, bottom, width, color, name=None,
                    is_player=False, tilt=0.0, spin=0.0, shield=False,
-                   boost=False, bounce=0.0):
+                   boost=False, bounce=0.0, vehicle="carro"):
         """Kart do designer (art.draw_kart), em cache por variante.
 
         ``tilt`` segue a convenção do cliente (-1..1, como o volante);
         aqui vira graus para o art.py. Turbo acende as chamas, escudo
         desenha a bolha e o giro do óleo oscila — os mesmos estados que
         a voz e os sons anunciam. Sem art.py, usa o desenho interno.
+        A moto (Etapa 5D) tem silhueta própria estreita no desenho
+        interno -- o art.py só desenha kart, e reusá-lo para a moto
+        apagaria a distinção que o cartão e o 3D mostram.
         """
-        if _art_mod is None or width < 8:
+        if _normalize_vehicle(vehicle) == "moto" or _art_mod is None \
+                or width < 8:
             self._draw_kart_fallback(
                 cx, bottom, width, color, name=name, is_player=is_player,
                 tilt=tilt, spin=spin, shield=shield, boost=boost,
-                bounce=bounce)
+                bounce=bounce, vehicle=vehicle)
             return
         scale = max(0.05, float(width) / 200.0)
         qscale = max(0.05, round(scale / 0.01) * 0.01)
@@ -7777,9 +8219,181 @@ class Game:
         self.screen.blit(surface, (int(cx - surf_size / 2),
                                    int(cy + bob - surf_size / 2)))
 
+    def _draw_moto_fallback(self, cx, bottom, width, color, name=None,
+                            is_player=False, tilt=0.0, spin=0.0,
+                            shield=False, boost=False, bounce=0.0):
+        """Moto vista de trás (pseudo-3D, Etapa 5D).
+
+        Silhueta estreita e alta, inconfundível com o kart largo:
+        uma roda traseira central, rabeta alta, escapamento lateral
+        único, guidão largo com manoplas, pernas dobradas e piloto
+        inclinado sobre o tanque. Inclina com o volante/curva.
+        """
+        if width < 8:
+            return
+        now = time.monotonic()
+        if spin > 0:
+            tilt += math.sin(now * 16.0) * 0.9
+        lean = tilt * width * 0.16
+        height = width * 1.05
+        bottom = bottom + bounce
+        dark = _shade(color, 0.62)
+        light = _shade(color, 1.28)
+        # Sombra estreita no chão.
+        shadow = pygame.Surface((int(width * 0.72), int(width * 0.22)),
+                                pygame.SRCALPHA)
+        pygame.draw.ellipse(shadow, (0, 0, 0, 105), shadow.get_rect())
+        self.screen.blit(shadow, (cx - width * 0.36, bottom - width * 0.12))
+        # Chama única do turbo, no escapamento lateral direito.
+        if boost:
+            flicker = 0.75 + 0.35 * math.sin(now * 42.0 + cx)
+            ex = cx + width * 0.20 + lean * 0.3
+            ey = bottom - height * 0.24
+            length = width * 0.46 * flicker
+            pygame.draw.polygon(self.screen, (255, 120, 25), [
+                (ex - width * 0.05, ey), (ex + width * 0.05, ey),
+                (ex, ey + length)])
+            pygame.draw.polygon(self.screen, (255, 215, 80), [
+                (ex - width * 0.027, ey), (ex + width * 0.027, ey),
+                (ex, ey + length * 0.62)])
+        # Roda traseira central (estreita e alta) + roda dianteira
+        # menor aparecendo acima, em linha.
+        wheel_w, wheel_h = width * 0.20, height * 0.52
+        wx = cx - wheel_w / 2 + lean * 0.2
+        wy = bottom - wheel_h
+        pygame.draw.rect(self.screen, (22, 22, 26),
+                         (wx, wy, wheel_w, wheel_h),
+                         border_radius=int(wheel_w * 0.42))
+        pygame.draw.rect(self.screen, (52, 52, 58),
+                         (wx + wheel_w * 0.18, wy + wheel_h * 0.08,
+                          wheel_w * 0.64, wheel_h * 0.84),
+                         border_radius=int(wheel_w * 0.3))
+        pygame.draw.circle(self.screen, (185, 190, 198),
+                           (int(cx + lean * 0.2),
+                            int(bottom - wheel_h * 0.42)),
+                           max(2, int(width * 0.045)))
+        front_w, front_h = width * 0.13, height * 0.34
+        pygame.draw.rect(
+            self.screen, (22, 22, 26),
+            (cx - front_w / 2 + lean * 0.7,
+             bottom - height * 0.42 - front_h, front_w, front_h),
+            border_radius=int(front_w * 0.42))
+        # Rabeta alta e tanque estreitos.
+        pygame.draw.polygon(self.screen, dark, [
+            (cx - width * 0.16 + lean * 0.4, bottom - height * 0.30),
+            (cx - width * 0.10 + lean, bottom - height * 0.62),
+            (cx + width * 0.10 + lean, bottom - height * 0.62),
+            (cx + width * 0.16 + lean * 0.4, bottom - height * 0.30)])
+        pygame.draw.polygon(self.screen, color, [
+            (cx - width * 0.13 + lean * 0.5, bottom - height * 0.34),
+            (cx - width * 0.07 + lean, bottom - height * 0.60),
+            (cx + width * 0.07 + lean, bottom - height * 0.60),
+            (cx + width * 0.13 + lean * 0.5, bottom - height * 0.34)])
+        pygame.draw.polygon(self.screen, light, [
+            (cx - width * 0.04 + lean * 0.6, bottom - height * 0.36),
+            (cx + width * 0.04 + lean * 0.6, bottom - height * 0.36),
+            (cx + width * 0.03 + lean, bottom - height * 0.58),
+            (cx - width * 0.03 + lean, bottom - height * 0.58)])
+        # Lanterna e placa traseira.
+        pygame.draw.rect(
+            self.screen, (235, 45, 45),
+            (cx - width * 0.07 + lean * 0.55, bottom - height * 0.40,
+             width * 0.14, max(3, height * 0.045)), border_radius=3)
+        pygame.draw.rect(
+            self.screen, (245, 245, 250),
+            (cx - width * 0.09 + lean * 0.45, bottom - height * 0.33,
+             width * 0.18, max(4, height * 0.09)), border_radius=2)
+        # Escapamento lateral único.
+        pygame.draw.circle(
+            self.screen, (150, 155, 165),
+            (int(cx + width * 0.20 + lean * 0.3),
+             int(bottom - height * 0.24)), max(2, int(width * 0.05)))
+        pygame.draw.circle(
+            self.screen, (28, 28, 32),
+            (int(cx + width * 0.20 + lean * 0.3),
+             int(bottom - height * 0.24)), max(1, int(width * 0.028)))
+        # Pernas dobradas e botas dos dois lados do tanque.
+        for side in (-1, 1):
+            knee = (cx + side * width * 0.24 + lean * 0.8,
+                    bottom - height * 0.46)
+            hip = (cx + side * width * 0.10 + lean,
+                   bottom - height * 0.62)
+            boot = (cx + side * width * 0.22 + lean * 0.5,
+                    bottom - height * 0.26)
+            pygame.draw.lines(self.screen, (38, 42, 66), False,
+                              [hip, knee, boot],
+                              max(3, int(width * 0.09)))
+            pygame.draw.circle(self.screen, (24, 24, 30),
+                               (int(boot[0]), int(boot[1])),
+                               max(2, int(width * 0.055)))
+        # Tronco inclinado sobre o tanque + braços ao guidão.
+        shoulder_y = bottom - height * 0.82
+        pygame.draw.polygon(self.screen, (38, 42, 66), [
+            (cx - width * 0.15 + lean, bottom - height * 0.60),
+            (cx - width * 0.17 + lean * 1.2, shoulder_y),
+            (cx + width * 0.17 + lean * 1.2, shoulder_y),
+            (cx + width * 0.15 + lean, bottom - height * 0.60)])
+        pygame.draw.polygon(self.screen, color, [
+            (cx - width * 0.09 + lean * 1.05, bottom - height * 0.62),
+            (cx - width * 0.10 + lean * 1.2, shoulder_y + height * 0.03),
+            (cx + width * 0.10 + lean * 1.2, shoulder_y + height * 0.03),
+            (cx + width * 0.09 + lean * 1.05, bottom - height * 0.62)])
+        bar_y = bottom - height * 0.72
+        for side in (-1, 1):
+            hand = (cx + side * width * 0.34 + lean * 1.25, bar_y)
+            pygame.draw.line(
+                self.screen, (38, 42, 66),
+                (cx + side * width * 0.15 + lean * 1.2, shoulder_y),
+                hand, max(3, int(width * 0.075)))
+            pygame.draw.circle(self.screen, (24, 24, 30),
+                               (int(hand[0]), int(hand[1])),
+                               max(2, int(width * 0.05)))
+        pygame.draw.line(
+            self.screen, (70, 72, 78),
+            (cx - width * 0.34 + lean * 1.25, bar_y),
+            (cx + width * 0.34 + lean * 1.25, bar_y),
+            max(2, int(width * 0.035)))
+        # Capacete com viseira.
+        helmet_r = max(4, int(width * 0.17))
+        helmet_c = (int(cx + lean * 1.3), int(bottom - height * 0.93))
+        pygame.draw.circle(self.screen, color, helmet_c, helmet_r)
+        pygame.draw.arc(
+            self.screen, light,
+            (helmet_c[0] - helmet_r, helmet_c[1] - helmet_r,
+             helmet_r * 2, helmet_r * 2), 0.4, 2.4,
+            max(2, int(width * 0.03)))
+        pygame.draw.rect(
+            self.screen, (18, 24, 40),
+            (helmet_c[0] - helmet_r * 0.8, helmet_c[1] - helmet_r * 0.25,
+             helmet_r * 1.6, max(3, helmet_r * 0.42)),
+            border_radius=3)
+        if shield:
+            pygame.draw.circle(
+                self.screen, (120, 220, 255),
+                (int(cx + lean), int(bottom - height * 0.55)),
+                max(6, int(width * 0.52)), max(2, int(width * 0.03)))
+        if name and width >= 64:
+            label = ("Você" if is_player else str(name))[:18]
+            font = self._font(25)
+            surface = font.render(label, True, (255, 255, 255))
+            plate = pygame.Rect(
+                int(cx - surface.get_width() / 2 - 8),
+                int(bottom - height - surface.get_height() - 8),
+                surface.get_width() + 16, surface.get_height() + 6)
+            pygame.draw.rect(self.screen, (10, 14, 36), plate,
+                             border_radius=8)
+            self.screen.blit(surface, (plate.x + 8, plate.y + 3))
+
     def _draw_kart_fallback(self, cx, bottom, width, color, name=None, is_player=False,
-                   tilt=0.0, spin=0.0, shield=False, boost=False, bounce=0.0):
+                   tilt=0.0, spin=0.0, shield=False, boost=False, bounce=0.0,
+                   vehicle="carro"):
         """Kart visto de trás: rodas, carroceria, aerofólio e piloto."""
+        if _normalize_vehicle(vehicle) == "moto":
+            self._draw_moto_fallback(
+                cx, bottom, width, color, name=name, is_player=is_player,
+                tilt=tilt, spin=spin, shield=shield, boost=boost,
+                bounce=bounce)
+            return
         if width < 8:
             return
         now = time.monotonic()
@@ -8403,7 +9017,8 @@ class Game:
                     name=opponent["name"] if rel < 75 else None,
                     tilt=opponent_tilt, spin=opponent.get("spin", 0.0),
                     shield=opponent.get("shield", 0.0) > 0,
-                    boost=opponent.get("boost", 0.0) > 0)
+                    boost=opponent.get("boost", 0.0) > 0,
+                    vehicle=opponent.get("vehicle", "carro"))
         # Véu de névoa no horizonte, sobre objetos distantes.
         for band in range(6):
             fog_alpha = int(120 * (1 - band / 6))
@@ -8434,22 +9049,26 @@ class Game:
                         name=None, is_player=True, tilt=self._steer_visual,
                         spin=view.get("spin", 0.0),
                         shield=view.get("shield", 0.0) > 0,
-                        boost=boost, bounce=bounce)
+                        boost=boost, bounce=bounce,
+                        vehicle=view.get("vehicle", "carro"))
         if show_hud:
             self._draw_hud(view)
             self._draw_race_banners(view)
 
     @staticmethod
-    def _turbo_zone_state(speed):
+    def _turbo_zone_state(speed, vehicle="carro"):
         """Estado da zona turbo (v17): rotulo so acende dentro dela.
 
         Na v16 "zona turbo" aparecia dourado com o kart parado
         (0 km/h na contagem, 18 km/h fora da pista) — o rotulo
         mentia. Agora: parado/lento mostra a meta em cinza-azulado,
         perto mostra a meta em amarelo, dentro acende "ZONA TURBO!".
+        Etapa 5D: a meta é o teto do VEÍCULO (carro 158, moto
+        162 km/h) -- com o teto do carro, a moto acendia "zona
+        turbo" ainda em velocidade normal de reta.
         """
         kmh = abs(float(speed or 0.0)) * 3.6
-        threshold = int(round(MAX_SPEED * 3.6))
+        threshold = int(round(_vehicle_top_speed(vehicle) * 3.6))
         if kmh >= threshold:
             return "active", "ZONA TURBO!"
         if kmh >= threshold - 25:
@@ -8855,7 +9474,7 @@ class Game:
         layout = self._speed_cluster_layout(width, 84, f"{kmh}")
         oy = speed_rect[1]
         turbo_state, turbo_label = self._turbo_zone_state(
-            view["speed"])
+            view["speed"], view.get("vehicle", "carro"))
         if turbo_state != "off" or view["speed"] < -0.5:
             tag_color = {"active": (255, 190, 60),
                          "near": (255, 220, 130),
@@ -8878,13 +9497,19 @@ class Game:
         self._draw_text("km/h", oy + layout["unit"][1],
                         self.font_small, (255, 255, 255),
                         x=layout["unit"][0])
-        ratio = max(0.0, min(1.0,
-                             abs(view["speed"]) / (MAX_SPEED * 1.45)))
+        # Escala da barra pelo veículo: teto x (turbo + 0,10 de
+        # folga). Carro reproduz o 1,45 histórico; moto (turbo
+        # 1,22x) não mostra faixa turbo que ela nunca alcança.
+        _veh = view.get("vehicle", "carro")
+        _bar_scale = _vehicle_top_speed(_veh) * (
+            _vehicle_turbo_factor(_veh) + 0.10)
+        ratio = max(0.0, min(1.0, abs(view["speed"]) / _bar_scale))
         bar = layout["bar"]
         bar_rect = (bar[0], oy + bar[1], bar[2], bar[3])
         pygame.draw.rect(self.screen, (45, 50, 70), bar_rect,
                          border_radius=5)
-        turbo_x = bar_rect[0] + int(bar_rect[2] / 1.45)
+        turbo_x = bar_rect[0] + int(
+            bar_rect[2] * _vehicle_top_speed(_veh) / _bar_scale)
         pygame.draw.rect(self.screen, (120, 84, 20),
                          (turbo_x, bar_rect[1],
                           bar_rect[0] + bar_rect[2] - turbo_x,
@@ -9971,6 +10596,37 @@ class Game:
                                 (10, 14, 36), x=pill.x + 23)
         return y + card_h
 
+    def _draw_vehicle_card_scene(self, vehicle, strip):
+        """Cena do cartão de veículo: silhuetas inconfundíveis.
+
+        Carro largo de quatro rodas contra moto estreita de duas
+        rodas em linha com piloto inclinado -- a mesma distinção
+        do 3D e do pseudo-3D, legível sem depender de cor.
+        """
+        pygame.draw.rect(self.screen, (10, 20, 52), strip,
+                         border_radius=8)
+        pygame.draw.rect(self.screen, (16, 44, 84),
+                         (strip.x, strip.y + strip.height // 2,
+                          strip.width, strip.height // 2),
+                         border_radius=8)
+        pygame.draw.polygon(self.screen, (37, 41, 55), [
+            (strip.x + 26, strip.bottom),
+            (strip.centerx - 26, strip.bottom - 34),
+            (strip.centerx + 26, strip.bottom - 34),
+            (strip.right - 26, strip.bottom)])
+        for dash in range(3):
+            dy = strip.bottom - 28 + dash * 10
+            dw = 3 + dash * 2
+            pygame.draw.rect(self.screen, (255, 220, 120),
+                             (strip.centerx - dw // 2, dy, dw, 6))
+        bottom = strip.bottom - 8
+        if vehicle == "moto":
+            self._draw_kart(strip.centerx, bottom, 118,
+                            KART_COLORS[2], vehicle="moto")
+        else:
+            self._draw_kart(strip.centerx, bottom, 150,
+                            KART_COLORS[0], vehicle="carro")
+
     @staticmethod
     def _choice_card_lines(state, index):
         """Resumo visual curto do cartao de escolha (v17).
@@ -9990,6 +10646,13 @@ class Game:
                 ("Rápida à beira-mar", "retas para o turbo",
                  "curvas largas"),
             )[index % 3]
+        if state == ST_VEHICLE:
+            return (
+                ("Estável e resistente", "158 km/h de reta",
+                 "recomendado p/ começar"),
+                ("Rápida e ágil, mas frágil", "162 km/h de reta",
+                 "colisão custa caro"),
+            )[index % 2]
         return (
             ("Adversários lentos", "cautelosos nas curvas",
              "bom para começar"),
@@ -10113,6 +10776,13 @@ class Game:
                     self.selected_track_index))
         saved_difficulty = getattr(self.settings, "difficulty", None) \
             or self.selected_difficulty
+        saved_vehicle = _normalize_vehicle(
+            getattr(self.settings, "vehicle", None)
+            or getattr(self, "selected_vehicle", "carro"))
+        vehicle_stats = ((("Velocidade", 2), ("Curva", 2),
+                          ("Resistência", 3)),
+                         (("Velocidade", 3), ("Curva", 3),
+                          ("Resistência", 1)))
         track_stats = ((("Curvas", 2), ("Retas", 2)),
                        (("Curvas", 3), ("Retas", 1)),
                        (("Curvas", 1), ("Retas", 3)))
@@ -10153,6 +10823,12 @@ class Game:
                 is_saved = value == saved_track
                 chip = f"PISTA {index + 1} DE {count}"
                 stats = track_stats[index % 3]
+            elif self.state == ST_VEHICLE:
+                self._draw_vehicle_card_scene(
+                    _normalize_vehicle(value), strip)
+                is_saved = _normalize_vehicle(value) == saved_vehicle
+                chip = f"VEÍCULO {index + 1} DE {count}"
+                stats = vehicle_stats[index % 2]
             else:
                 level = index + 1
                 pygame.draw.rect(self.screen, (10, 20, 52), strip,
@@ -10231,7 +10907,7 @@ class Game:
                         x=x + card_w // 2, shadow=False)
                 text_y += self.font_tiny.get_linesize()
             # Barras de caracteristica: rotulo + 3 segmentos.
-            stat_y = card_y + 308
+            stat_y = card_y + (292 if len(stats) > 2 else 308)
             for stat_label, stat_value in stats:
                 self._draw_text(stat_label, stat_y - 4, chip_font,
                                 (160, 190, 225), x=x + 18)
@@ -10256,6 +10932,8 @@ class Game:
                                  width=2, border_radius=10)
                 action = ("Enter: correr aqui"
                           if self.state == ST_TRACK
+                          else "Enter: usar este"
+                          if self.state == ST_VEHICLE
                           else "Enter: usar esta")
                 self._text_center(action, action_y + 5, self._font(25),
                                   (255, 255, 255), x=x + card_w // 2,
@@ -10274,8 +10952,8 @@ class Game:
 
     def _draw_menu_screen(self):
         self._draw_background(
-            variant="choice" if self.state in (ST_TRACK, ST_DIFFICULTY)
-            else "menu")
+            variant="choice" if self.state in (
+                ST_TRACK, ST_VEHICLE, ST_DIFFICULTY) else "menu")
         menu = self.menu
         title = getattr(menu, "title", "") if menu else ""
         if self.state == ST_MAIN:
@@ -10290,7 +10968,7 @@ class Game:
         items = self._menu_items(menu) if menu else []
         current = getattr(menu, "current", None) if menu else None
         description = getattr(current, "description", "") if current else ""
-        if self.state in (ST_TRACK, ST_DIFFICULTY):
+        if self.state in (ST_TRACK, ST_VEHICLE, ST_DIFFICULTY):
             cards_bottom = self._draw_choice_cards(menu, header_bottom)
             self._draw_command_bar([
                 ("Setas", "Escolher", False), ("Enter", "Confirmar", False),
