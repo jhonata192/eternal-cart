@@ -116,6 +116,17 @@ class ServerMultiplayerTest(unittest.TestCase):
             client.close()
         self.server.stop()
 
+    def test_stop_com_tick_nao_iniciado(self):
+        # Regressão CI Windows/Python 3.11: tick_thread é
+        # atribuída antes dos broadcasts de largada e só recebe
+        # start() depois; stop() nessa janela dava join() em
+        # thread não iniciada (RuntimeError no tearDown).
+        ana = self.connect()
+        code = self.create(ana, "Ana")["code"]
+        room = self.server._rooms[code]
+        room.tick_thread = threading.Thread(target=lambda: None)
+        self.server.stop()  # não pode levantar RuntimeError
+
     def connect(self, source=None):
         client = RawClient(self.server.port, source=source)
         self.clients.append(client)

@@ -1507,10 +1507,12 @@ class KartServer:
         # uma conexão aceita no meio do stop escapava do fechamento
         # (ou entrava em _clients depois da limpeza).
         if (self._accept_thread is not None
+                and self._accept_thread.ident is not None
                 and self._accept_thread is not current):
             self._accept_thread.join(timeout=2.0)
         self._accept_thread = None
         if (self._watchdog_thread is not None
+                and self._watchdog_thread.ident is not None
                 and self._watchdog_thread is not current):
             self._watchdog_thread.join(timeout=1.0)
         self._watchdog_thread = None
@@ -1556,7 +1558,16 @@ class KartServer:
                 client.close(force=True)
         for room in rooms:
             thread = room.tick_thread
-            if thread is not None and thread is not current:
+            # tick_thread é atribuída antes dos broadcasts de
+            # largada e só recebe start() depois deles: stop()
+            # nessa janela encontrava thread criada e não
+            # iniciada, e join() nela levanta RuntimeError
+            # (CI Windows/Python 3.11, tearDown do multiplayer).
+            # Sem ident, nunca começou: nada a esperar -- e se
+            # o start() vier depois do stop, o _tick_loop sai
+            # na primeira checagem de _stopping.
+            if (thread is not None and thread.ident is not None
+                    and thread is not current):
                 thread.join(timeout=2.0)
         log.info("Servidor de kart encerrado.")
 
