@@ -241,15 +241,15 @@ class HudTest(unittest.TestCase):
 
 
 class VentoVacuoTest(unittest.TestCase):
-    """D1: pedidos 0/0,9/1,8 s passam no throttle, volume sobe."""
+    """D1: vento baixo, espaçado e crescente passa no throttle."""
 
     def test_tres_ventos_antes_do_impulso(self):
         from kart_acessivel.audio import SoundBank
         bank = SoundBank.__new__(SoundBank)
         bank._last_play = {}
         bank._last_brake_at = -1e9
-        volumes = [0.55, 0.75, 0.95]
-        for now, volume in zip((0.0, 0.9, 1.8), volumes):
+        volumes = [0.16, 0.268, 0.28]
+        for now, volume in zip((0.0, 1.8, 3.6), volumes):
             self.assertFalse(
                 bank._throttled("slipstream", 0.0, volume, now),
                 now)

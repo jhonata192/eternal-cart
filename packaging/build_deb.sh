@@ -140,6 +140,12 @@ build_bundle() {
         echo "Ou passe um bundle ja compilado como terceiro argumento." >&2
         exit 1
     fi
+    if ! "$PYTHON" -c "import prism; assert callable(prism.Context)" \
+            >/dev/null 2>&1; then
+        echo "Erro: Prism (prismatoid) nao encontrado no Python de build ($PYTHON)." >&2
+        echo "Instale com: $PYTHON -m pip install prismatoid" >&2
+        exit 1
+    fi
     local args=(
         -m PyInstaller
         --noconfirm --clean
@@ -165,10 +171,8 @@ build_bundle() {
     # cffi fica em prism/_native/_prism_cffi*.so, fora do alcance da
     # analise do PyInstaller, e o bundle quebrava com "No module named
     # prism._prism_cffi" (conferido localmente em 24/12/2026); por isso
-    # o --add-binary dela e o --collect-all cffi. Sem prismatoid no
-    # ambiente de build (ex.: CI sem `pip install prismatoid`), o
-    # bundle sai sem Prism, com aviso, e a voz fica com spd-say/espeak
-    # dos Depends -- nunca mudo por falta de backend.
+    # o --add-binary dela e o --collect-all cffi. Prism e requisito
+    # do artefato; a verificacao do bundle roda depois do PyInstaller.
     if "$PYTHON" -c "import prism; assert callable(prism.Context)" \
             >/dev/null 2>&1; then
         local prism_native
@@ -181,9 +185,8 @@ build_bundle() {
         done
         echo "Prism (prismatoid) encontrado: embutindo no bundle."
     else
-        echo "Aviso: prismatoid nao esta no Python de build; o bundle" >&2
-        echo "sai sem Prism e a voz usa o fallback spd-say/espeak-ng (Depends)." >&2
-        echo "Para embutir: $PYTHON -m pip install prismatoid" >&2
+        echo "Erro: Prism ausente; build PC cancelado." >&2
+        exit 1
     fi
     args+=("$ROOT_DIR/main.py")
     echo "Compilando o jogo com PyInstaller (one-folder)..."
@@ -270,6 +273,8 @@ else
     BUNDLE_DIR="$STAGE_ROOT/bundle"
     build_bundle "$BUNDLE_DIR"
 fi
+
+"$PYTHON" tools/verify_prism_bundle.py "$BUNDLE_DIR"
 
 # Depends minimo honesto do jogo, lido do proprio bundle: a maior
 # versao de glibc referenciada vira o piso do libc6, e bibliotecas de

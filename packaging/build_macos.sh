@@ -35,15 +35,10 @@
 #   --deep --strict. O servidor recebe o mesmo tratamento.
 # - Zip com ditto -c -k --keepParent (nao zip comum): preserva a
 #   estrutura do .app, permissoes, links simbolicos e a assinatura.
-# - Voz: o Prism (prismatoid) e tentado pelo workflow em etapa
-#   propria e, se estiver importavel no Python de build, vai
-#   embutido igual ao Windows/Linux (--collect-all prism/cffi +
-#   extensao nativa prism/_native explicita). Se nao estiver (ex.:
-#   sem wheel macOS arm64 para a versao), o build continua SEM
-#   Prism, com aviso bem visivel no log e nas notas da release --
-#   nunca em silencio -- e a voz usa o fallback ja previsto no
-#   codigo do jogo para macOS (o comando `say` do sistema). Nao
-#   prometemos VoiceOver via Prism no Mac sem teste num Mac real.
+# - Voz: Prism (prismatoid) e extensao nativa sao requisitos do
+#   artefato. Se nao houver wheel compativel ou o bundle ficar sem
+#   ponte nativa, o build falha. `say` continua como reserva em
+#   execucao; a integracao com VoiceOver ainda exige teste num Mac.
 # - Cliente --windowed (sem Terminal), igual ao Windows: quem joga
 #   com VoiceOver nao fica com um Terminal disputando o foco. O
 #   binario interno do .app continua aceitando --smoke quando
@@ -161,13 +156,12 @@ else
     echo "Aviso: assets/icone.png, sips ou iconutil ausente; icone padrao." >&2
 fi
 
-# ------------------------------------------------- Prism (opcional)
+# ------------------------------------------------- Prism (obrigatorio)
 # Mesmo padrao do Windows/Linux: --collect-all prism sozinho NAO
 # basta, a extensao cffi fica em prism/_native/ fora do alcance da
 # analise do PyInstaller; por isso o --add-binary explicito de cada
-# .so/.dylib de la e o --collect-all cffi (cada um so quando
-# importavel). Sem prismatoid no Python de build, o pacote sai sem
-# Prism, com aviso visivel, e a voz cai para o `say` do macOS.
+# .so/.dylib de la e o --collect-all cffi. Sem prismatoid no Python
+# de build, o pacote nao pode ser publicado.
 PRISM_ARGS=()
 if "$PYTHON" -c "import prism; assert callable(prism.Context)" \
         >/dev/null 2>&1; then
@@ -189,21 +183,14 @@ if "$PYTHON" -c "import prism; assert callable(prism.Context)" \
         done
     fi
     if [ "$native_count" -eq 0 ]; then
-        echo "Aviso: nenhum binario nativo em prism/_native; o Prism" >&2
-        echo "embutido pode nao carregar e a voz cai para o fallback." >&2
+        echo "Erro: nenhuma ponte nativa do Prism em prism/_native." >&2
+        exit 1
     fi
     echo "Prism (prismatoid) encontrado: embutindo no .app."
 else
-    echo "==================================================================" >&2
-    echo "AVISO: prismatoid NAO esta no Python de build." >&2
-    echo "O pacote de macOS sai SEM Prism: a voz usa o fallback do" >&2
-    echo "codigo para macOS (comando 'say' do sistema), sem promessa" >&2
-    echo "de VoiceOver via Prism. Para embutir, instale antes:" >&2
-    echo "  $PYTHON -m pip install prismatoid" >&2
-    echo "==================================================================" >&2
-    if [ -n "${GITHUB_ACTIONS:-}" ]; then
-        echo "::warning::prismatoid ausente no build de macOS: pacote sem Prism, voz pelo fallback 'say' do sistema."
-    fi
+    echo "Erro: Prism nao encontrado no Python de build; build cancelado." >&2
+    echo "Instale com: $PYTHON -m pip install prismatoid" >&2
+    exit 1
 fi
 
 # ---------------------------------------------- licencas embutidas
@@ -321,6 +308,7 @@ if [ ! -d "$APP" ] || [ ! -x "$APP/Contents/MacOS/eternal-cart" ]; then
     ls -la "$STAGE_ROOT/dist" >&2 || true
     exit 1
 fi
+"$PYTHON" "$ROOT_DIR/tools/verify_prism_bundle.py" "$APP"
 
 # Versao visivel no Finder (Obter Informacoes) e licencas/
 # documentacao/creditos dentro do .app, em Contents/Resources --

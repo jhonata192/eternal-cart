@@ -71,13 +71,11 @@ PyInstaller, então **não precisam de Python instalado** no computador
 do jogador. O jogo usa PyInstaller *one-folder*: o executável fica
 junto de uma pasta `_internal` com o Python, o pygame, as DLLs de
 áudio/fala e as licenças das bibliotecas (pasta `licenses`). A pasta
-`assets` (imagens) vai junto. Quando a instalação das bibliotecas
-de voz funciona no runner, elas são embutidas com todas as DLLs: o
-Prism (`prismatoid`, voz principal: NVDA/JAWS ou SAPI) e as reservas
-`accessible-output2` (NVDA) e `pyttsx3`. Se alguma etapa falhar, o
-build continua sem aquela biblioteca e o jogo usa os fallbacks já
-previstos no código (SAPI etc.) -- o fallback só assume com o Prism
-indisponível, falha ou silêncio detectado.
+`assets` (imagens) vai junto. Prism (`prismatoid`, voz principal:
+NVDA/JAWS ou SAPI) e sua ponte nativa são obrigatórios: o build falha
+se não puder incluí-los. `accessible-output2` (NVDA) e `pyttsx3` são
+reservas opcionais. Em execução, o fallback assume se Prism estiver
+indisponível, falhar ou houver silêncio detectado.
 
 ### 1. Jogo portátil (`.zip`)
 
@@ -324,15 +322,12 @@ novo.
 
 ### Voz no macOS (limitação honesta)
 
-O pipeline tenta instalar o Prism (`prismatoid`) no runner em etapa
-própria, igual ao Windows: se ele estiver importável, vai embutido no
-`.app` (com a extensão nativa de `prism/_native` incluída
-explicitamente) e é o primeiro caminho de voz tentado pelo código. Se
-não houver wheel do prismatoid para macOS arm64 ou a instalação
-falhar, o build **continua sem Prism** — com aviso no log do job e
-registrado nas notas da release, nunca em silêncio — e a fala usa o
-fallback já previsto no código para macOS: a **voz do sistema pelo
-comando `say`**.
+O pipeline instala o Prism (`prismatoid`) no runner, igual ao Windows.
+Ele e a extensão nativa de `prism/_native` precisam entrar no `.app`;
+se o wheel não estiver disponível ou a validação do bundle falhar, o
+build **falha** e não publica um pacote sem Prism. A voz do sistema
+`say` continua como reserva em execução quando Prism estiver
+indisponível ou falhar.
 
 O que **não** prometemos: **integração com o VoiceOver via Prism no
 Mac ainda não foi testada num Mac real** (não há VoiceOver no runner
@@ -369,9 +364,7 @@ aba Actions, só a partir da `main`):
    release da tag já existir, reenvia os cinco por cima
    (`--clobber`), sem apagar zips de Mac já anexados.
 6. **macOS** — workflow separado (`release-macos.yml`), em
-   `macos-15` (ARM64), depois da publicação dos cinco: instala Python 3.12, pygame e PyInstaller, tenta o
-   `prismatoid` em etapa própria (sem quebrar o build se não houver
-   wheel macOS arm64, mas com aviso visível), e
+   `macos-15` (ARM64), depois da publicação dos cinco: instala Python 3.12, pygame, PyInstaller e Prism; falha se Prism ou sua ponte nativa não puderem ser incluídos, e
    `packaging/build_macos.sh` compila o jogo (*one-folder*,
    `--windowed`, gerando o `.app`) e o servidor (*one-file*,
    console), copia licenças/documentação/créditos para dentro do
@@ -418,14 +411,13 @@ powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1 `
 ```
 
 macOS (`.app` e servidor em `.zip`) — precisa de um Mac com Apple
-Silicon (arm64) e Python 3.12 arm64 com pygame e PyInstaller; o
-`prismatoid` é opcional (sem ele, o pacote sai sem Prism, com aviso, e
-a voz usa o `say` do sistema). O ícone `.icns` é gerado das
+Silicon (arm64) e Python 3.12 arm64 com pygame, PyInstaller e Prism.
+O build falha se Prism ou a extensão nativa não forem empacotados. O ícone `.icns` é gerado das
 ferramentas do próprio macOS (`sips`/`iconutil`), sem Pillow:
 
 ```sh
 python3 -m pip install -r requirements.txt "pyinstaller>=6,<7"
-python3 -m pip install prismatoid   # opcional, voz principal
+python3 -m pip install prismatoid   # obrigatório para o pacote desktop
 packaging/build_macos.sh 2026.12.26.1 dist
 ```
 

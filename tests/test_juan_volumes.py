@@ -17,10 +17,10 @@ from kart_acessivel.menus import settings_menu
 
 
 class SettingsVolumesTest(unittest.TestCase):
-    def test_defaults_all_full_preserve_hierarchy(self):
+    def test_race_default_is_lower_and_categories_remain_independent(self):
         s = Settings()
         self.assertEqual(s.guidance_volume, 1.0)
-        self.assertEqual(s.race_volume, 1.0)
+        self.assertEqual(s.race_volume, 0.7)
         self.assertEqual(s.music_volume, 1.0)
         self.assertEqual(s.fx_volume, 1.0)
         self.assertEqual(s.voice_volume, 1.0)
@@ -45,7 +45,7 @@ class SettingsVolumesTest(unittest.TestCase):
                                 "voice_volume": 0.9})
         self.assertEqual(s.fx_volume, 0.4)
         self.assertEqual(s.guidance_volume, 1.0)
-        self.assertEqual(s.race_volume, 1.0)
+        self.assertEqual(s.race_volume, 0.7)
         self.assertEqual(s.music_volume, 1.0)
 
 
@@ -143,9 +143,9 @@ class AdjustSettingTest(unittest.TestCase):
         game._reader_controls_speech = lambda: False
         with mock.patch.object(game_module, "_save_settings") as save:
             game._adjust_setting(-1)
-        self.assertEqual(game.settings.race_volume, 0.9)
-        self.assertIn("90 por cento", spoken[-1])
-        self.assertEqual(applied[-1]["race_volume"], 0.9)
+        self.assertEqual(game.settings.race_volume, 0.6)
+        self.assertIn("60 por cento", spoken[-1])
+        self.assertEqual(applied[-1]["race_volume"], 0.6)
         save.assert_called_once_with(game.settings)
 
 

@@ -2215,9 +2215,21 @@ def _signature_shelf_pcm(pcm_bytes, amount):
     if not pcm_bytes or not amount:
         return pcm_bytes
     if _audioop is None:
-        return _normalize_pcm_rms(
-            _presence_shelf_pcm(pcm_bytes, amount),
-            _ENGINE_TARGET_RMS_DB)
+        # Python 3.13 removed audioop. Keep the same one-frame shelf in
+        # a tight array comprehension instead of the multi-stage IIR +
+        # RMS normalizer: this function is called while switching the
+        # nearest opponent's engine signature and must stay frame-safe.
+        usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
+        source = _pcm_to_array(pcm_bytes[:usable])
+        if len(source) < 2:
+            return pcm_bytes
+        previous = source[-2:] + source[:-2]
+        a = float(amount) * 0.45
+        result = array.array("h", (
+            max(-_MAX_SAMPLE, min(_MAX_SAMPLE,
+                int(value * (1.0 + a)) + int(prior * -a)))
+            for value, prior in zip(source, previous)))
+        return _array_to_pcm(result) + pcm_bytes[usable:]
     usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
     data = pcm_bytes[:usable]
     shifted = data[-4:] + data[:-4]
@@ -5350,9 +5362,13 @@ class SoundBank:
     #: Máximo de motores de oponentes posicionais simultâneos.
     MAX_POSITIONAL_ENGINES = 4
 
-    #: Canais reservados: par de crossfade do motor do jogador (0-1) +
-    #: um par por motor posicional (2-9). Efeitos a partir do 10.
-    RESERVED_CHANNELS = 2 + 2 * MAX_POSITIONAL_ENGINES
+    #: Canais 0-9: pares dos motores. 10-11: orientação de curva,
+    #: 12: aviso de frenagem. Esses sinais
+    #: são a direção do jogador cego e nunca disputam o pool de efeitos.
+    GUIDANCE_CHANNEL = 10
+    GUIDANCE_CHANNELS = (10, 11)
+    BRAKE_WARNING_CHANNEL = 12
+    RESERVED_CHANNELS = 13
     FIRST_EFFECT_CHANNEL = RESERVED_CHANNELS
 
     #: Tetos dos caches LRU (despejo parcial, item menos usado).
@@ -7190,6 +7206,44 @@ class SoundBank:
         Senão descarta o disparo novo. Todo corte é fade de
         8 ms, nunca stop seco.
         """
+        if name == "brake_warning":
+            return self.BRAKE_WARNING_CHANNEL
+        if name in ("curve", "curve_announce", "curve_hold", "curve_end"):
+            # The guidance sub-pool is isolated from engines and ordinary
+            # effects, but the two channels still obey priority and event
+            # caps so a correction can replace a weaker hold pulse.
+            pool = self.GUIDANCE_CHANNELS
+            busy = {}
+            for index in pool:
+                channel = self._pygame.mixer.Channel(index)
+                if channel.get_busy():
+                    busy[index] = self._effect_channels.get(index) or {
+                        "volume": 1.0, "name": "?", "priority": 50,
+                        "started": now}
+                else:
+                    self._effect_channels.pop(index, None)
+            priority = SOUND_PRIORITY.get(name, 50)
+            same = [i for i, meta in busy.items()
+                    if meta.get("name") == name]
+            if same:
+                victim = min(same, key=lambda i: busy[i]["started"])
+                try:
+                    self._pygame.mixer.Channel(victim).fadeout(8)
+                except Exception:
+                    self._pygame.mixer.Channel(victim).stop()
+                return victim
+            for index in pool:
+                if index not in busy:
+                    return index
+            victim = min(busy, key=lambda i: (busy[i]["priority"],
+                                              busy[i]["started"]))
+            if priority > busy[victim]["priority"]:
+                try:
+                    self._pygame.mixer.Channel(victim).fadeout(8)
+                except Exception:
+                    self._pygame.mixer.Channel(victim).stop()
+                return victim
+            return None
         num_channels = self._pygame.mixer.get_num_channels()
         busy = {}
         for index in range(self.FIRST_EFFECT_CHANNEL, num_channels):
@@ -8191,6 +8245,8 @@ class SoundBank:
         """
         left, right = self._effect_levels_raw(name, volume, pan,
                                               voices)
+        # Dedicated channels prevent voice stealing. The master peak
+        # limiter still applies here so a busy mix cannot clip.
         gain = self._bus_gain_level
         return left * gain, right * gain
 
