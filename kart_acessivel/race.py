@@ -1617,9 +1617,10 @@ def _step_projectiles(projectiles, karts, owners, dt, track=None):
     55/35/18 m, só se o alvo está de fato na linha do projétil),
     ``casco_hit`` (dono acertou), ``casco_blocked`` (dono: escudo
     do alvo bloqueou), ``casco_no_effect`` (dono: alvo já rodando,
-    casco consumido sem efeito), ``casco_miss`` (dono: alcance
-    acabou) e, para o alvo atingido, ``spin``/``shield_block``
-    com ``cause="casco"``.
+    casco consumido sem efeito), ``casco_miss`` (dono: alvo
+    desviou ou alcance acabou), ``casco_dodged`` (alvo: casco
+    passou fora da linha) e, para o alvo atingido,
+    ``spin``/``shield_block`` com ``cause="casco"``.
     """
     events = []
     alive = []
@@ -1697,6 +1698,21 @@ def _step_projectiles(projectiles, karts, owners, dt, track=None):
                     and (best is None or gap < best)):
                 target, best = other, gap
         if target is not None:
+            # Alvo ENGAJADO: selecionado para o homing, na linha
+            # (<=0,55), mesmo antes do primeiro marco de aviso
+            # (55 m). Quem desvia cedo -- antes de qualquer
+            # casco_incoming -- continuava sem confirmação: o
+            # cruzamento fora da linha não gerava casco_dodged/
+            # casco_miss (só alvo AVISADO contava) e o alcance
+            # de 430 m não expirava na janela, então o dono
+            # nunca ouvia o desfecho do erro. Registrar o
+            # engajamento aqui (só quem esteve na linha de
+            # verdade) fecha o retorno sem spam para kart que
+            # nunca esteve na linha do casco.
+            engaged = getattr(proj, "engaged", None)
+            if engaged is None:
+                engaged = proj.engaged = set()
+            engaged.add(id(target))
             delta = target.lateral - proj.lateral
             budget = max(0.0, _CASCO_HOMING_BUDGET - proj.homing_used)
             rate = _CASCO_HOMING * (0.5 if best < 12.0 else 1.0)
@@ -1793,15 +1809,20 @@ def _step_projectiles(projectiles, karts, owners, dt, track=None):
         # a distância de um alvo AVISADO fora da linha -- o alvo
         # ouve a passagem (casco_dodged, som curto no lado do
         # cruzamento) e o dono sabe do erro na hora, sem esperar
-        # o alcance esgotar (casco_miss com reason).
+        # o alcance esgotar (casco_miss com reason). Vale também
+        # para alvo ENGAJADO que desviou antes do marco de aviso
+        # (ver registro no homing acima): engajado OU avisado.
         # Uma vez por alvo; o projétil segue para o próximo.
         passed = getattr(proj, "passed", None)
         if passed is None:
             passed = proj.passed = set()
+        engaged = getattr(proj, "engaged", None) or set()
         for other in karts:
             if owners.get(proj.owner) is other or other.finished:
                 continue
-            if id(other) in passed or id(other) not in proj.warned:
+            if id(other) in passed or (
+                    id(other) not in proj.warned
+                    and id(other) not in engaged):
                 continue
             if previous < other.distance <= proj.distance and \
                     abs(other.lateral - proj.lateral) \

@@ -165,19 +165,28 @@ class CascoTest(unittest.TestCase):
         projs = []
         _use_item(owner, [], "P", karts=[owner, target],
                   projectiles=projs)
-        codes = []
-        # Janela de 12 s: o fechamento gentil da correção Juan
-        # 1b resolve este desvio a ~8,6 s (era <8 s); o que o
-        # teste prova é desviar mudando de lado, sem spin.
+        events = []
+        # Desvio CEDO: o alvo sai da linha aos 0,5 s, com o
+        # casco ainda a ~78 m -- antes do primeiro marco de
+        # aviso (55 m), nenhum casco_incoming. O retorno não
+        # pode depender do aviso: alvo engajado no homing que
+        # desvia gera casco_dodged (alvo) e casco_miss com
+        # reason="desviou" (dono) no cruzamento (~5,7 s), não
+        # o miss genérico da expiração de alcance (~8,6 s).
         for step in range(60 * 12):
             if not projs:
                 break
             target.distance += target.speed * DT
-            if step > 30:  # ouviu o aviso e mudou de lado
+            if step > 30:  # mudou de lado antes do aviso
                 target.lateral = min(0.95, target.lateral + 1.4 * DT)
-            codes += [c for _k, c, _d in _step_projectiles(
-                projs, [owner, target], {"P": owner}, DT)]
-        self.assertIn("casco_miss", codes)
+            events += _step_projectiles(
+                projs, [owner, target], {"P": owner}, DT)
+        codes = [c for _k, c, _d in events]
+        self.assertNotIn("casco_incoming", codes)
+        self.assertIn("casco_dodged", codes)
+        misses = [d for _k, c, d in events if c == "casco_miss"]
+        self.assertEqual(len(misses), 1)
+        self.assertEqual(misses[0].get("reason"), "desviou")
         self.assertEqual(target.spin_time, 0.0)
 
     def test_escudo_bloqueia_casco(self):
