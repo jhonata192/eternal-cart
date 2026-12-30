@@ -3096,6 +3096,11 @@ class Game:
                   is not None)
         fresh = []
         for item in items:
+            if item.get("key") == "menu_description" and \
+                    getattr(self, "state", None) in (
+                        ST_RACE, ST_ONLINE_RACE, ST_FINISHED,
+                        ST_ONLINE_FINISHED, ST_LOBBY):
+                continue  # descrição de menu nunca fala na corrida
             age = now - item.get("at", now)
             max_age = _safe_float(item.get("max_age"), 4.0,
                                   lo=0.0, hi=3600.0)
@@ -4298,8 +4303,13 @@ class Game:
             # (o guarda do audio.py absorvia e ela nunca voltava).
             self._music("menu",
                         force=state in (ST_MAIN, ST_ONLINE))
+        self._menu_description_pending = None
         if announce and menu is not None:
-            self.speak(self._menu_announcement(menu))
+            # key="menu": posto 82 interrompe já e substitui o
+            # anúncio de menu pendente (correção Juan 4: sem a
+            # chave, cada seta enfileirava atrás da anterior e o
+            # item final começava segundos depois).
+            self.speak(self._menu_announcement(menu), key="menu")
 
     def _menu_announcement(self, menu):
         try:
@@ -4388,7 +4398,7 @@ class Game:
             short = f"Escolha o veículo. {short}"
         if heard:
             short += " Aperte I para ouvir a ficha completa."
-        self.speak(short, interrupt=interrupt)
+        self.speak(short, interrupt=interrupt, key="menu")
         self._vehicle_preview_pending = {
             "vehicle": vehicle,
             # Ficha só depois do preview e só na primeira vez.
@@ -4410,7 +4420,7 @@ class Game:
         description = str(getattr(item, "description", "") or "")
         label = getattr(item, "label", "") or _vehicle_label(vehicle)
         text = description or label
-        self.speak(text)
+        self.speak(text, key="menu")
         heard = getattr(self, "_vehicle_ficha_heard", None)
         if heard is None:
             heard = self._vehicle_ficha_heard = set()
@@ -4466,7 +4476,57 @@ class Game:
             if heard is None:
                 heard = self._vehicle_ficha_heard = set()
             heard.add(vehicle)
-            self.speak(ficha)
+            self.speak(ficha, key="menu")
+
+    def _speak_menu_item(self, item):
+        """Rótulo já, descrição só se o foco descansar (Juan 4).
+
+        Navegar rápido ouve só os rótulos, cada um interrompendo
+        o anterior (key="menu"); parar ~0,7 s num item fala a
+        descrição dele. Antes rótulo+descrição longa iam juntos
+        sem chave e acumulavam na fila a cada seta.
+        """
+        label = getattr(item, "label", "") or ""
+        description = str(getattr(item, "description", "") or "")
+        self.speak(label, key="menu")
+        self._menu_description_pending = (
+            {"text": description,
+             "at": time.monotonic() + 0.7,
+             "label": label,
+             "state": getattr(self, "state", None),
+             "action": getattr(item, "action", None)}
+            if description else None)
+
+    def _update_menu_description(self, now):
+        pending = getattr(self, "_menu_description_pending", None)
+        if not pending or now < pending["at"]:
+            return
+        self._menu_description_pending = None
+        # Descrição adiada nunca vaza para fora do menu onde o
+        # foco descansou (juiz 93: confirmar e entrar na corrida
+        # ouvia a descrição do item no meio da largada).
+        if getattr(self, "state", None) != pending.get("state"):
+            return
+        if getattr(self, "state", None) in (
+                ST_RACE, ST_ONLINE_RACE, ST_FINISHED,
+                ST_ONLINE_FINISHED, ST_LOBBY):
+            return
+        item = getattr(getattr(self, "menu", None), "current", None)
+        if item is None:
+            return
+        if getattr(item, "label", "") != pending["label"] or \
+                getattr(item, "action", None) != pending["action"]:
+            return  # foco já saiu: descrição velha não fala
+        if self._speech_is_busy(now):
+            # Não enfileira: descrição na fila vazava para a
+            # corrida se o estado mudasse antes do flush (juiz
+            # 94). Espera o foco continuar descansando e a voz
+            # liberar; se sair do menu, o pending morre acima.
+            pending["at"] = now + 0.2
+            self._menu_description_pending = pending
+            return
+        self.speak(pending["text"], interrupt=False,
+                   key="menu_description")
 
     def _menu_move(self, delta):
         if self.menu is None:
@@ -4480,9 +4540,7 @@ class Game:
         if self.state == ST_VEHICLE:
             self._focus_vehicle_item(item)
             return
-        label = getattr(item, "label", "")
-        description = getattr(item, "description", "")
-        self.speak(f"{label}. {description}" if description else label)
+        self._speak_menu_item(item)
 
     def _preselected_track_menu(self):
         """Menu de pistas já focado na pista salva (B8)."""
@@ -4759,10 +4817,7 @@ class Game:
                 if self.state == ST_VEHICLE:
                     self._focus_vehicle_item(item)
                 else:
-                    label = getattr(item, "label", "")
-                    description = getattr(item, "description", "")
-                    self.speak(f"{label}. {description}" if description
-                               else label)
+                    self._speak_menu_item(item)
 
     def _on_mouse_click(self, event):
         if event.button != 1:
@@ -5251,11 +5306,13 @@ class Game:
     def _leave_settings(self):
         _save_settings(self.settings)
         self.play("menu_back")
-        self.speak("Configurações salvas.")
+        self.speak("Configurações salvas.", key="menu")
         self._set_menu(ST_MAIN, main_menu(), announce=False)
-        self.speak(self._menu_announcement(self.menu), interrupt=False)
+        self.speak(self._menu_announcement(self.menu),
+                   interrupt=False, key="menu")
 
     def _adjust_setting(self, delta, from_confirm=False):
+        self._menu_description_pending = None
         item = getattr(self.menu, "current", None)
         if item is None:
             return
@@ -5362,7 +5419,7 @@ class Game:
                 except Exception:
                     pass
             self.play("menu_move")
-            self.speak(changed)
+            self.speak(changed, key="menu")
             return
         if any(k in hint for k in ("voice_volume", "volume da voz", "volume_voz")):
             s.voice_volume = round(max(0.0, min(1.0, float(s.voice_volume) + 0.1 * delta)), 2)
@@ -5489,7 +5546,7 @@ class Game:
                 for _ in range(min(index, len(items) - 1)):
                     self.menu.move(1)
         self.play("menu_move")
-        self.speak(changed)
+        self.speak(changed, key="menu")
 
     # -- corrida offline ------------------------------------------------------------
     def _reset_race_audio_state(self):
@@ -5532,6 +5589,7 @@ class Game:
         # da janela de fala; exposto em online/reconexão para
         # sala nova). Countdown/menu seguintes falam do zero:
         # o anúncio da pista é a primeira fala após o reset.
+        self._menu_description_pending = None
         self._speech_pending = None
         self._speech_pending_queue = []
         self._speech_last_by_key = {}
@@ -5623,6 +5681,7 @@ class Game:
         except Exception:
             pass
         self._flush_pending_speech()
+        self._update_menu_description(time.monotonic())
         self._update_vehicle_preview(time.monotonic())
         if (self._intro_music_until
                 and time.monotonic() >= self._intro_music_until

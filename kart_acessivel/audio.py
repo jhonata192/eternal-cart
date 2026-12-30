@@ -3339,6 +3339,14 @@ class Speech:
         # backend utilizável, nada falado): nesse caso ele não é
         # descartado e é tentado de novo no próximo anúncio.
         self._prism_creation_failed = False
+        # Correção Juan 4: backoff da criação do Prism. Sem isto,
+        # cada seta de menu tentava create_best() de novo quando
+        # nenhum backend existia, pagando a procura inteira por
+        # tecla. A primeira falha tenta de novo no próximo anúncio
+        # (leitor aberto depois do jogo); da segunda em diante,
+        # espera 5 s. A reserva fala no meio tempo.
+        self._prism_creation_failed_at = 0.0
+        self._prism_creation_failures = 0
         # Silêncio do Prism já descartado nesta sessão: True quando o
         # motor do sistema via Prism entrou em fala (speaking=True)
         # ou bloqueou pelo tempo plausível da fala. A detecção só
@@ -4274,13 +4282,27 @@ class Speech:
         fala o mesmo texto: fallback só nesses casos, nunca por cima
         de um Prism que reportou sucesso sem sinal de silêncio.
         """
-        self._prism_creation_failed = False
         backend = self._prism_backend
         if backend is None:
+            failed_at = getattr(self, "_prism_creation_failed_at", 0.0)
+            if getattr(self, "_prism_creation_failures", 0) >= 2 \
+                    and failed_at \
+                    and time.monotonic() - failed_at < 5.0:
+                # Backoff (Juan 4): não repete create_best() a cada
+                # tecla; a reserva fala este texto e o Prism volta
+                # a ser tentado depois da janela.
+                self._prism_creation_failed = True
+                return False
+            self._prism_creation_failed = False
             backend = self._create_prism_backend()
             if backend is None:
                 self._prism_creation_failed = True
+                self._prism_creation_failed_at = time.monotonic()
+                self._prism_creation_failures = getattr(
+                    self, "_prism_creation_failures", 0) + 1
                 return False
+            self._prism_creation_failed_at = 0.0
+            self._prism_creation_failures = 0
         self._apply_prism_settings(backend)
         if self._prism_engine_volume_zero(backend):
             self._last_voice_error = (
