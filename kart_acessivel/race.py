@@ -110,9 +110,11 @@ _CASCO_CAP_DECEL = 45.0  # desaceleração do cap dinâmico (> freio 28)
 # fazia desistir antes de acertar a 45 m+ (inútil de longe).
 _CASCO_RANGE = 330.0  # metros até o casco desistir
 # Homing real (documentado sem divergência): corrige no máximo
-# 0,30 de lateral por segundo rumo ao alvo, com orçamento TOTAL
-# de 0,60 de lateral no voo inteiro; a menos de 12 m do alvo a
-# taxa cai à metade (0,15/s) para o desvio de última hora valer
+# 0,24 de lateral por segundo rumo ao alvo, com orçamento TOTAL
+# de 0,50 de lateral no voo inteiro; a menos de 12 m do alvo a
+# taxa cai à metade (0,12/s) para o desvio de última hora valer
+# (0,30/0,60 com a autoridade lateral nova de 1,12/s tornava o
+# alvo lento indesviável mesmo reagindo e fugindo -- Juan 29/12)
 # (com metade já a 20 m, o lançado deslocado 0,55 não alcançava
 # nem quem ficava parado).
 # Correção 4 da 5A: alcance do homing (0,55 de deslocamento
@@ -120,9 +122,9 @@ _CASCO_RANGE = 330.0  # metros até o casco desistir
 # lançado deslocado 0,55 nem acertava quem ficava parado, mas
 # também só avisava tarde. Mudar de lado de verdade desvia;
 # ficar na linha, não.
-_CASCO_HOMING = 0.30  # lateral/s rumo ao alvo (desviável)
-_CASCO_HOMING_BUDGET = 0.60  # teto de correção lateral no voo todo
-_CASCO_HIT_LATERAL = 0.18
+_CASCO_HOMING = 0.24  # lateral/s rumo ao alvo (desviável)
+_CASCO_HOMING_BUDGET = 0.50  # teto de correção lateral no voo todo
+_CASCO_HIT_LATERAL = 0.16  # 0,18 com autoridade 1,12/s acertava a fuga do bip em curva
 _CASCO_SPIN_TIME = 0.9
 # Recuperação: zera rotação/derrapagem, aderência extra por 5 s e
 # retomada até 15 m/s (nunca acima: não é um segundo turbo).
@@ -215,7 +217,18 @@ _LATERAL_LIMIT = 1.4  # parede lateral: não dá para ir muito além da pista
 # uma corrida longa/adversarial não acumular entidades sem fim.
 _MAX_OIL_POOLS = 64
 _MAX_PROJECTILES = 32
-_CENTRIFUGAL = 1.5  # empurrão para fora da curva (antes 0.9: fraco demais)
+_CENTRIFUGAL = 1.35  # empurrão para fora da curva (teste do Juan
+# 29/12, release 113: 1,5 com direção instantânea de 1,6/s jogava
+# para fora toda hora; modelo de comportamento do Top Speed é
+# deriva conhecida e corrigível, não expulsão)
+# Direção com rampa (teste do Juan 29/12): a tecla é digital, mas o
+# volante não é liga/desliga -- resposta inicial rápida e fundo
+# mais lento, volta ao centro a 6,0/s. Autoridade lateral
+# 1,12/s (era 1,6/s
+# instantâneo: dois toques de 0,2 s cruzavam meia pista).
+_STEER_LATERAL_RATE = 1.12
+_STEER_RAMP_RATE = 6.0
+_STEER_RELEASE_RATE = 6.0
 # Derrapagem por entrar rápido demais na curva. O desenho é: a perda de
 # aderência acumula (build) enquanto o excesso dura, o atrito dos pneus
 # derruba a velocidade para bem abaixo da segura (depth) e a recuperação
@@ -356,9 +369,9 @@ _EDGE_CAMBER_MIN = 0.12  # fração da centrífuga que resta na borda
 # virar armadilha nem punir a recuperação. Turbo é isento (recompensa
 # com assistência própria, como no acúmulo de slide).
 _EDGE_SCRUB_START = 0.72  # |lateral| onde a zebra começa a cobrar
-_EDGE_SCRUB_DEPTH = 0.20  # fração da segura perdida na borda (|lat|=1)
-_EDGE_SCRUB_RATE = 16.0  # atrito (m/s²) na borda, proporcional à
-# penetração: em |lat|=0,90 são 7 m/s² rumo ao teto de 0,89*segura,
+_EDGE_SCRUB_DEPTH = 0.26  # fração da segura perdida na borda (|lat|=1)
+_EDGE_SCRUB_RATE = 28.0  # atrito (m/s²) na borda, proporcional à
+# penetração: em |lat|=0,90 são 18 m/s² rumo ao teto de 0,83*segura,
 # mais que a aceleração do motor na curva -- o equilíbrio sustentado
 # fica abaixo da segura, sem derrubar o kart de uma vez.
 # Atrito fora da pista (m/s² em direção a zero). Antes 8,0: somado à
@@ -705,6 +718,7 @@ class Kart:
     slipstream_time: float = 0.0  # s contínuos no vácuo de outro kart
     slipstream_factor: float = 1.0  # multiplicador de teto do vácuo
     slide: float = 0.0  # 0..1 derrapagem por entrar rápido demais na curva
+    steer_current: float = 0.0  # volante efetivo com rampa (-1..1)
     finished: bool = False
     finish_time: Optional[float] = None
     is_player: bool = False
@@ -1124,7 +1138,7 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=None,
             and not kart.drifting
             and kart.speed > 0.0 and abs(curve) > _CURVE_SCRUB_THRESHOLD
             and abs(kart.lateral) > _EDGE_SCRUB_START
-            and steer * kart.lateral > 0.0):
+            and getattr(kart, "steer_current", 0.0) * kart.lateral > 0.0):
         # Scrub da zebra (ver _EDGE_SCRUB_START): só com o volante
         # empurrando para a borda -- estacionar na zebra segurando
         # cima+lado sustenta abaixo da segura; corrigir para o
@@ -1154,16 +1168,40 @@ def step_kart(kart, track, dt, steer, accelerate, brake, max_speed=None,
         # para o centro -- corrigir continua com autoridade total.
         # De ré o deslocamento inverte, então o sinal efetivo é o do
         # deslocamento, não o da tecla.
+        # Rampa do volante: sobe/volta com taxa finita (ver
+        # _STEER_RAMP_RATE); o comando bruto continua valendo para
+        # drift/condições, o deslocamento usa o volante efetivo.
+        current = getattr(kart, "steer_current", 0.0)
+        if abs(steer) <= abs(current) and steer * current >= 0:
+            rate = _STEER_RELEASE_RATE
+        elif abs(current) < 0.5:
+            rate = _STEER_RAMP_RATE  # resposta inicial
+        else:
+            rate = _STEER_RAMP_RATE * 0.45  # fundo do volante
+        step = rate * dt
+        if steer > current:
+            current = min(steer, current + step)
+        else:
+            current = max(steer, current - step)
+        kart.steer_current = current
         edge_factor = 1.0
-        displacement_sign = steer * speed_ratio
+        displacement_sign = current * speed_ratio
         if displacement_sign * kart.lateral > 0.0 \
                 and abs(kart.lateral) > _EDGE_ASSIST_START:
             over = min(1.0, (abs(kart.lateral) - _EDGE_ASSIST_START)
                        / (1.0 - _EDGE_ASSIST_START))
             edge_factor = 1.0 - (1.0 - _EDGE_ASSIST_MIN) * over * over
-        kart.lateral += (steer * 1.6 * steer_gain * edge_factor
+        kart.lateral += (current * _STEER_LATERAL_RATE * steer_gain
+                         * edge_factor
                          * (1.0 - _SLIDE_STEER_LOSS * slide)
                          * speed_ratio * dt)
+    else:
+        # Girando, o volante efetivo volta ao centro: sem isto o
+        # kart "lembrava" da direção soltada e deslocava ao retomar.
+        current = getattr(kart, "steer_current", 0.0)
+        step = _STEER_RELEASE_RATE * dt
+        kart.steer_current = (max(0.0, current - step) if current > 0
+                              else min(0.0, current + step))
     # A curva já vem suavizada entre segmentos; derrapando, o empurrão
     # para fora é ainda maior; no turbo, a assistência segura o kart.
     centrífugal = (_CENTRIFUGAL_BY_DIFFICULTY[_normalize_difficulty(difficulty)]
@@ -1296,7 +1334,10 @@ def _use_item(kart, pools, owner, karts=None, projectiles=None,
                 launch_speed = min(launch_speed,
                                    target.speed + bonus)
                 # Correção 5 da 5A: fechamento de perto mais
-                # gentil (0,4+0,24*gap; antes 0,8+0,42*gap).
+                # gentil até 20 m (0,4+0,20*gap) e mais ameaçador além
+                # (+0,36/m excedente): 0,24 uniforme com a autoridade
+                # lateral nova de 1,12/s acertava quem fugia para
+                # dentro da curva com o volante do bip a 20 m.
                 # Quem freou de verdade (-28) perde velocidade e
                 # autoridade lateral; com o fechamento antigo ele
                 # era acertado mesmo fugindo na reação de 1,2 s
@@ -1305,7 +1346,8 @@ def _use_item(kart, pools, owner, karts=None, projectiles=None,
                 # durante a freada, e sem desviar ainda acerta.
                 cruise_speed = min(
                     cruise_speed,
-                    target.speed + 0.4 + 0.24 * gap)
+                    target.speed + 0.4 + 0.20 * min(gap, 20.0)
+                    + 0.36 * max(0.0, gap - 20.0))
                 # Nunca abaixo do alvo: casco lançado de perto
                 # ainda alcança quem não desvia.
                 cruise_speed = max(cruise_speed, target.speed + 3.0)
@@ -1450,7 +1492,8 @@ def _casco_time_to_hit(gap, proj_speed, cruise_speed, target_speed):
 
 
 def _casco_escape(target_lateral, proj_lateral, homing_left,
-                  time_to_hit, target_speed, curve=0.0):
+                  time_to_hit, target_speed, curve=0.0,
+                  vehicle="carro", gap=18.0):
     """Lado de fuga do casco: (``escape_side``, ``escape_safe``).
 
     Correção 5 da 5A (fuga na borda): a regra antiga era só "lado
@@ -1471,9 +1514,29 @@ def _casco_escape(target_lateral, proj_lateral, homing_left,
     tth = time_to_hit if time_to_hit == time_to_hit else 0.0
     tth = max(0.0, min(8.0, tth))
     flee_time = max(0.0, tth - 1.2)
-    lat_rate = 1.6 * min(1.3, max(0.0, target_speed) / MAX_SPEED)
-    displacement = min(1.9, lat_rate * flee_time * 1.15)
-    homing_reach = min(max(0.0, homing_left), 0.22 * tth)
+    # Autoridade real pós-correção do Juan: 1,12/s x steer_gain do
+    # veículo, descontando a integral da rampa do volante (resposta
+    # inicial 6,0/s até 0,5, fundo 2,7/s até cheio em ~0,267 s).
+    # Presumir os antigos 1,6/s instantâneos prometia separação
+    # que a física não entrega.
+    spec = get_vehicle(vehicle)
+    lat_rate = (_STEER_LATERAL_RATE * spec.steer_gain
+                * min(1.3, max(0.0, target_speed) / spec.max_speed))
+    if flee_time <= 0.5 / _STEER_RAMP_RATE:
+        steer_seconds = 0.5 * _STEER_RAMP_RATE * flee_time ** 2
+    elif flee_time <= 0.5 / _STEER_RAMP_RATE + 0.5 / (_STEER_RAMP_RATE * 0.45):
+        u = flee_time - 0.5 / _STEER_RAMP_RATE
+        steer_seconds = (0.125 / _STEER_RAMP_RATE + 0.5 * u
+                         + 0.5 * _STEER_RAMP_RATE * 0.45 * u ** 2)
+    else:
+        steer_seconds = flee_time - 0.10694444444444445
+    displacement = min(1.9, lat_rate * steer_seconds)
+    # O homing só persegue depois que o alvo se move (antes ele
+    # só alinha na linha atual): alcance durante a fuga, à taxa
+    # real (metade a menos de 12 m), limitado ao orçamento.
+    homing_rate = _CASCO_HOMING * (0.5 if gap < 12.0 else 1.0)
+    homing_reach = min(max(0.0, homing_left),
+                       homing_rate * flee_time)
     # Correção 6 da 5A (fuga em curva): a fuga ignorava a curva --
     # em curva 0,8, alvo no centro fugindo para FORA (a favor da
     # centrífuga) chegava a |lateral| 1,01-1,04, fora da pista,
@@ -1693,7 +1756,9 @@ def _step_projectiles(projectiles, karts, owners, dt, track=None):
                         target.lateral, proj.lateral,
                         max(0.0, _CASCO_HOMING_BUDGET
                             - proj.homing_used),
-                        tth, target.speed, curve=target_curve)
+                        tth, target.speed, curve=target_curve,
+                        vehicle=getattr(target, "vehicle", "carro"),
+                        gap=gap)
                     events.append((target, "casco_incoming", {
                         "distance": gap, "lateral": proj.lateral,
                         "mark": mark,
@@ -2002,7 +2067,7 @@ _POSITION_EVENT_INTERVAL = 5.0  # throttle do evento de posição (s)
 _CUE_CURVE_STRENGTH = 0.45  # curva média já entra no cue_state/tom de
 # freio (o cego precisa da velocidade segura dela); fala, só forte.
 _GUIDANCE_CURVE_STRENGTH = 0.30  # a partir daqui a curva orienta por bip
-_GUIDANCE_ANNOUNCE_TIME = 4.5  # s até a curva: bip espaçado de anúncio
+_GUIDANCE_ANNOUNCE_TIME = 4.8  # s até a curva: bip espaçado de anúncio
 _GUIDANCE_ANNOUNCE_MAGNITUDE = 0.74  # piso da magnitude do anúncio,
 # alinhado aos tiers do throttle do áudio (_CURVE_THROTTLE_LEVELS):
 # o tier de magnitude >= 0,72 é o único em que os intervalos do
@@ -2130,7 +2195,7 @@ def _guidance(track, distance, speed, lateral, difficulty="normal",
     predicted = lateral + drift_rate * _GUIDANCE_HORIZON
     error = target - predicted
     desired_velocity = max(-0.65, min(0.65, error * 0.9))
-    authority = 1.6 * spec.steer_gain * max(0.12, sr)
+    authority = _STEER_LATERAL_RATE * spec.steer_gain * max(0.12, sr)
     steer_needed = (desired_velocity - drift_rate) / authority
     result = {
         "side": 0, "urgency": 0.0, "magnitude": 0.0, "proximity": 0.6,
@@ -2139,12 +2204,13 @@ def _guidance(track, distance, speed, lateral, difficulty="normal",
         "current_curve": current, "upcoming_curve": upcoming_curve,
         "time_to_curve": time_to_curve,
     }
-    if abs(predicted) > _GUIDANCE_BAND and speed > 3.0:
+    band = _GUIDANCE_BAND
+    if abs(predicted) > band and speed > 3.0:
         # A deriva prevista sai da faixa segura: correção agora, para
         # o lado do centro (que pode ser o lado oposto ao da curva,
         # se o piloto já virou demais para dentro). Urgência cresce
         # com o excesso previsto e com a proximidade da borda.
-        excess = abs(predicted) - _GUIDANCE_BAND
+        excess = abs(predicted) - band
         edge = max(0.0, (abs(lateral) - 0.55) / 0.45)
         urgency = max(0.0, min(1.0, 0.35 + excess * 1.1 + 0.30 * edge))
         result.update({
@@ -3253,6 +3319,7 @@ class OnlineRace:
             kart.slipstream_time = 0.0
             kart.slipstream_factor = 1.0
             kart.slide = 0.0
+            kart.steer_current = 0.0
             kart.finished = False
             kart.finish_time = None
             kart.estimated_finish = False

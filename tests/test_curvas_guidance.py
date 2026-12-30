@@ -340,11 +340,15 @@ class BrakingBeatsNeverBrakingTest(unittest.TestCase):
             # do slide saturado cobra também do novato que freia
             # tarde no Farol (medido 3,62 s, ~2,1%); a compensação
             # é a IA do fácil mais fraca no topo, não subsídio
-            # longitudinal. Teto 3,8 s (~2,2%). O que não pode é
+            # longitudinal. Teto 3,8 s (~2,2%). Correção do Juan
+            # 29/12 (volante com rampa/autoridade menor): o novato
+            # de reação lenta paga ~0,1 s a mais na Serra (3,9 s,
+            # ~2,4%), completando sem sair -- teto 4,1 s. O que
+            # não pode é
             # o gradiente inverter (acima) nem voar vencer o tom
             # (teste seguinte).
             self.assertLessEqual(
-                novice["time"] - braking["time"], 3.8,
+                novice["time"] - braking["time"], 4.1 + 1e-9,
                 f"{track.name}: novato do fácil {novice['time']:.1f} s "
                 f"longe de quem freia no tom {braking['time']:.1f} s "
                 "-- fácil desprotegeu o novato")
