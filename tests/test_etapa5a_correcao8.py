@@ -564,9 +564,9 @@ class MenoresTest(unittest.TestCase):
         result = grade.run_grid()
         self.assertEqual(result["cases"], 1344)
         self.assertEqual(result["hits"], 0, result)
-        # Residual honesto: 48 casos raspam |lateral| 1,003 em
-        # curva 0,5 com alvo na borda externa (documentado).
-        self.assertEqual(result["off_track"], 48, result)
+        # Correção Juan 1b: fechamento próximo mais gentil zera
+        # também as saídas (antes 48 raspavam |lateral| 1,003).
+        self.assertEqual(result["off_track"], 0, result)
 
     def test_cama_satura_documentado_sem_asset_novo(self):
         from kart_acessivel import game as gm

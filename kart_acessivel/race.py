@@ -108,7 +108,9 @@ _CASCO_CAP_DECEL = 45.0  # desaceleração do cap dinâmico (> freio 28)
 # Alcance em metros viajados: com a rampa suave o casco leva
 # ~4-6 s para fechar 45-80 m em velocidade igualada; 190 m o
 # fazia desistir antes de acertar a 45 m+ (inútil de longe).
-_CASCO_RANGE = 330.0  # metros até o casco desistir
+_CASCO_RANGE = 430.0  # metros até o casco desistir (Juan 1b:
+# fechamento próximo gentil a 44 m/s precisa de alcance para
+# ainda alcançar quem não desvia, sem acelerar o fechamento)
 # Homing real (documentado sem divergência): corrige no máximo
 # 0,24 de lateral por segundo rumo ao alvo, com orçamento TOTAL
 # de 0,50 de lateral no voo inteiro; a menos de 12 m do alvo a
@@ -1333,11 +1335,14 @@ def _use_item(kart, pools, owner, karts=None, projectiles=None,
                 bonus = 0.2 + 0.16 * gap
                 launch_speed = min(launch_speed,
                                    target.speed + bonus)
-                # Correção 5 da 5A: fechamento de perto mais
-                # gentil até 20 m (0,4+0,20*gap) e mais ameaçador além
-                # (+0,36/m excedente): 0,24 uniforme com a autoridade
-                # lateral nova de 1,12/s acertava quem fugia para
-                # dentro da curva com o volante do bip a 20 m.
+                # Correção 5 da 5A + Juan 1b: fechamento de perto
+                # mais gentil até 15 m (0,2+0,12*gap, piso 2,4) e
+                # mais ameaçador além (+0,40/m até 20 m, +0,28/m depois): com a
+                # autoridade lateral nova de 1,12/s e rampa, o
+                # fechamento anterior acertava 42/1344 fugindo para
+                # dentro da curva seguindo a frase; este zera a
+                # grade sem sair da pista e sem desarmar o casco
+                # (quem não desvia continua alcançado).
                 # Quem freou de verdade (-28) perde velocidade e
                 # autoridade lateral; com o fechamento antigo ele
                 # era acertado mesmo fugindo na reação de 1,2 s
@@ -1346,11 +1351,12 @@ def _use_item(kart, pools, owner, karts=None, projectiles=None,
                 # durante a freada, e sem desviar ainda acerta.
                 cruise_speed = min(
                     cruise_speed,
-                    target.speed + 0.4 + 0.20 * min(gap, 20.0)
-                    + 0.36 * max(0.0, gap - 20.0))
+                    target.speed + 0.2 + 0.12 * min(gap, 15.0)
+                    + 0.40 * min(max(gap - 15.0, 0.0), 5.0)
+                    + 0.28 * max(0.0, gap - 20.0))
                 # Nunca abaixo do alvo: casco lançado de perto
                 # ainda alcança quem não desvia.
-                cruise_speed = max(cruise_speed, target.speed + 3.0)
+                cruise_speed = max(cruise_speed, target.speed + 2.4)
                 launch_speed = min(launch_speed, cruise_speed)
             closing_cap = cruise_speed - (
                 near[1].speed if near is not None else kart.speed)
@@ -1359,7 +1365,7 @@ def _use_item(kart, pools, owner, karts=None, projectiles=None,
                 speed=launch_speed,
                 owner=owner, warned={},
                 cruise_speed=cruise_speed,
-                closing_cap=max(3.0, closing_cap),
+                closing_cap=max(2.4, closing_cap),
                 uid=next_uid(projectile_uids, projectiles)))
             del projectiles[:-_MAX_PROJECTILES]
     elif item == "recuperacao":
@@ -1646,7 +1652,7 @@ def _step_projectiles(projectiles, karts, owners, dt, track=None):
                     and (cap_gap is None or gap_now < cap_gap)):
                 cap_target, cap_gap = other, gap_now
         closing_cap = max(
-            3.0, getattr(proj, "closing_cap", 0.0) or 14.0)
+            2.4, getattr(proj, "closing_cap", 0.0) or 14.0)
         # Correção 6 da 5A (alvo acelerando): o cruzeiro era fixo
         # do lançamento -- alvo que acelerava (saída de curva,
         # retomada) fugia do fechamento e o casco virava passeio
@@ -1787,7 +1793,7 @@ def _step_projectiles(projectiles, karts, owners, dt, track=None):
         # a distância de um alvo AVISADO fora da linha -- o alvo
         # ouve a passagem (casco_dodged, som curto no lado do
         # cruzamento) e o dono sabe do erro na hora, sem esperar
-        # o alcance de 330 m esgotar (casco_miss com reason).
+        # o alcance esgotar (casco_miss com reason).
         # Uma vez por alvo; o projétil segue para o próximo.
         passed = getattr(proj, "passed", None)
         if passed is None:
