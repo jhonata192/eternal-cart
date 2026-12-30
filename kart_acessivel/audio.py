@@ -1047,6 +1047,10 @@ _GUIDANCE_SOUNDS = frozenset(
     {"curve", "curve_announce", "curve_hold", "item_near",
      "item_aligned", "brake_warning", "curve_end",
      "back_on_track"})
+#: Volume da orientação (issue #4): beeps/avisos de direção e o
+#: alarme do casco -- abaixar efeitos/corrida não pode apagar o
+#: canal que diz para onde virar/fugir.
+_GUIDANCE_VOLUME_SOUNDS = _GUIDANCE_SOUNDS | {"casco_incoming"}
 
 #: Críticos: nunca mascarados pela compensação de vozes. Com o
 #: barramento cheio (motor+música+3 oponentes+loops+efeitos ~10
@@ -5344,16 +5348,26 @@ class SoundBank:
     #: Passo da rampa do ducking (segundos entre aplicações de volume).
     _DUCK_RAMP_STEP_S = 0.008
 
-    def __init__(self, volume=1.0, audio_dir=None):
+    def __init__(self, volume=1.0, audio_dir=None, fx_volume=1.0,
+                 guidance_volume=1.0, race_volume=1.0,
+                 music_volume=1.0):
         """Cria o banco de sons.
 
         ``volume`` é o volume mestre (0.0-1.0). ``audio_dir`` força a
         pasta dos arquivos reais; sem ele, vale :func:`find_audio_dir`
         (``ETERNAL_CART_AUDIO_DIR``, ``assets/audio`` do projeto, bundle
-        do PyInstaller ou diretório atual).
+        do PyInstaller ou diretório atual). Volumes por categoria
+        (issue #4): efeitos, orientação (beeps), corrida
+        (motores/oponentes/vento/ambiente) e música, todos 0.0-1.0
+        multiplicando o mestre; padrão 1.0 preserva a hierarquia
+        calibrada -- quem abaixa é a configuração do jogador.
         """
         self._volume = _clamp(float(volume), 0.0, 1.0) \
             if isinstance(volume, (int, float)) else 1.0
+        self._fx_volume = self._category_value(fx_volume)
+        self._guidance_volume = self._category_value(guidance_volume)
+        self._race_volume = self._category_value(race_volume)
+        self._music_volume = self._category_value(music_volume)
         self.audio_dir = audio_dir if audio_dir else find_audio_dir()
         # Caches de PCM decodificado dos arquivos reais, preenchidos
         # preguiçosamente no primeiro uso -- construir o banco não
@@ -8092,7 +8106,8 @@ class SoundBank:
             bed = _clamp(
                 (self._sidechain_factor() - 0.30) / 0.70,
                 0.35, 1.0)
-        level = (self._volume * duck * bed
+        level = (self._volume * self._category_factor(name)
+                 * duck * bed
                  * _clamp(float(volume), 0.0, 1.0) * compensation)
         gain_l, gain_r = _pan_gains(pan)
         return _cap_channel_levels(level * gain_l, level * gain_r)
@@ -8130,8 +8145,9 @@ class SoundBank:
             * (0.66 + 0.34 * min(1.0, ratio)) * load_gain
         if ratio > 0.10:
             base = max(base, 0.34)
-        level = self._volume * self._duck_level \
-            * base * self._sidechain_factor()
+        level = self._volume \
+            * getattr(self, "_race_volume", 1.0) \
+            * self._duck_level * base * self._sidechain_factor()
         # Pan do motor próprio = referência lateral contínua
         # (Etapa 5C, lição do Top Speed: "seu motor é sua faixa").
         # Antes o fator 0,35 sobre o pan do jogo (lateral*0,6)
@@ -8157,6 +8173,7 @@ class SoundBank:
     def _music_level_raw(self):
         pause_factor = 0.35 if self._music_hold == "pause" else 1.0
         return (self._volume
+                * getattr(self, "_music_volume", 1.0)
                 * MUSIC_GAIN.get(self.current_music, 0.25)
                 * self._music_duck_level * pause_factor
                 * self._sidechain_factor())
@@ -8439,6 +8456,41 @@ class SoundBank:
                 pass
         except Exception:
             pass
+
+    @staticmethod
+    def _category_value(value):
+        try:
+            return _clamp(float(value), 0.0, 1.0)
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _category_factor(self, name):
+        """Fator da categoria do efeito (issue #4)."""
+        if name in _GUIDANCE_VOLUME_SOUNDS:
+            return getattr(self, "_guidance_volume", 1.0)
+        if name in _BED_EFFECTS or name in _STATE_LOOP_SOUNDS:
+            return getattr(self, "_race_volume", 1.0)
+        return getattr(self, "_fx_volume", 1.0)
+
+    def set_category_volumes(self, fx_volume=None,
+                             guidance_volume=None, race_volume=None,
+                             music_volume=None):
+        """Ajusta volumes por categoria e reaplica nos canais vivos."""
+        if fx_volume is not None:
+            self._fx_volume = self._category_value(fx_volume)
+        if guidance_volume is not None:
+            self._guidance_volume = self._category_value(
+                guidance_volume)
+        if race_volume is not None:
+            self._race_volume = self._category_value(race_volume)
+        if music_volume is not None:
+            self._music_volume = self._category_value(music_volume)
+        self._bus_recheck()
+        self._apply_engine_volume()
+        for entry in self._positional_engines.values():
+            self._apply_positional_volume(entry)
+        self._apply_effect_volumes()
+        self._apply_music_volume()
 
     def set_volume(self, volume):
         """Define o volume mestre dos efeitos (0.0-1.0), inclusive o motor.
@@ -8920,7 +8972,9 @@ class SoundBank:
         ratio = entry.get("ratio")
         speed_factor = 1.0 if ratio is None else \
             0.72 + 0.28 * min(1.0, abs(float(ratio)))
-        level = self._volume * self._duck_level \
+        level = self._volume \
+            * getattr(self, "_race_volume", 1.0) \
+            * self._duck_level \
             * _positional_engine_level(
                 entry.get("gain", 0.0), entry.get("behind", False),
                 entry.get("rel_distance")) \

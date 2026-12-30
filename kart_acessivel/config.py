@@ -131,6 +131,13 @@ class Settings:
 
     voice_volume: float = 1.0
     fx_volume: float = 1.0
+    # Issue #4/Juan 29/12: volumes separados, todos cheios por
+    # padrão para não recalibrar a hierarquia já julgada; o
+    # jogador abaixa a categoria que incomoda e fica salvo.
+    # Quem já salvou fx/voice mantém os seus.
+    guidance_volume: float = 1.0
+    race_volume: float = 1.0
+    music_volume: float = 1.0
     speech_rate: int = 180
     # Etapa 1: padrao de 2 voltas (corrida rumo a 2-3 min; com 3
     # voltas a corrida mediana passava de 4 min 30 s). Quem ja
@@ -161,6 +168,15 @@ class Settings:
             self.voice_volume, _MIN_VOLUME, _MAX_VOLUME, 1.0
         )
         self.fx_volume = _clamp_number(self.fx_volume, _MIN_VOLUME, _MAX_VOLUME, 1.0)
+        self.guidance_volume = _clamp_number(
+            getattr(self, "guidance_volume", 1.0),
+            _MIN_VOLUME, _MAX_VOLUME, 1.0)
+        self.race_volume = _clamp_number(
+            getattr(self, "race_volume", 1.0),
+            _MIN_VOLUME, _MAX_VOLUME, 1.0)
+        self.music_volume = _clamp_number(
+            getattr(self, "music_volume", 1.0),
+            _MIN_VOLUME, _MAX_VOLUME, 1.0)
         self.speech_rate = int(
             round(
                 _clamp_number(
@@ -219,6 +235,9 @@ class Settings:
         return {
             "voice_volume": self.voice_volume,
             "fx_volume": self.fx_volume,
+            "guidance_volume": self.guidance_volume,
+            "race_volume": self.race_volume,
+            "music_volume": self.music_volume,
             "speech_rate": self.speech_rate,
             "laps": self.laps,
             "difficulty": self.difficulty,
@@ -243,6 +262,9 @@ class Settings:
         known = {
             "voice_volume",
             "fx_volume",
+            "guidance_volume",
+            "race_volume",
+            "music_volume",
             "speech_rate",
             "laps",
             "difficulty",

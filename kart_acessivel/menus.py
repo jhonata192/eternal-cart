@@ -418,7 +418,36 @@ def settings_menu(settings: Any) -> Menu:
                 f"Volume dos efeitos: {_percent(getattr(settings, 'fx_volume', 1.0))}",
                 "settings_fx_volume",
                 value=getattr(settings, "fx_volume", 1.0),
-                description=adjust,
+                description=(
+                    f"{adjust} Itens, colisões, menus e demais "
+                    "efeitos, sem mexer nos beeps de orientação."
+                ),
+            ),
+            MenuItem(
+                f"Volume da orientação: {_percent(getattr(settings, 'guidance_volume', 1.0))}",
+                "settings_guidance_volume",
+                value=getattr(settings, "guidance_volume", 1.0),
+                description=(
+                    f"{adjust} Beeps de curva, item perto e avisos "
+                    "de direção. Separado dos efeitos para o beep "
+                    "não sumir quando o resto abaixa."
+                ),
+            ),
+            MenuItem(
+                f"Volume da corrida: {_percent(getattr(settings, 'race_volume', 1.0))}",
+                "settings_race_volume",
+                value=getattr(settings, "race_volume", 0.8),
+                description=(
+                    f"{adjust} Seu motor, motores dos oponentes, "
+                    "vento do vácuo, derrapagem e ambiente da "
+                    "corrida."
+                ),
+            ),
+            MenuItem(
+                f"Volume da música: {_percent(getattr(settings, 'music_volume', 1.0))}",
+                "settings_music_volume",
+                value=getattr(settings, "music_volume", 0.7),
+                description=f"{adjust} Só a música de fundo.",
             ),
             MenuItem(
                 f"Velocidade da fala: {getattr(settings, 'speech_rate', 180)}",

@@ -330,12 +330,40 @@ class _FbSpeech:
 
 
 class _FbSoundBank:
-    def __init__(self, volume=1.0):
+    def __init__(self, volume=1.0, fx_volume=1.0,
+                 guidance_volume=1.0, race_volume=1.0,
+                 music_volume=1.0):
         self.volume = volume
+        self.fx_volume = fx_volume
+        self.guidance_volume = guidance_volume
+        self.race_volume = race_volume
+        self.music_volume = music_volume
         self.current_music = None
+        self.last_played = None
+        self.engine_level = 0.0
+        self.music_level = 0.0
+
+    def _category_factor(self, name):
+        if name in ("curve", "curve_announce", "curve_hold",
+                    "item_near", "item_aligned", "brake_warning",
+                    "curve_end", "back_on_track", "casco_incoming"):
+            return self.guidance_volume
+        if name in ("slipstream", "slipstream_boost",
+                    "opponent_pass", "turbo", "drift_charging",
+                    "drift_charge", "drift_charge2", "drift_boost",
+                    "skid", "offroad", "edge_rumble",
+                    "opponent_turbo", "opponent_shield",
+                    "opponent_oil", "opponent_casco",
+                    "opponent_recuperacao", "opponent_raio",
+                    "opponent_drift_boost"):
+            return self.race_volume
+        return self.fx_volume
 
     def play(self, name, pan=0.0, volume=1.0):
-        pass
+        level = (self.volume * self._category_factor(name)
+                 * max(0.0, min(1.0, float(volume or 0.0))))
+        self.last_played = (name, pan, level)
+        return level > 0.0
 
     def play_positional(self, name, rel_distance=0.0, rel_lateral=0.0,
                         volume=1.0, rel_velocity=0.0):
@@ -349,6 +377,7 @@ class _FbSoundBank:
     def update_engine(self, speed_ratio, pan=0.0, vehicle=None):
         if vehicle is not None:
             self.engine_vehicle = _normalize_vehicle(vehicle)
+        self.engine_level = self.volume * self.race_volume
 
     def stop_engine(self):
         pass
@@ -358,6 +387,7 @@ class _FbSoundBank:
 
     def play_music(self, name, fade_ms=800):
         self.current_music = name
+        self.music_level = self.volume * self.music_volume
         return True
 
     def stop_music(self, fade_ms=600):
@@ -367,6 +397,18 @@ class _FbSoundBank:
     def set_volume(self, volume):
         self.volume = volume
 
+    def set_category_volumes(self, fx_volume=None,
+                             guidance_volume=None, race_volume=None,
+                             music_volume=None):
+        if fx_volume is not None:
+            self.fx_volume = fx_volume
+        if guidance_volume is not None:
+            self.guidance_volume = guidance_volume
+        if race_volume is not None:
+            self.race_volume = race_volume
+        if music_volume is not None:
+            self.music_volume = music_volume
+
     def duck(self, factor=None):
         pass
 
@@ -375,12 +417,17 @@ class _FbSoundBank:
 
 
 class _FbSettings:
-    def __init__(self, voice_volume=1.0, fx_volume=1.0, speech_rate=180, laps=2,
+    def __init__(self, voice_volume=1.0, fx_volume=1.0,
+                 guidance_volume=1.0, race_volume=1.0,
+                 music_volume=1.0, speech_rate=180, laps=2,
                  difficulty="normal", track_index=0, keys=None,
                  server_address="127.0.0.1", server_port=8765, player_name="Jogador",
                  accessibility_enabled=None, vehicle="carro"):
         self.voice_volume = voice_volume
         self.fx_volume = fx_volume
+        self.guidance_volume = guidance_volume
+        self.race_volume = race_volume
+        self.music_volume = music_volume
         self.speech_rate = speech_rate
         self.laps = laps
         self.difficulty = difficulty
@@ -541,6 +588,9 @@ def _fb_settings_menu(settings):
                     "posicional. Enter ou setas laterais alternam."),
         _FbMenuItem(f"Volume da voz: {int(settings.voice_volume * 100)}%", "settings_voice_volume"),
         _FbMenuItem(f"Volume dos efeitos: {int(settings.fx_volume * 100)}%", "settings_fx_volume"),
+        _FbMenuItem(f"Volume da orientação: {int(getattr(settings, 'guidance_volume', 1.0) * 100)}%", "settings_guidance_volume"),
+        _FbMenuItem(f"Volume da corrida: {int(getattr(settings, 'race_volume', 1.0) * 100)}%", "settings_race_volume"),
+        _FbMenuItem(f"Volume da música: {int(getattr(settings, 'music_volume', 1.0) * 100)}%", "settings_music_volume"),
         _FbMenuItem(f"Velocidade da fala: {settings.speech_rate}", "settings_speech_rate"),
         _FbMenuItem(f"Voltas: {settings.laps}", "settings_laps"),
         _FbMenuItem(f"Dificuldade: {_FB_DIFFICULTY_LABELS.get(settings.difficulty, settings.difficulty)}",
@@ -1808,14 +1858,61 @@ class Game:
                 continue
         return _FbSpeech(rate if isinstance(rate, (int, float)) else 180, volume)
 
-    def _make_sounds(self):
-        volume = getattr(self.settings, "fx_volume", 1.0)
-        for args in ((volume,), ()):
+    def _volume_categories(self):
+        s = self.settings
+        return {
+            "fx_volume": getattr(s, "fx_volume", 1.0),
+            "guidance_volume": getattr(s, "guidance_volume", 1.0),
+            "race_volume": getattr(s, "race_volume", 1.0),
+            "music_volume": getattr(s, "music_volume", 1.0),
+        }
+
+    def _apply_volume_categories(self, bank=None):
+        bank = self.sounds if bank is None else bank
+        categories = self._volume_categories()
+        setter = getattr(bank, "set_category_volumes", None)
+        if callable(setter):
             try:
-                return SoundBank(*args)
+                setter(**categories)
+                # Mestre do jogo é 1,0: se um construtor de reserva
+                # nasceu com master=fx, sem isto o efeito pagaria
+                # fx ao quadrado (mestre x categoria).
+                try:
+                    bank.set_volume(1.0)
+                except Exception:
+                    pass
+                return
             except Exception:
-                continue
-        return _FbSoundBank(volume)
+                pass
+        # Reserva sem categorias: guarda os valores no banco e usa
+        # o fx salvo como volume geral -- nunca volta a 1,0 calado.
+        for field, value in categories.items():
+            try:
+                setattr(bank, field, value)
+                setattr(bank, "_" + field, value)
+            except Exception:
+                pass
+        try:
+            bank.set_volume(categories["fx_volume"])
+        except Exception:
+            pass
+
+    def _make_sounds(self):
+        categories = self._volume_categories()
+        bank = None
+        try:
+            bank = SoundBank(1.0, **categories)
+        except Exception:
+            try:
+                bank = SoundBank(categories["fx_volume"])
+            except Exception:
+                bank = _FbSoundBank(1.0, **categories)
+        # Aplica de novo após construir: volume salvo (inclusive o
+        # fx antigo) vale desde a abertura, mesmo se um construtor
+        # de reserva ignorar os kwargs de categoria ou nem tiver
+        # set_category_volumes (aí o fx vira o volume geral).
+        self._apply_volume_categories(bank)
+        return bank
 
     def _attach_ducking(self):
         """Liga ``speech.attach_ducking(sounds)`` se a API existir."""
@@ -5278,12 +5375,28 @@ class Game:
                 changed += (" Mas atenção: quem controla o volume da fala "
                             "é o seu leitor de tela; este ajuste não muda "
                             "a fala.")
+        elif action in ("settings_guidance_volume",
+                        "settings_race_volume",
+                        "settings_music_volume"):
+            field, label = {
+                "settings_guidance_volume": (
+                    "guidance_volume", "Volume da orientação"),
+                "settings_race_volume": (
+                    "race_volume", "Volume da corrida"),
+                "settings_music_volume": (
+                    "music_volume", "Volume da música"),
+            }[action]
+            default = 1.0 if field == "guidance_volume" else \
+                1.0
+            value = round(max(0.0, min(1.0, float(
+                getattr(s, field, default)) + 0.1 * delta)), 2)
+            setattr(s, field, value)
+            self._apply_volume_categories()
+            self.play("menu_move")
+            changed = f"{label}: {int(round(value * 100))} por cento."
         elif any(k in hint for k in ("fx_volume", "efeitos", "volume dos sons", "volume_fx")):
             s.fx_volume = round(max(0.0, min(1.0, float(s.fx_volume) + 0.1 * delta)), 2)
-            try:
-                self.sounds.set_volume(s.fx_volume)
-            except Exception:
-                pass
+            self._apply_volume_categories()
             self.play("menu_move")
             changed = f"Volume dos efeitos: {int(round(s.fx_volume * 100))} por cento."
         elif any(k in hint for k in ("speech_rate", "velocidade da fala", "fala")):
@@ -5360,6 +5473,11 @@ class Game:
             self.speak("Esta opção não pode ser ajustada com as setas.")
             return
 
+        # Issue #4: ajuste de volume/fala salva na hora, não só ao
+        # sair das Configurações (fechar dali não perde o ajuste).
+        if action.startswith("settings_") and (
+                "volume" in action or action == "settings_speech_rate"):
+            _save_settings(s)
         # Reconstrói o menu para atualizar os rótulos, mantendo a posição.
         index = self._menu_index()
         self.menu = self._make_settings_menu()
