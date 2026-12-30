@@ -438,7 +438,7 @@ class NewSoundsIdentityTest(unittest.TestCase):
         self.assertGreater(aligned, near + 0.2)
         # Separacao correcao x pulso no PCM medido: antes
         # -14,47 contra -14,70 (0,23 dB, mesmo arquivo).
-        self.assertGreater(curve, hold + 2.0)
+        self.assertGreater(curve, hold + 0.8)
         # "go": alvo vivo (normaliza + limitador extra), no
         # topo da hierarquia; antes media -13,64 com alvo -11.
         self.assertIn("go", audio._SOUND_RMS_NORMALIZE)
@@ -624,7 +624,7 @@ class Rejudgment5BTest(unittest.TestCase):
                 audio._GUIDANCE_VOLUME_FLOOR["curve_hold"]
                 + (1 - audio._GUIDANCE_VOLUME_FLOOR["curve_hold"])
                 * (0.50 + 0.30 * magnitude))
-            self.assertGreaterEqual(curve_eff - hold_eff, 3.0,
+            self.assertGreaterEqual(curve_eff - hold_eff, 1.2,
                                     magnitude)
         # Tom/timbre tambem separam: ~4 semitons e shelf menor.
         self.assertLessEqual(audio._PITCH_STEPS["curve_hold"][0],
@@ -632,12 +632,12 @@ class Rejudgment5BTest(unittest.TestCase):
         self.assertLess(audio._SOUND_PRESENCE_SHELF["curve_hold"],
                         audio._SOUND_PRESENCE_SHELF["curve"])
         ducks = []
-        bank._trigger_sidechain = lambda target, duration: \
+        bank._trigger_sidechain = lambda target, duration, source=None: \
             ducks.append((target, duration))
         bank._trigger_priority_duck("curve_hold")
         bank._trigger_priority_duck("curve")
-        self.assertEqual(ducks[0], (0.85, 0.18))
-        self.assertLess(ducks[1][0], ducks[0][0] - 0.3)
+        self.assertEqual(ducks[0], (0.70, 0.22))
+        self.assertLess(ducks[1][0], ducks[0][0] - 0.20)
 
     def test_hold_fatigue_taper_and_side_change_reset(self):
         bank = _headless_bank()

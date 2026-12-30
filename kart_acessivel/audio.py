@@ -779,18 +779,13 @@ SOUND_TARGET_RMS_DB = {
     # de curva a -17,0 enterrado; os dois sobem para a faixa da
     # orientação que se ouve, alinhado acima do desalinhado e
     # curva completa acima da correção.
-    # curve_hold a -16,0 e curve a -13,6 (re-julgamento da
-    # 5B): o pulso media -14,70 no PCM contra -14,47 da
-    # correção -- 0,23 dB de separação, mesmo arquivo e ritmo
-    # dentro da faixa da ordem. Agora a correção entra no
-    # limitador extra (mede ~-13,8; alvo recua 0,4 dB para o
-    # freio continuar >1 LUFS acima dela no canal cheio) e o
-    # pulso recua para ~-16,1: ~2,3 dB de PCM,
-    # mais volume de disparo/piso e sidechain bem mais fracos
-    # no pulso (ver _GUIDANCE_VOLUME_FLOOR/_trigger_priority_
-    # duck) -- separação efetiva >=3 dB, com o pulso ainda
-    # acima da cama (motor/música) como referência contínua.
-    "curve_hold": -16.0, "shield": -14.8, "oil": -15.4, "skid": -16.0,
+    # Correção Juan 2: curve_hold sobe para -14,5 (mede ~-14,58
+    # no PCM) contra curve ~-13,67: 0,91 dB de PCM e 1,3-1,7 dB
+    # efetivos com piso/volume. A separação antiga de >=3 dB
+    # fazia o pulso sumir no teste real; agora quem separa é o
+    # conjunto nível + tom agudo (2,6 kHz da ordem contra
+    # 2,1 kHz da permanência) + ritmo + sidechain.
+    "curve_hold": -14.5, "shield": -14.8, "oil": -15.4, "skid": -16.0,
     "reverse_beep": -15.0, "back_on_track": -16.5, "curve_end": -12.8,
     "curve_announce": -15.6,
     # Freio +0,5 dB na 5B (-11,8 -> -11,3), deliberado: é o
@@ -804,10 +799,10 @@ SOUND_TARGET_RMS_DB = {
     # Etapa 5A: confirmações de ação na mesma faixa do item.
     "casco": -14.5, "casco_hit": -13.5, "recuperacao": -14.5,
     "raio": -13.5, "drift_charge": -14.0, "drift_boost": -14.5,
-    "slipstream": -15.5, "casco_incoming": -13.0,
+    "slipstream": -20.5, "casco_incoming": -13.0,
     "drift_charge2": -13.5, "drift_charging": -14.5,
     "drift_lost": -15.0, "drift_fail": -16.0,
-    "slipstream_boost": -14.5,
+    "slipstream_boost": -17.5,
     "opponent_turbo": -16.5, "opponent_shield": -15.8,
     "opponent_oil": -16.4, "opponent_casco": -15.5,
     "opponent_recuperacao": -15.5, "opponent_raio": -14.5,
@@ -1228,8 +1223,41 @@ def _identity_pitch(name):
 # junto do alvo menor e do volume de disparo menor no jogo, é
 # parte da separação efetiva fundo x ordem (re-julgamento 5B).
 _GUIDANCE_VOLUME_FLOOR = {"curve": 0.58, "curve_announce": 0.50,
-                          "curve_hold": 0.42, "item_near": 0.40,
+                          "curve_hold": 0.52, "item_near": 0.40,
                           "item_aligned": 0.50}
+
+#: Correção Juan 2: beep agudo de verdade sobre o pluck. Frequência
+#: GERADA (o pitch de identidade multiplica depois): correção
+#: 2,6 kHz, anúncio 2,2 kHz, permanência 2.625 Hz x 0,80 = 2,1 kHz
+#: ouvidos e curva completa 2.857 Hz x 1,12 = 3,2 kHz ouvidos.
+#: O seno envelopado é a identidade que atravessa vento/motor; o
+#: pluck continua embaixo para não virar um tom puro sem corpo.
+_GUIDANCE_BEEP_TONES = {
+    "curve": (2600.0, 0.12, 1.65),
+    "curve_announce": (2200.0, 0.18, 1.35),
+    "curve_hold": (2625.0, 0.12, 1.45),
+    "curve_end": (2857.0, 0.25, 1.55),
+}
+#: Vento do vácuo sem o topo que mascarava o beep (centroide
+#: ~4,4 kHz, 98% da energia em 1-8 kHz no teste do Juan).
+_SOUND_LOWPASS_HZ = {"slipstream": 3000.0,
+                     "slipstream_boost": 3400.0}
+#: Cama de efeitos que abre espaço sob orientação/crítico. Antes o
+#: sidechain só baixava motor/música/oponentes e o vento/whoosh/
+#: turbo/drift continuavam cortando o beep no mesmo nível.
+_BED_EFFECTS = frozenset({
+    "slipstream", "slipstream_boost", "opponent_pass", "turbo",
+    "drift_charging", "drift_charge", "drift_charge2",
+    "drift_boost", "skid", "offroad", "edge_rumble",
+    "opponent_turbo", "opponent_shield", "opponent_oil",
+    "opponent_casco", "opponent_recuperacao", "opponent_raio",
+    "opponent_drift_boost",
+})
+#: Assinatura estável de cada oponente simultâneo (slot do par de
+#: canais): tom e shelf diferentes, para dois motores na mesma
+#: velocidade não serem o mesmo som só mudando de lado.
+_OPPONENT_SIGNATURES = ((0.93, -0.35), (0.97, -0.12),
+                        (1.03, 0.12), (1.07, 0.35))
 
 
 def _clamp(value, low, high):
@@ -2111,6 +2139,74 @@ def _correct_rms_pcm(pcm_bytes, target_db):
     if _audioop is not None:
         return _limit_peak(_audioop.mul(pcm_bytes, 2, gain))
     return _gain_pcm(pcm_bytes, gain)
+
+
+def _add_guidance_tone_pcm(pcm_bytes, name):
+    """Sobrepõe o seno agudo envelopado do beep de orientação.
+
+    A amplitude nasce do RMS medido da gravação (razão da tabela),
+    com ataque/liberação suaves anti-clique; quem chama renormaliza
+    ao alvo depois, então o beep ganha identidade sem estourar o
+    teto de pico nem mudar a hierarquia declarada.
+    """
+    tone = _GUIDANCE_BEEP_TONES.get(name)
+    if not pcm_bytes or tone is None:
+        return pcm_bytes
+    frequency, seconds, ratio = tone
+    frames = max(1, int(round(seconds * _SAMPLE_RATE)))
+    samples = _pcm_to_array(pcm_bytes)
+    source_frames = len(samples) // 2
+    del samples[2 * source_frames:]
+    if source_frames < frames:
+        samples.extend([0] * (2 * (frames - source_frames)))
+        source_frames = frames
+    rms = 10.0 ** (_pcm_rms_db(pcm_bytes) / 20.0) * _MAX_SAMPLE
+    amplitude = min(0.82 * _MAX_SAMPLE,
+                    math.sqrt(2.0) * rms * ratio)
+    attack = max(1, int(0.008 * _SAMPLE_RATE))
+    release = max(1, int(0.025 * _SAMPLE_RATE))
+    for index in range(frames):
+        envelope = 1.0
+        if index < attack:
+            envelope = 0.5 - 0.5 * math.cos(
+                math.pi * index / attack)
+        remaining = frames - index
+        if remaining < release:
+            envelope *= 0.5 - 0.5 * math.cos(
+                math.pi * remaining / release)
+        value = int(amplitude * envelope * math.sin(
+            2.0 * math.pi * frequency * index / _SAMPLE_RATE))
+        for channel in (0, 1):
+            pos = 2 * index + channel
+            samples[pos] = max(-_MAX_SAMPLE,
+                               min(_MAX_SAMPLE, samples[pos] + value))
+    return _array_to_pcm(samples)
+
+
+def _signature_shelf_pcm(pcm_bytes, amount):
+    """Shelf de assinatura barato para o loop do oponente.
+
+    O shelf de presença completo (passa-baixas + renormalização)
+    custava 12-14 ms síncronos por troca de chave no quadro. Aqui
+    o topo é aproximado pela diferença circular de 1 quadro
+    (derivada), só operações audioop em C sobre o loop e correção
+    fina de RMS (_correct_rms_pcm). É um reforço sutil de timbre:
+    quem distingue os oponentes é principalmente o pitch de
+    assinatura; o shelf só abre/fecha o topo de cada slot.
+    """
+    if not pcm_bytes or not amount:
+        return pcm_bytes
+    if _audioop is None:
+        return _normalize_pcm_rms(
+            _presence_shelf_pcm(pcm_bytes, amount),
+            _ENGINE_TARGET_RMS_DB)
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
+    data = pcm_bytes[:usable]
+    shifted = data[-4:] + data[:-4]
+    high = _audioop.add(data, _audioop.mul(shifted, 2, -1.0), 2)
+    out = _audioop.add(
+        data, _audioop.mul(high, 2, float(amount) * 0.45), 2)
+    return _correct_rms_pcm(out, _ENGINE_TARGET_RMS_DB)
 
 
 def _flatten_envelope_pcm(pcm_bytes, window_frames=2048,
@@ -5371,6 +5467,7 @@ class SoundBank:
         # carga): os passos finos de carga reamostram daqui em
         # vez de refazer o shelf a cada passo (juiz 94).
         self._derived_load_anchor_cache = collections.OrderedDict()
+        self._opponent_signature_pcm_cache = collections.OrderedDict()
         # Composto do motor por fator posicional, reaproveitado
         # entre baldes no warmup (só o passa-baixas/crossfade mudam
         # por balde); limpo ao fim do warmup para não duplicar RAM.
@@ -5387,6 +5484,7 @@ class SoundBank:
         # cada aviso, e o ataque de 50 ms chegava depois do
         # transiente do crítico).
         self._sidechain_target = 1.0
+        self._sidechain_source = None
         self._sidechain_until = 0.0
         self._sidechain_level = 1.0
         self._sidechain_at = 0.0
@@ -5980,6 +6078,10 @@ class SoundBank:
                 shelf = _SOUND_PRESENCE_SHELF.get(name)
                 if shelf:
                     raw = _presence_shelf_pcm(raw, shelf)
+                lowpass = _SOUND_LOWPASS_HZ.get(name)
+                if lowpass:
+                    raw = _lowpass_pcm(raw, lowpass)
+                raw = _add_guidance_tone_pcm(raw, name)
                 pcm = _normalize_pcm_rms(
                     raw, SOUND_TARGET_RMS_DB[name])
                 if name in _SOUND_EXTRA_LIMITING:
@@ -6986,10 +7088,10 @@ class SoundBank:
         if name == "curve_hold":
             if repeat <= 8:
                 return 1.0
-            return max(0.84, 0.98 ** (repeat - 8))
+            return max(0.88, 0.98 ** (repeat - 8))
         if repeat <= 4:
             return 1.0
-        floor = 0.88 if volume >= 0.85 else 0.75
+        floor = 0.90 if volume >= 0.85 else 0.87
         return max(floor, 0.96 ** (repeat - 4))
 
     def _allocate_effect_channel(self, name, now):
@@ -7641,6 +7743,8 @@ class SoundBank:
     def _sidechain_goal(self, now=None):
         """Alvo instantâneo do sidechain (transiente + loops)."""
         now = time.monotonic() if now is None else now
+        if now >= self._sidechain_until:
+            self._sidechain_source = None
         goal = self._sidechain_target \
             if now < self._sidechain_until else 1.0
         if self._loop_voices:
@@ -7693,12 +7797,18 @@ class SoundBank:
         self._apply_music_volume()
         for entry in list(self._positional_engines.values()):
             self._apply_positional_volume(entry)
+        # Cama de efeitos (vento/whoosh/turbo/drift) também abre
+        # espaço: sem isto o beep nascia com motor abaixado mas o
+        # vento no nível cheio cortando o topo dele (Juan).
+        self._apply_effect_volumes()
 
-    def _trigger_sidechain(self, target, duration):
+    def _trigger_sidechain(self, target, duration, source=None):
         with self._bus_lock:
-            return self._trigger_sidechain_locked(target, duration)
+            return self._trigger_sidechain_locked(
+                target, duration, source=source)
 
-    def _trigger_sidechain_locked(self, target, duration):
+    def _trigger_sidechain_locked(self, target, duration,
+                                  source=None):
         """Abre o sidechain e agenda os passos da rampa.
 
         Pré-duck síncrono: quem chama (``play``) dispara o
@@ -7719,6 +7829,7 @@ class SoundBank:
         if now >= self._sidechain_until \
                 or target < self._sidechain_target:
             self._sidechain_target = target
+            self._sidechain_source = source
         self._sidechain_until = max(
             self._sidechain_until, now + duration)
         goal = self._sidechain_goal(now)
@@ -7769,9 +7880,9 @@ class SoundBank:
         self._sidechain_timer = timer
         timer.start()
 
-    def _trigger_guidance_duck(self):
+    def _trigger_guidance_duck(self, source=None):
         target, duration = _SIDECHAIN_GUIDANCE
-        self._trigger_sidechain(target, duration)
+        self._trigger_sidechain(target, duration, source=source)
 
     def _trigger_priority_duck(self, name):
         """Sidechain pela classe do evento que vai tocar.
@@ -7784,7 +7895,7 @@ class SoundBank:
         """
         if name in _CRITICAL_SOUNDS:
             target, duration = _SIDECHAIN_CRITICAL
-            self._trigger_sidechain(target, duration)
+            self._trigger_sidechain(target, duration, source=name)
         elif name == "curve_hold":
             # Pulso contínuo a cada 0,70 s: sidechain de
             # orientação cheio (0,48) bombearia a cama a curva
@@ -7794,15 +7905,15 @@ class SoundBank:
             # respira pelo fundo -- quem abre espaço de verdade
             # é correção/freio/ping, e essa diferença de cama
             # também separa ordem de referência.
-            self._trigger_sidechain(0.85, 0.18)
+            self._trigger_sidechain(0.70, 0.22, source=name)
         elif name == "edge_rumble":
             # Zebra repetida na faixa da borda: sidechain bem
             # leve, como o pulso de permanência -- referência
             # contínua não bombeia a cama; quem abre espaço é
             # correção/freio/fora-da-pista.
-            self._trigger_sidechain(0.88, 0.15)
+            self._trigger_sidechain(0.88, 0.15, source=name)
         elif name in _GUIDANCE_SOUNDS:
-            self._trigger_guidance_duck()
+            self._trigger_guidance_duck(source=name)
         elif name in ("item_used", "item_box", "turbo",
                       "shield", "oil", "opponent_pass", "casco",
                       "recuperacao", "raio", "drift_boost"):
@@ -7810,10 +7921,10 @@ class SoundBank:
             # enterrava sob o motor com o sidechain secundário
             # genérico (0,66) -- passagem é aviso espacial.
             target, duration = _SIDECHAIN_ACTION
-            self._trigger_sidechain(target, duration)
+            self._trigger_sidechain(target, duration, source=name)
         elif name in _SECONDARY_SOUNDS:
             target, duration = _SIDECHAIN_SECONDARY
-            self._trigger_sidechain(target, duration)
+            self._trigger_sidechain(target, duration, source=name)
 
     def _bus_voice_count(self):
         with self._bus_lock:
@@ -7965,7 +8076,23 @@ class SoundBank:
         if budget:
             compensation = max(
                 compensation, self._compensation(name, voices))
-        level = (self._volume * self._effect_duck_factor
+        duck = self._effect_duck_factor
+        if name in _GUIDANCE_SOUNDS and self._duck_level < 1.0:
+            # Sob a fala a orientação não cai a ~0,55: beep é o
+            # canal de direção do jogador cego e precisa continuar
+            # existindo enquanto a voz anuncia a curva.
+            duck = max(duck, 0.75)
+        bed = 1.0
+        source = getattr(self, "_sidechain_source", None)
+        if name in _BED_EFFECTS and name != source and (
+                source in _GUIDANCE_SOUNDS
+                or source in _CRITICAL_SOUNDS) and \
+                time.monotonic() < getattr(
+                    self, "_sidechain_until", 0.0):
+            bed = _clamp(
+                (self._sidechain_factor() - 0.30) / 0.70,
+                0.35, 1.0)
+        level = (self._volume * duck * bed
                  * _clamp(float(volume), 0.0, 1.0) * compensation)
         gain_l, gain_r = _pan_gains(pan)
         return _cap_channel_levels(level * gain_l, level * gain_r)
@@ -8595,6 +8722,9 @@ class SoundBank:
                 "fade_gen": 0,
             }
             self._positional_engines[key] = entry
+        signature = _OPPONENT_SIGNATURES[
+            entry["channel_index"] % len(_OPPONENT_SIGNATURES)]
+        entry["signature_pitch"], entry["signature_shelf"] = signature
         entry["pan"], entry["gain"] = pan, gain
         try:
             entry["rel_distance"] = float(rel_distance)
@@ -8604,6 +8734,7 @@ class SoundBank:
             entry["behind"] = False
         if not self.available:
             entry["ratio"] = ratio  # estado lógico, mesmo sem áudio
+            entry["signature_ratio"] = ratio * entry["signature_pitch"]
             return True
         now = time.monotonic()
         try:
@@ -8612,8 +8743,10 @@ class SoundBank:
             # Pan/volume no canal: barato, pode ir a cada quadro.
             self._apply_positional_volume(entry)
             entry["ratio"] = ratio
+            entry["signature_ratio"] = ratio * entry["signature_pitch"]
             base_key = _engine_key_for(
-                ratio, vehicle=_normalize_engine_vehicle(vehicle))
+                entry["signature_ratio"],
+                vehicle=_normalize_engine_vehicle(vehicle))
             distance = abs(float(rel_distance)) \
                 if isinstance(rel_distance, (int, float)) else 0.0
             entry["distance"] = distance
@@ -8666,6 +8799,16 @@ class SoundBank:
                 engine_key = near_key
             if pcm is None:
                 return True  # motor ausente: oponente mudo, sem erro
+            signature_key = (engine_key, entry["channel_index"])
+            signed_pcm, found = self._lru_get(
+                self._opponent_signature_pcm_cache, signature_key)
+            if not found or not signed_pcm:
+                signed_pcm = _signature_shelf_pcm(
+                    pcm, entry["signature_shelf"])
+                self._lru_put(
+                    self._opponent_signature_pcm_cache,
+                    signature_key, signed_pcm, 128)
+            pcm = signed_pcm
             frames = len(pcm) // 4
             offset = self._engine_phase_offset(
                 entry.get("started_at", 0.0) if channel_busy else 0.0,
@@ -8773,7 +8916,7 @@ class SoundBank:
         # para o mais perto -- três motores somados não viram
         # parede acima do jogador, sem enterrar o de trás longe
         # (que costuma ser o 3º posto) sob a música.
-        share = 1.0 / math.sqrt(1.0 + 0.12 * rank)
+        share = 1.0 / math.sqrt(1.0 + 0.25 * rank)
         ratio = entry.get("ratio")
         speed_factor = 1.0 if ratio is None else \
             0.72 + 0.28 * min(1.0, abs(float(ratio)))
@@ -8791,7 +8934,7 @@ class SoundBank:
         # escuro do oponente faz o resto da separacao. -- era o "carro dos outros
         # mais alto que o meu" do teste do Juan.
         return _cap_channel_levels(level * gain_l, level * gain_r,
-                                   cap=0.46)
+                                   cap=0.42)
 
     def _positional_levels(self, entry):
         """Níveis L/R do motor posicional (sem o fator de fade)."""

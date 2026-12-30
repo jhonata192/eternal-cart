@@ -1618,6 +1618,8 @@ class Game:
         # completa (tempo dentro dela e último sinal de saída).
         self._curve_hold_last = 0.0
         self._curve_hold_side = 0
+        self._last_guidance_beep_last = -1e9
+        self._curve_announce_not_before = 0.0
         self._in_curve_since = None
         self._curve_end_last = 0.0
         self._offroad_beep_last = 0.0
@@ -3408,6 +3410,42 @@ class Game:
             offset += 10.0
         return None, 0.0
 
+    def _curve_hold_due(self, cue, now):
+        """Pulso de permanência vencido nesta curva (Juan 2).
+
+        Ritmo de 0,70 s, troca de lado antecipa com piso de
+        0,29 s e nenhum pulso nasce colado em outro bip de
+        orientação. Correção/anúncio não apagam mais o relógio:
+        em curva encadeada o pulso continua existindo.
+        """
+        current = cue.get("current_curve")
+        if not isinstance(current, (int, float)) or current == 0:
+            current = cue.get("curve") or 0.0
+        if not current:
+            return False
+        side = 1 if current > 0 else -1
+        since_hold = now - getattr(self, "_curve_hold_last", 0.0)
+        hold_side = getattr(self, "_curve_hold_side", 0)
+        due = since_hold >= 0.69 or (
+            hold_side and side != hold_side and since_hold >= 0.29)
+        separated = now - getattr(
+            self, "_last_guidance_beep_last", -1e9) >= 0.29
+        return bool(due and separated)
+
+    def _play_curve_hold(self, cue, now):
+        current = cue.get("current_curve")
+        if not isinstance(current, (int, float)) or current == 0:
+            current = cue.get("curve") or 0.0
+        side = 1 if current > 0 else -1
+        strength = max(0.0, min(1.0, abs(float(current))))
+        self._curve_hold_last = now
+        self._curve_hold_side = side
+        self._last_guidance_beep_last = now
+        self.play(
+            "curve_hold",
+            pan=side * (0.45 + 0.45 * strength),
+            volume=0.50 + 0.30 * strength)
+
     def _update_guidance_audio(self, view, now):
         """Orientação contínua: curva por proximidade e fora da pista.
 
@@ -3503,16 +3541,17 @@ class Game:
         # seria falsa, mas o pluck de "curva completa" não é.
         if in_curve and not self._was_in_curve:
             self._in_curve_since = now
-            # Entrada na curva: o primeiro pulso contínuo sai já
-            # no próximo bloco (sinal de entrada, sem esperar
-            # 0,70 s), salvo correção/anúncio no mesmo quadro.
-            self._curve_hold_last = 0.0
+            # Entrada na curva: sem correção/anúncio pendentes o
+            # primeiro pulso sai já; com bip pendente, o pulso
+            # entra no ritmo de 0,70 s sem dobrar com ele.
+            self._curve_hold_last = 0.0 \
+                if cue.get("beep_interval") is None else now
         if self._was_in_curve and not in_curve:
             since = getattr(self, "_in_curve_since", None)
             self._in_curve_since = None
-            if since is not None and now - since >= 0.8 \
+            if since is not None and now - since >= 0.5 \
                     and now - getattr(self, "_curve_end_last",
-                                      0.0) >= 0.8:
+                                      0.0) >= 0.5:
                 self._curve_end_last = now
                 self.play("curve_end", volume=1.0)
                 if not cue.get("guidance_announcing") \
@@ -3523,43 +3562,10 @@ class Game:
         self._was_in_curve = in_curve
         interval = cue.get("beep_interval")
         if interval is None or offroad:
-            # Sem correção nem anúncio pendentes: dentro da curva
-            # o pulso contínuo direcional marca o sentido dela
-            # (Etapa 5B). Fora da pista quem manda é o som de
-            # fora-da-pista; parado na curva, silêncio.
             if in_curve and not offroad \
-                    and (view.get("speed") or 0.0) > 3.0:
-                current = cue.get("current_curve")
-                if not isinstance(current, (int, float)) \
-                        or current == 0:
-                    current = cue.get("curve") or 0.0
-                side = 1 if current > 0 else -1
-                strength = max(0.0, min(1.0, abs(float(current))))
-                hold_side = getattr(self, "_curve_hold_side", 0)
-                since_hold = now - getattr(
-                    self, "_curve_hold_last", 0.0)
-                # Ritmo de 0,70 s: fora da faixa da correção
-                # (0,34-0,55 s) -- a 0,45 s o pulso de fundo
-                # tinha o mesmo ritmo da ordem e os dois se
-                # confundiam (re-julgamento da 5B); e são ~40%
-                # menos pulsos por volta (fadiga/bombeamento).
-                # Troca de lado (curva em S) antecipa o pulso,
-                # mas NUNCA fura a precedência: correção/anúncio
-                # reiniciam _curve_hold_last, e o atalho exige
-                # 0,30 s desde o último bip -- sem isso o pulso
-                # dobrava com a correção no quadro seguinte.
-                if since_hold >= 0.69 \
-                        or (hold_side and side != hold_side
-                            and since_hold >= 0.29):
-                    self._curve_hold_last = now
-                    self._curve_hold_side = side
-                    # Volume abaixo do pedido da correção: o
-                    # pulso é fundo de referência, a ordem é
-                    # quem soa acima (ver alvo/piso no audio.py).
-                    self.play(
-                        "curve_hold",
-                        pan=side * (0.45 + 0.45 * strength),
-                        volume=0.50 + 0.30 * strength)
+                    and (view.get("speed") or 0.0) > 3.0 \
+                    and self._curve_hold_due(cue, now):
+                self._play_curve_hold(cue, now)
             return
         # Lado/magnitude/proximidade da orientação; magnitude agora
         # é urgência da correção (não força da curva). A codificação
@@ -3570,8 +3576,28 @@ class Game:
         if side not in (-1, 1):
             strength = cue.get("curve") or 0.0
             side = 1 if strength > 0 else -1
-        if now - self._curve_beep_last < interval \
-                and side == self._curve_beep_side:
+        correction_due = not (
+            now - self._curve_beep_last < interval
+            and side == self._curve_beep_side)
+        if cue.get("guidance_announcing") and now < getattr(
+                self, "_curve_announce_not_before", 0.0):
+            correction_due = False
+        hold_due = bool(
+            in_curve and not offroad
+            and (view.get("speed") or 0.0) > 3.0
+            and self._curve_hold_due(cue, now))
+        if hold_due and cue.get("guidance_announcing"):
+            # Curva encadeada: o pulso da curva atual não some
+            # atrás do anúncio da próxima. O anúncio (prepare-se,
+            # não ordem) volta 0,30 s depois, sem dobrar os bipes.
+            self._play_curve_hold(cue, now)
+            self._curve_announce_not_before = now + 0.30
+            self._curve_beep_side = side
+            return
+        if hold_due and not correction_due:
+            self._play_curve_hold(cue, now)
+            return
+        if not correction_due:
             return
         self._curve_beep_last = now
         self._curve_beep_side = side
@@ -3591,10 +3617,14 @@ class Game:
                   else "curve", pan=pan,
                   volume=(0.45 + 0.55 * magnitude)
                   * max(0.0, min(1.0, float(proximity))))
-        # Correção/anúncio têm precedência sobre o pulso contínuo:
-        # o próximo pulso só no ritmo dele (0,70 s; troca de lado
-        # antecipa no máximo para 0,30 s), sem bip dobrado.
-        self._curve_hold_last = now
+        self._last_guidance_beep_last = now
+        if hold_due:
+            # Correção urgente e pulso vencido no mesmo quadro:
+            # os dois existem (2,6 kHz da ordem, 2,1 kHz da
+            # permanência, lados próprios). Antes a correção
+            # reiniciava o relógio e, repetindo, apagava o pulso
+            # a curva inteira -- o "beep não acontece" do Juan.
+            self._play_curve_hold(cue, now)
 
     def _online_difficulty(self):
         """Dificuldade da sala online (para a orientação por bipes).
@@ -3967,12 +3997,12 @@ class Game:
 
         # --- vácuo: vento repetindo e subindo até o impulso ---
         if view.get("slipstream"):
-            if now - getattr(self, "_slip_wind_last", 0.0) >= 0.9:
+            if now - getattr(self, "_slip_wind_last", 0.0) >= 1.2:
                 self._slip_wind_last = now
                 rise = min(1.0, float(view.get("slipstream_time")
                                       or 0.0) / 2.0)
                 self.play_positional("slipstream", 10.0, 0.0,
-                                     volume=0.55 + 0.45 * rise)
+                                     volume=0.35 + 0.30 * rise)
         # --- drift: cue periódico de carga + falha ao segurar ---
         if view.get("drifting"):
             if now - getattr(self, "_drift_cue_last", 0.0) >= 0.45:
@@ -5363,6 +5393,8 @@ class Game:
         self._was_in_curve = False
         self._curve_hold_last = 0.0
         self._curve_hold_side = 0
+        self._last_guidance_beep_last = -1e9
+        self._curve_announce_not_before = 0.0
         self._in_curve_since = None
         self._curve_end_last = 0.0
         self._was_offroad = False
@@ -5896,7 +5928,7 @@ class Game:
                 # ~0,55 e subia -- vento não-monotônico
                 # (0,517 -> 0,389 -> 0,494 medido pelo juiz).
                 self.play_positional("slipstream", 10.0, 0.0,
-                                     volume=0.55)
+                                     volume=0.35)
                 name = _safe_name(data.get("name"), "") or None
                 self.speak_throttled(
                     "slipstream",

@@ -737,7 +737,7 @@ class EdgeRumbleBankTest(unittest.TestCase):
     def test_sidechain_light_reference_not_order(self):
         bank = _headless_bank()
         ducks = []
-        bank._trigger_sidechain = lambda target, duration: \
+        bank._trigger_sidechain = lambda target, duration, source=None: \
             ducks.append((target, duration))
         bank._trigger_priority_duck("edge_rumble")
         bank._trigger_priority_duck("curve")
