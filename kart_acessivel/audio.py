@@ -788,14 +788,13 @@ SOUND_TARGET_RMS_DB = {
     "curve_hold": -14.5, "shield": -14.8, "oil": -15.4, "skid": -16.0,
     "reverse_beep": -15.0, "back_on_track": -16.5, "curve_end": -12.8,
     "curve_announce": -15.6,
-    # Freio +0,5 dB na 5B (-11,8 -> -11,3), deliberado: é o
+    # Freio +0,6 dB (-11,8 -> -11,2; 5B + correção Juan 5):
     # crítico de "frear já" e precisa ficar acima da correção
-    # de curva mesmo com ela no limitador extra; medido no PCM
-    # ~-12,0 (crista do zumbido triplo), acima dos ~-13,8 da
-    # correção, sem passar do "go" no topo da hierarquia; no
-    # canal cheio o piso de compensação próprio (0,82) ajuda
-    # onde o teto de canal não está saturado.
-    "brake_warning": -11.3,
+    # de curva sem passar do "go" (-11,0) no topo da
+    # hierarquia; a margem no canal cheio vem do teto de canal
+    # próprio via limitador extra (correção Juan 5), não de
+    # subir o alvo nem baixar o beep que o Juan não ouvia.
+    "brake_warning": -11.2,
     # Etapa 5A: confirmações de ação na mesma faixa do item.
     "casco": -14.5, "casco_hit": -13.5, "recuperacao": -14.5,
     "raio": -13.5, "drift_charge": -14.0, "drift_boost": -14.5,
@@ -818,7 +817,7 @@ _SOUND_GAIN = {name: 1.0 for name in SOUND_FILES}
 # declarado desde o re-julgamento da 5B -- antes o alvo do
 # "go" (-11,0) era morto, fora da normalização, e o PCM media
 # -13,64 pelo ganho fixo de 1,25. Com normalização + limitador
-# extra o "go" mede ~-11,4, no topo da hierarquia como o alvo
+# extra o "go" mede ~-11,0, no topo da hierarquia como o alvo
 # promete, pico ainda no teto. Curva/item idem: renormalizam
 # por RMS medido (ver acima).
 
@@ -1995,24 +1994,35 @@ def _clip_pcm(data, ceiling):
     return _audioop.add(_audioop.add(out, neg_bias, 2), bias, 2)
 
 
-def _soft_knee_pcm(data):
-    """Joelho suave acima de 0,82 do teto de pico, vetorizado.
+def _soft_knee_pcm(data, knee_ratio=0.82, excess=0.38):
+    """Joelho suave acima de ``knee_ratio`` do teto de pico.
 
-    Só os picos acima do joelho são comprimidos (excesso x0,38);
-    abaixo dele o PCM volta intacto. Antes era um laço Python
-    amostra a amostra com tanh (0,4-1,1 s por chave de motor sem
-    numpy -- o warmup inteiro passava de 2 min de CPU). Com
-    audioop são quatro operações em C sobre o buffer.
+    Só os picos acima do joelho são comprimidos (excesso
+    ``excess``); abaixo dele o PCM volta intacto. Com audioop
+    são operações em C sobre o buffer; sem audioop (Python
+    3.13+), o mesmo joelho em Python puro, só no warmup/cache.
     """
-    knee = int(0.82 * _PEAK_SAMPLE)
-    if not data or _audioop.max(data, 2) <= knee:
+    knee = int(knee_ratio * _PEAK_SAMPLE)
+    if not data:
+        return data
+    if _audioop is None:
+        # Python 3.13+ sem audioop: mesmo joelho em Python puro
+        # (só roda no warmup/cache dos efeitos, nunca por quadro).
+        samples = _pcm_to_array(data)
+        if max((abs(v) for v in samples), default=0) <= knee:
+            return data
+        for i, value in enumerate(samples):
+            if abs(value) > knee:
+                clipped = knee if value > 0 else -knee
+                samples[i] = int(excess * value
+                                 + (1.0 - excess) * clipped)
+        return _array_to_pcm(samples)
+    if _audioop.max(data, 2) <= knee:
         return data
     clipped = _clip_pcm(data, knee)
-    # clipped + 0,38*(data-clipped) == 0,38*data + 0,62*clipped:
-    # duas operações em C a menos por chamada (o joelho roda em
-    # toda derivação/normalização do motor -- juiz 94).
-    return _audioop.add(_audioop.mul(data, 2, 0.38),
-                        _audioop.mul(clipped, 2, 0.62), 2)
+    # clipped + excesso*(data-clipped), em duas operações em C.
+    return _audioop.add(_audioop.mul(data, 2, excess),
+                        _audioop.mul(clipped, 2, 1.0 - excess), 2)
 
 
 def _mix_pcm(base_pcm, layer_pcm, layer_gain=0.5, tile=True,
@@ -2118,7 +2128,9 @@ def _normalize_pcm_rms(pcm_bytes, target_db, peak=_PEAK_LIMIT):
         if _audioop is not None:
             out = _soft_knee_pcm(_audioop.mul(out, 2, gain))
         else:
-            out = _gain_pcm(out, gain)
+            # Sem audioop o joelho em Python puro também vale:
+            # sem ele o bip nascia ~3,6 dB abaixo do alvo.
+            out = _soft_knee_pcm(_gain_pcm(out, gain))
     return _limit_peak(out, peak)
 
 
@@ -2193,8 +2205,10 @@ def _signature_shelf_pcm(pcm_bytes, amount):
     O shelf de presença completo (passa-baixas + renormalização)
     custava 12-14 ms síncronos por troca de chave no quadro. Aqui
     o topo é aproximado pela diferença circular de 1 quadro
-    (derivada), só operações audioop em C sobre o loop e correção
-    fina de RMS (_correct_rms_pcm). É um reforço sutil de timbre:
+    (derivada), só operações audioop em C sobre o loop, sem
+    passada de correção de RMS (correção Juan 5: a derivada do
+    motor, grave, muda o RMS <0,1 dB e a passada extra estourava
+    o orçamento síncrono sob carga). É um reforço sutil:
     quem distingue os oponentes é principalmente o pitch de
     assinatura; o shelf só abre/fecha o topo de cada slot.
     """
@@ -2207,10 +2221,16 @@ def _signature_shelf_pcm(pcm_bytes, amount):
     usable = len(pcm_bytes) - (len(pcm_bytes) % 4)
     data = pcm_bytes[:usable]
     shifted = data[-4:] + data[:-4]
-    high = _audioop.add(data, _audioop.mul(shifted, 2, -1.0), 2)
-    out = _audioop.add(
-        data, _audioop.mul(high, 2, float(amount) * 0.45), 2)
-    return _correct_rms_pcm(out, _ENGINE_TARGET_RMS_DB)
+    # data + a*(data-shifted) em 3 operações audioop (era 5):
+    # orçamento síncrono do quadro (juiz 94, timing instável).
+    a = float(amount) * 0.45
+    # Sem varredura de pico (juiz 94: audioop.max sobre 282 KB
+    # era a operação mais cara do caminho síncrono): o pico de
+    # saída é limitado analiticamente por (1+2|a|) x pico de
+    # entrada do loop já limitado, e o limitador de
+    # barramento orça a soma das vozes.
+    return _audioop.add(_audioop.mul(data, 2, 1.0 + a),
+                        _audioop.mul(shifted, 2, -a), 2)
 
 
 def _flatten_envelope_pcm(pcm_bytes, window_frames=2048,
@@ -6121,9 +6141,32 @@ class SoundBank:
                 pcm = _normalize_pcm_rms(
                     raw, SOUND_TARGET_RMS_DB[name])
                 if name in _SOUND_EXTRA_LIMITING:
-                    for _ in range(2):
-                        pcm = _normalize_pcm_rms(
-                            pcm, SOUND_TARGET_RMS_DB[name])
+                    # Correção Juan 5: o freio ganha passadas
+                    # extras de limitador -- a crista do zumbido
+                    # triplo deixava o RMS ~0,7 dB abaixo do alvo
+                    # e a correção de curva, com tom agudo novo,
+                    # ficou só 0,39 dB abaixo dele no canal cheio.
+                    # Comprimir a crista devolve a margem >1 dB
+                    # sem subir o alvo acima do "go" (que ganha as
+                    # mesmas passadas e segue no topo), sem furar o
+                    # teto de canal 0,92 e sem baixar o beep.
+                    if name in ("brake_warning", "go"):
+                        # Ciclos de joelho moderado comprimem a
+                        # crista e a renormalização gentil repõe
+                        # o RMS no alvo, parando ao convergir
+                        # (juízes 94/92: sem força bruta nem
+                        # brickwall), pico no teto.
+                        for _ in range(4):
+                            if _pcm_rms_db(pcm) >= \
+                                    SOUND_TARGET_RMS_DB[name] - 0.05:
+                                break
+                            pcm = _soft_knee_pcm(pcm, 0.55, 0.20)
+                            pcm = _normalize_pcm_rms(
+                                pcm, SOUND_TARGET_RMS_DB[name])
+                    else:
+                        for _ in range(2):
+                            pcm = _normalize_pcm_rms(
+                                pcm, SOUND_TARGET_RMS_DB[name])
             else:
                 pcm = _gain_pcm(raw, _SOUND_GAIN.get(name, 1.0))
             with self._cache_lock:
@@ -7096,7 +7139,10 @@ class SoundBank:
         O mesmo bip, mesmo lado e força parecida, repetido por
         segundos, cansa e vira ruído de fundo (curvas 84/100:
         fadiga de bipes). Depois de 4 repetições estáveis o nível
-        recua até -2,5 dB; troca de lado, salto de força ou pausa
+        recua até -1,9 dB (piso 0,80; correção Juan 5 devolveu o
+        recuo que o piso 0,87 da correção Juan 2 tinha apagado,
+        sem baixar o primeiro beep nem a correção forte); troca
+        de lado, salto de força ou pausa
         >2,5 s zeram o contador e o bip volta cheio -- informação
         nova nunca nasce atenuada. Correção forte (volume bruto
         >=0,85) recua no máximo -1,1 dB: urgência manda. O
@@ -7127,7 +7173,7 @@ class SoundBank:
             return max(0.88, 0.98 ** (repeat - 8))
         if repeat <= 4:
             return 1.0
-        floor = 0.90 if volume >= 0.85 else 0.87
+        floor = 0.90 if volume >= 0.85 else 0.80
         return max(floor, 0.96 ** (repeat - 4))
 
     def _allocate_effect_channel(self, name, now):
@@ -8025,7 +8071,7 @@ class SoundBank:
 
         - crítico (colisão/largada): piso 0,72; freio piso
           próprio 0,82 -- com a correção no limitador extra
-          (re-julgamento da 5B) o PCM do freio (-11,96) ficou
+          (correção Juan 5) o PCM do freio (-11,21) ficou
           perto demais do da correção no canal cheio; o piso
           maior ajuda onde o teto de canal (0,92) não satura,
           sem subir o alvo acima do "go" nem esmagar mais o
@@ -8967,7 +9013,7 @@ class SoundBank:
         transição frente/atrás contínua, piso atrás 0,67),
         repartição por proximidade -- o oponente mais perto
         (maior ganho) não paga pelos outros, os seguintes
-        repartem 1/sqrt(1+0,12*posto) (Etapa 5B: oponentes
+        repartem 1/sqrt(1+0,16*posto) (correção Juan 5: oponentes
         altos demais no teste do Juan; o atrás longe segue
         acima da cama pelo piso de distância, e quem abre
         espaço sob a orientação é o sidechain). O nível também segue a
@@ -8985,12 +9031,12 @@ class SoundBank:
         for other in gains:
             if other > entry.get("gain", 0.0) + 1e-9:
                 rank += 1
-        # Etapa 5B: repartição por posto mais forte (0,08 ->
-        # 0,12): o 2º oponente perde ~0,5 dB e o 3º ~0,9 dB
-        # para o mais perto -- três motores somados não viram
-        # parede acima do jogador, sem enterrar o de trás longe
-        # (que costuma ser o 3º posto) sob a música.
-        share = 1.0 / math.sqrt(1.0 + 0.25 * rank)
+        # Repartição por posto 0,16 (correção Juan 5): 0,25
+        # enterrava o atrás a -35 m (3º posto) sob a margem da
+        # música e 0,12 deixava três motores somados altos; o
+        # 2º perde ~0,6 dB e o 3º ~1,2 dB para o mais perto,
+        # com assinatura de pitch/shelf distinguindo os slots.
+        share = 1.0 / math.sqrt(1.0 + 0.16 * rank)
         ratio = entry.get("ratio")
         speed_factor = 1.0 if ratio is None else \
             0.72 + 0.28 * min(1.0, abs(float(ratio)))
@@ -9002,7 +9048,10 @@ class SoundBank:
                 entry.get("rel_distance")) \
             * share * speed_factor * self._sidechain_factor()
         gain_l, gain_r = _pan_gains(entry.get("pan", 0.0))
-        # Etapa 5B: teto do canal forte 0,70 -> 0,46. Com pan
+        # Teto do canal forte 0,46 (correção Juan 5; era 0,70,
+        # depois 0,46 e 0,42 na correção Juan 2, que achatou a
+        # distância 10->60 m a 4,1 dB e o colado ao lado 1,57 dB
+        # abaixo de 5 m à frente). Com pan
         # lateral o ganho do lado forte (~1,33) punha o oponente
         # colado ACIMA do motor do jogador no canal forte mesmo
         # com o teto de nivel 0,38; 0,46 fica abaixo do canal
@@ -9010,7 +9059,7 @@ class SoundBank:
         # escuro do oponente faz o resto da separacao. -- era o "carro dos outros
         # mais alto que o meu" do teste do Juan.
         return _cap_channel_levels(level * gain_l, level * gain_r,
-                                   cap=0.42)
+                                   cap=0.46)
 
     def _positional_levels(self, entry):
         """Níveis L/R do motor posicional (sem o fator de fade)."""

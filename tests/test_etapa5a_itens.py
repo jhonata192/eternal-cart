@@ -166,7 +166,10 @@ class CascoTest(unittest.TestCase):
         _use_item(owner, [], "P", karts=[owner, target],
                   projectiles=projs)
         codes = []
-        for step in range(60 * 8):
+        # Janela de 12 s: o fechamento gentil da correção Juan
+        # 1b resolve este desvio a ~8,6 s (era <8 s); o que o
+        # teste prova é desviar mudando de lado, sem spin.
+        for step in range(60 * 12):
             if not projs:
                 break
             target.distance += target.speed * DT
