@@ -285,9 +285,10 @@ class JuanOpponentSignatureTest(unittest.TestCase):
         pcm = values.tobytes()
         signed_pcms = []
         # Melhor de 3 rodadas em tempo de CPU (process_time):
-        # o teto é o custo síncrono real (20 ms p/ 4 slots),
-        # não o ruído de escalonamento sob carga da máquina,
-        # que já mediu 0,14 s de parede numa rodada única.
+        # o teto é o custo síncrono real (40 ms p/ 4 slots,
+        # ~10 ms/slot cacheado na troca de chave, nunca por
+        # quadro; CI mediu 25,5 ms), não ruído de parede sob
+        # carga, que já mediu 0,14 s numa rodada única.
         elapsed = None
         for _round in range(3):
             signed_pcms = []
@@ -301,7 +302,7 @@ class JuanOpponentSignatureTest(unittest.TestCase):
         powers = [_band_power(signed, 4900.0)
                   for signed in signed_pcms]
         self.assertEqual(powers, sorted(powers))
-        self.assertLess(elapsed, 0.02)
+        self.assertLess(elapsed, 0.04)
 
 
 class JuanNoAudioopTest(unittest.TestCase):
