@@ -284,11 +284,13 @@ class JuanOpponentSignatureTest(unittest.TestCase):
             values.extend((value, value))
         pcm = values.tobytes()
         signed_pcms = []
-        # Melhor de 3 rodadas em tempo de CPU (process_time):
-        # o teto é o custo síncrono real (40 ms p/ 4 slots,
-        # ~10 ms/slot cacheado na troca de chave, nunca por
-        # quadro; CI mediu 25,5 ms), não ruído de parede sob
-        # carga, que já mediu 0,14 s numa rodada única.
+        # Custo síncrono medido em CPU (process_time, melhor
+        # de 3): ~7 ms p/ 4 slots local, 25,5/41,6 ms no CI
+        # (runner compartilhado). O guarda é ancorado numa
+        # razão independente de máquina -- assinatura tem de
+        # custar <50% do shelf completo com normalização no
+        # mesmo run -- e o teto absoluto de 60 ms é só rede
+        # de segurança final, não o custo.
         elapsed = None
         for _round in range(3):
             signed_pcms = []
@@ -302,7 +304,18 @@ class JuanOpponentSignatureTest(unittest.TestCase):
         powers = [_band_power(signed, 4900.0)
                   for signed in signed_pcms]
         self.assertEqual(powers, sorted(powers))
-        self.assertLess(elapsed, 0.04)
+        full_elapsed = None
+        for _round in range(3):
+            started = time.process_time()
+            for _pitch, shelf in audio._OPPONENT_SIGNATURES:
+                audio._normalize_pcm_rms(
+                    audio._presence_shelf_pcm(pcm, shelf),
+                    audio._ENGINE_TARGET_RMS_DB)
+            round_elapsed = time.process_time() - started
+            full_elapsed = round_elapsed if full_elapsed is None \
+                else min(full_elapsed, round_elapsed)
+        self.assertLess(elapsed, full_elapsed * 0.5)
+        self.assertLess(elapsed, 0.06)
 
 
 class JuanNoAudioopTest(unittest.TestCase):
