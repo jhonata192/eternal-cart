@@ -91,14 +91,13 @@ if (-not $SkipDependencyInstall) {
     Invoke-Checked "Instalando PyInstaller e Pillow (ferramentas de build)" $Python @(
         "-m", "pip", "install", "pyinstaller>=6,<7", "pillow")
 
-    # Voz principal: Prism (prismatoid). Etapa propria: nao pode
-    # quebrar o build, mas tambem nao pode cair junto com os outros
-    # opcionais -- sem ele o pacote perde NVDA/JAWS via Prism.
+    # Prism e requisito do artefato PC: sem ele nao existe voz
+    # acessivel verificavel pelo leitor de tela.
     Write-Host ""
     Write-Host "=== Tentando instalar o Prism (prismatoid, voz principal) ==="
     & $Python -m pip install "prismatoid"
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "prismatoid nao instalado; o jogo sera empacotado sem Prism e usara accessible-output2/pyttsx3/SAPI."
+        throw "Prism (prismatoid) nao foi instalado; build PC cancelado."
     }
     # Voz opcional de reserva: nao pode quebrar o build.
     Write-Host ""
@@ -107,6 +106,11 @@ if (-not $SkipDependencyInstall) {
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Voz de reserva nao instalada; o jogo sera empacotado sem ela e usara os fallbacks do codigo."
     }
+}
+
+& $Python -c "import prism; assert callable(prism.Context)"
+if ($LASTEXITCODE -ne 0) {
+    throw "Prism nao esta importavel no Python de build; build PC cancelado."
 }
 
 # Quais pacotes opcionais estao realmente importaveis agora?
@@ -134,7 +138,7 @@ if ($LASTEXITCODE -eq 0 -and $prismNativeDir -and (Test-Path $prismNativeDir)) {
         $PrismNativeArgs += @("--add-binary", "$($native.FullName);prism/_native")
     }
 } else {
-    Write-Warning "Prism nao encontrado no Python de build; pacote sai sem ele (fallback accessible-output2/pyttsx3/SAPI)."
+    throw "Prism nao encontrado no Python de build; build PC cancelado."
 }
 
 # ---------------------------------------------------------------- icone
@@ -185,6 +189,8 @@ Invoke-Checked "Compilando o jogo com PyInstaller (one-folder, sem console)" $Py
 if (-not (Test-Path (Join-Path $ClientDir "eternal-cart.exe"))) {
     throw "PyInstaller nao gerou eternal-cart.exe em $ClientDir."
 }
+Invoke-Checked "Verificando Prism embutido no cliente" $Python @(
+    "tools/verify_prism_bundle.py", $ClientDir)
 
 # Licencas das bibliotecas embutidas, na pasta licenses do jogo.
 $LicensesDir = Join-Path $ClientDir "licenses"

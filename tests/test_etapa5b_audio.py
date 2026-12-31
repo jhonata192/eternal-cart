@@ -718,7 +718,7 @@ class Rejudgment5BTest(unittest.TestCase):
                 return SoundBank.FIRST_EFFECT_CHANNEL + 4
 
         bank._pygame = type("P", (), {"mixer": FakeMixer})()
-        base = SoundBank.FIRST_EFFECT_CHANNEL
+        base = SoundBank.GUIDANCE_CHANNEL
         # Anuncio velho (68) + pulso novo (64): teto de
         # categoria cheio, correcao (72) chegando corta o
         # pulso (menor prioridade), nao o anuncio mais antigo.

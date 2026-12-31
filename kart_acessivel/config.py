@@ -131,12 +131,12 @@ class Settings:
 
     voice_volume: float = 1.0
     fx_volume: float = 1.0
-    # Issue #4/Juan 29/12: volumes separados, todos cheios por
-    # padrão para não recalibrar a hierarquia já julgada; o
-    # jogador abaixa a categoria que incomoda e fica salvo.
-    # Quem já salvou fx/voice mantém os seus.
+    # Volumes por categoria persistidos e anunciados no menu. A
+    # corrida começa mais baixa para motores e vento não encobrirem
+    # a orientação; o jogador pode ajustar sem afetar efeitos, voz,
+    # orientação ou música.
     guidance_volume: float = 1.0
-    race_volume: float = 1.0
+    race_volume: float = 0.7
     music_volume: float = 1.0
     speech_rate: int = 180
     # Etapa 1: padrao de 2 voltas (corrida rumo a 2-3 min; com 3

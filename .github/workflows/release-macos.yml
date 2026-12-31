@@ -127,28 +127,15 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt "pyinstaller>=6,<7"
 
-      # Voz principal: Prism (prismatoid). Etapa propria, igual ao
-      # Windows: ausencia de wheel macOS arm64 NAO quebra o build,
-      # mas tambem nunca e silenciosa -- vira aviso no log, resumo
-      # do job e nota na release, e o pacote sai com a voz pelo
-      # fallback do codigo para macOS (comando `say` do sistema).
-      # O status sai do import real, nao so do codigo do pip.
-      - name: Tentar instalar o Prism (prismatoid, voz principal)
+      # Prism e requisito do pacote desktop. Sem wheel/bridge nativa,
+      # este job precisa falhar em vez de publicar um app sem Prism.
+      - name: Instalar Prism (prismatoid, obrigatório)
         id: prism
         run: |
-          if python -m pip install prismatoid; then
-            echo "pip install prismatoid terminou bem; conferindo o import."
-          else
-            echo "::warning::pip install prismatoid falhou no macOS arm64; o pacote pode sair sem Prism (voz pelo fallback 'say')."
-          fi
-          if python -c "import prism; assert callable(prism.Context)"; then
-            echo "status=embutido" >> "$GITHUB_OUTPUT"
-            echo "Prism importavel: sera embutido no .app." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "status=ausente" >> "$GITHUB_OUTPUT"
-            echo "::warning::prismatoid nao importavel no macOS arm64: pacote SEM Prism, voz pelo fallback 'say' do sistema (sem promessa de VoiceOver via Prism)."
-            echo "Prism AUSENTE neste build de macOS: voz pelo fallback 'say' do sistema." >> "$GITHUB_STEP_SUMMARY"
-          fi
+          python -m pip install prismatoid
+          python -c "import prism; assert callable(prism.Context)"
+          echo "status=embutido" >> "$GITHUB_OUTPUT"
+          echo "Prism importavel; build vai validar a ponte nativa no app." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Conferir a sintaxe do script de macOS (bash -n)
         run: bash -n packaging/build_macos.sh
@@ -266,7 +253,7 @@ jobs:
 
           macOS: assinatura ad-hoc, sem notarizacao (sem conta paga de desenvolvedor Apple). Na primeira abertura o Gatekeeper pode bloquear: clique com o botao direito (ou Control+clique) no app e escolha Abrir; se essa opcao nao aparecer, va em Ajustes do Sistema > Privacidade e Seguranca > Abrir Mesmo Assim. O mesmo cuidado pode valer para o servidor no Terminal.
           """
-          sec += "Voz no macOS: Prism (prismatoid) embutido neste build; a integracao com o VoiceOver ainda nao foi testada num Mac real, e o fallback e a voz do sistema (comando say).\n" if prism=="embutido" else "Voz no macOS: Prism NAO embutido neste build (prismatoid indisponivel no runner); a fala usa o fallback do sistema (comando say), sem promessa de VoiceOver via Prism.\n"
+          sec += "Voz no macOS: Prism (prismatoid) embutido neste build; a integracao com o VoiceOver ainda nao foi testada num Mac real, e o fallback e a voz do sistema (comando say).\n"
           body=open("/tmp/body.md").read()
           a="<!-- macos-pacotes:inicio -->"; b="<!-- macos-pacotes:fim -->"
           if a in body and b in body:

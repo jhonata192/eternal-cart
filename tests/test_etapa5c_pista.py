@@ -840,7 +840,8 @@ class EdgeRumbleBankTest(unittest.TestCase):
             first: ("edge_rumble", 57),
             first + 1: ("offroad", 60)})
         self.assertEqual(
-            bank._allocate_effect_channel("curve", 200.0), first)
+            bank._allocate_effect_channel("curve", 200.0),
+            SoundBank.GUIDANCE_CHANNEL)
 
 
 class OwnEnginePanTest(unittest.TestCase):

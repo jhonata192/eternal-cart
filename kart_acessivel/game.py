@@ -4099,12 +4099,12 @@ class Game:
 
         # --- vácuo: vento repetindo e subindo até o impulso ---
         if view.get("slipstream"):
-            if now - getattr(self, "_slip_wind_last", 0.0) >= 1.2:
+            if now - getattr(self, "_slip_wind_last", 0.0) >= 1.8:
                 self._slip_wind_last = now
                 rise = min(1.0, float(view.get("slipstream_time")
                                       or 0.0) / 2.0)
                 self.play_positional("slipstream", 10.0, 0.0,
-                                     volume=0.35 + 0.30 * rise)
+                                     volume=0.16 + 0.12 * rise)
         # --- drift: cue periódico de carga + falha ao segurar ---
         if view.get("drifting"):
             if now - getattr(self, "_drift_cue_last", 0.0) >= 0.45:
@@ -6097,15 +6097,10 @@ class Game:
                                      4.0, priority="low")
         elif code == "slipstream_start":
             if self.accessibility_on:
-                # Vento perto e audível (antes a 18 m, -9 dB, uma
-                # vez só) + fala normal não-descartável; o vento
-                # repete subindo em _update_positional_audio.
-                # Volume de entrada = primeiro degrau da rampa
-                # repetida (0,55): antes entrava a 1,0, caía para
-                # ~0,55 e subia -- vento não-monotônico
-                # (0,517 -> 0,389 -> 0,494 medido pelo juiz).
+                # Vento discreto e espaçado; a fala identifica o
+                # oponente e o sinal de curva mantém prioridade.
                 self.play_positional("slipstream", 10.0, 0.0,
-                                     volume=0.35)
+                                     volume=0.16)
                 name = _safe_name(data.get("name"), "") or None
                 self.speak_throttled(
                     "slipstream",

@@ -58,7 +58,7 @@ KNOWN_BACKENDS = {
     "pyttsx3", "espeak", "espeak-ng", "spd-say", "say", "powershell",
     "sapi", "nvda", "jaws", "orca", "narrator", "voiceover", "talkback",
     "speech-dispatcher", "speech_dispatcher", "accessible_output2",
-    "system", "command", "tts", "screen_reader", "screen-reader",
+    "system", "command", "tts", "prism", "screen_reader", "screen-reader",
     "leitor_de_tela", "leitor-de-tela",
 }
 
@@ -71,7 +71,8 @@ def make_silent_speech():
     """
     with mock.patch.dict(
         sys.modules,
-        {"pyttsx3": None, "accessible_output2": None, "speechd": None},
+        {"prism": None, "pyttsx3": None,
+         "accessible_output2": None, "speechd": None},
     ), mock.patch("kart_acessivel.audio.shutil.which", return_value=None):
         return Speech(rate=180, volume=0.8)
 

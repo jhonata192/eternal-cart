@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(
@@ -155,6 +156,53 @@ class JuanBeepTriggerTest(unittest.TestCase):
                          [name for name, _ in game.played[2:]])
         game._update_guidance_audio(_view(), 101.01)
         self.assertEqual(game.played[-1][0], "curve_announce")
+
+
+class JuanDedicatedGuidanceChannelTest(unittest.TestCase):
+    def test_guidance_alerts_have_reserved_channels(self):
+        bank = SoundBank.__new__(SoundBank)
+        occupied = set()
+        class FakeChannel:
+            def __init__(self, index):
+                self.index = index
+            def get_busy(self):
+                return self.index in occupied
+        class FakeMixer:
+            @staticmethod
+            def get_num_channels():
+                return 24
+            @staticmethod
+            def Channel(index):
+                return FakeChannel(index)
+        bank._pygame = SimpleNamespace(mixer=FakeMixer)
+        bank._effect_channels = {}
+        self.assertEqual(bank._allocate_effect_channel("curve", 1.0),
+                         SoundBank.GUIDANCE_CHANNEL)
+        occupied.add(SoundBank.GUIDANCE_CHANNEL)
+        bank._effect_channels[SoundBank.GUIDANCE_CHANNEL] = {
+            "name": "curve", "priority": 72, "started": 1.0}
+        self.assertEqual(bank._allocate_effect_channel(
+            "curve_announce", 1.0), SoundBank.GUIDANCE_CHANNEL + 1)
+        self.assertEqual(bank._allocate_effect_channel(
+            "brake_warning", 1.0), SoundBank.BRAKE_WARNING_CHANNEL)
+        self.assertGreaterEqual(bank._allocate_effect_channel(
+            "offroad", 1.0), SoundBank.FIRST_EFFECT_CHANNEL)
+
+    def test_dedicated_guidance_still_uses_peak_limiter(self):
+        bank = SoundBank.__new__(SoundBank)
+        bank._effect_levels_raw = lambda name, volume, pan, voices: (0.4, 0.2)
+        bank._bus_gain_level = 0.1
+        self.assertAlmostEqual(bank._effect_channel_levels("curve", 1, 0)[0],
+                               0.04)
+        self.assertAlmostEqual(bank._effect_channel_levels("curve", 1, 0)[1],
+                               0.02)
+        self.assertAlmostEqual(
+            bank._effect_channel_levels("brake_warning", 1, 0)[0], 0.04)
+        self.assertAlmostEqual(
+            bank._effect_channel_levels("brake_warning", 1, 0)[1], 0.02)
+        levels = bank._effect_channel_levels("menu_move", 1, 0)
+        self.assertAlmostEqual(levels[0], 0.04)
+        self.assertAlmostEqual(levels[1], 0.02)
 
 
 class JuanBeepSpectrumTest(unittest.TestCase):

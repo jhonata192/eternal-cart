@@ -1301,8 +1301,8 @@ class StudioMixTest(unittest.TestCase):
         self.assertGreaterEqual(len(bank2._sound_cache), 3)
 
     def test_voice_stealing_by_priority_and_category_cap(self):
-        bank, channels = self.fake_mixer_bank(num_channels=12)
-        # Pool de efeitos = canais 10-11. Enche com menu_move (fraco).
+        bank, channels = self.fake_mixer_bank(num_channels=15)
+        # Pool de efeitos começa depois dos canais de motor/orientação.
         self.assertTrue(bank.play("menu_move"))
         bank._last_play.clear()
         self.assertTrue(bank.play("menu_move"))
@@ -1365,7 +1365,7 @@ class StudioRejudgmentTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"pygame": None}):
             return SoundBank(volume=1.0)
 
-    def fake_bank(self, num_channels=12):
+    def fake_bank(self, num_channels=16):
         bank = self.make_bank()
         channels = {}
 
@@ -1433,7 +1433,8 @@ class StudioRejudgmentTest(unittest.TestCase):
         self.assertNotEqual(bank._current_race_file, first)
 
     def test_stealing_never_takes_equal_or_higher_priority(self):
-        bank, _channels = self.fake_bank(num_channels=11)
+        bank, _channels = self.fake_bank(
+            num_channels=SoundBank.FIRST_EFFECT_CHANNEL + 1)
         self.assertTrue(bank.play("go"))  # prioridade 100, único canal
         # Colisão (94) NÃO rouba o go: descartada, mas tratada.
         self.assertTrue(bank.play("collision"))
