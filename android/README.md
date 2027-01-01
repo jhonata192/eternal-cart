@@ -116,9 +116,18 @@ headers públicos desde o 3.12). A receita local:
    não abre: `dlopen failed` em `surface.so`).
 
 ```sh
+python3 android/prepare_prism.py     # baixa Prism v0.18.4 com SHA-256 fixo
+python3 android/prepare_prism.py --check
 python3 android/stage_app.py        # monta android/staging/app
 cd android && buildozer android debug
 ```
+
+`prepare_prism.py` é obrigatório antes do Buildozer. Ele baixa o AAR
+Android oficial do Prism e a wheel CPython 3.14 `arm64-v8a` publicada
+no PyPI, verifica os SHA-256 fixados e falha alto se encontrar outra
+arquitetura. O `buildozer.spec` aponta diretamente para a wheel arm64;
+isso impede a seleção da wheel x86_64 que já fez o Prism falhar no
+aparelho. Os artefatos são gerados localmente e não são versionados.
 
 Ambiente relatado funcionando com a receita: p4a v2026.05.09 (fixado
 em `p4a.branch`; a tag tem o `v`, sem ele o clone falha), Buildozer
@@ -151,10 +160,9 @@ python3 android/stage_app.py --check
   gestos, fala Prism, inclinação, logcat): prova final pendente
   até existir build + aparelho; sem isso, nada aqui afirma que o
   jogo roda no Android.
-- Se o p4a não aceitar a wheel Android do prismatoid, a fala cai no
-  fallback limitado/logado e o empacotamento do Prism (arquivo de
-  biblioteca com manifesto mesclado) precisa ser vendorizado antes
-  de release.
+- A aceitação do requisito wheel URL pelo p4a e o merge do manifesto
+  AAR precisam de build Android real; `prepare_prism.py --check`
+  valida os artefatos e a arquitetura antes dessa etapa.
 - Loop SDL do jogo ligado aos módulos (janela, eventos de dedo do
   pygame, densidade real da tela, sensor no loop) entra com o
   primeiro APK; os módulos e contratos já estão testados.
@@ -183,12 +191,15 @@ x86_64 (`EM_X86_64 instead of EM_AARCH64`) e o TTS via
 (`NativeInvocationHandler` nao encontrado na thread de voz).
 
 Correcao: SDK Android oficial do release `ethindp/prism` v0.18.4
-(`prism-android.zip` -> `release/prism-release.aar`, vendorizado em
-`libs/prism-release.aar`): classes Java, `libprism.so` arm64-v8a e
+(`prism-android.zip` -> `release/prism-release.aar`, obtido por
+`prepare_prism.py`): classes Java, `libprism.so` arm64-v8a e
 manifesto com `PrismInitProvider` + queries `TTS_SERVICE`
 mesclados; pacote Python da wheel `android_26_arm64_v8a` da mesma
-versao, com verificacao ELF machine 183 de todo `.so` e nenhum
-x86_64 no APK. Reserva de voz: TTS pt-BR via ponte Java
+versao, com SHA-256 fixado e validação de arquitetura. O spec aponta
+diretamente para a wheel arm64 para evitar a seleção de x86_64 pelo
+p4a. Reserva de voz: TTS pt-BR via ponte Java
 `java/org/eternalcart/TtsBridge.java`, sem proxy
 `PythonJavaClass`. Erros de fala entram curtos e uma vez no log,
-sem spam de stacktrace. Falta a prova de voz no aparelho.
+sem spam de stacktrace. O Prism é liberado após o menu falado e fora
+do caminho do gesto; backend sem fala/runtime indisponível cai no TTS.
+Falta a prova de voz no aparelho.

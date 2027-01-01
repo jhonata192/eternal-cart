@@ -1,6 +1,7 @@
 """Receita p4a, árvore do APK e spec: correções 1, 2 e 8 da PR #2."""
 
 import configparser
+import subprocess
 import importlib.util
 import os
 import sys
@@ -184,7 +185,7 @@ class PackagingTest(unittest.TestCase):
         requirements = app["requirements"]
         for pinned in (
             "python3==3.14.2",
-            "prismatoid==0.18.4",
+            "prismatoid @ https://files.pythonhosted.org/",
             "plyer==2.1.0",
             "pygame",
         ):
@@ -197,7 +198,12 @@ class PackagingTest(unittest.TestCase):
         self.assertEqual(app["android.add_aars"], "libs/prism-release.aar")
         self.assertEqual(app["android.add_src"], "java")
         self.assertTrue(os.path.isfile(os.path.join(
-            _ANDROID_DIR, "libs", "prism-release.aar")))
+            _ANDROID_DIR, "prepare_prism.py")))
+        checked = subprocess.run(
+            [sys.executable, os.path.join(_ANDROID_DIR, "prepare_prism.py"),
+             "--check"], capture_output=True, text=True, check=False)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn("SHA-256/arquitetura conferidos", checked.stdout)
         self.assertTrue(os.path.isfile(os.path.join(
             _ANDROID_DIR, "java", "org", "eternalcart",
             "TtsBridge.java")))
