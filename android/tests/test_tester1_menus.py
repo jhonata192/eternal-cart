@@ -407,7 +407,8 @@ class ConfiguracoesTest(unittest.TestCase):
             actions = [i.action for i in app.menu.items]
             for expected in (
                     "settings_accessibility", "settings_voice_volume",
-                    "settings_fx_volume", "settings_music_volume",
+                    "settings_fx_volume", "settings_guidance_volume",
+                    "settings_music_volume",
                     "settings_race_volume", "settings_speech_rate",
                     "settings_laps", "settings_difficulty",
                     "settings_tilt_max", "settings_tilt_deadzone",
@@ -415,10 +416,12 @@ class ConfiguracoesTest(unittest.TestCase):
                     "settings_server_port", "settings_back"):
                 self.assertIn(expected, actions)
 
-    def test_quatro_volumes_separados_anunciam_e_persistem(self):
+    def test_cinco_volumes_separados_anunciam_e_persistem(self):
         cases = [
             ("settings_voice_volume", "voice_volume", "Volume da fala"),
             ("settings_fx_volume", "fx_volume", "Volume dos efeitos"),
+            ("settings_guidance_volume", "guidance_volume",
+             "Volume da orientação"),
             ("settings_music_volume", "music_volume",
              "Volume da música"),
             ("settings_race_volume", "race_volume",

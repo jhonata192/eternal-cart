@@ -56,6 +56,7 @@ class AndroidSpeech:
         prism_timeout: float = 4.0,
         on_stage: Optional[Callable[[str], None]] = None,
         defer_prism: bool = False,
+        on_speaking: Optional[Callable[[bool], None]] = None,
     ) -> None:
         if queue_max <= 0 or fallback_history_max <= 0 or max_create_attempts <= 0:
             raise ValueError("tetos de fila/fallback/tentativas devem ser > 0")
@@ -65,6 +66,9 @@ class AndroidSpeech:
         self._prism_module = prism_module  # injetável para teste
         self.prism_timeout = prism_timeout
         self.on_stage = on_stage
+        self.on_speaking = on_speaking
+        self.volume = 1.0
+        self.rate = 180
         self.backend_name = "fallback"
         self.last_error: Optional[str] = None
         self.spoken_fallback: deque = deque(maxlen=fallback_history_max)
@@ -81,6 +85,7 @@ class AndroidSpeech:
         self._prism_dead = False
         self._prism_deferred = bool(defer_prism)
         self._stage_error_seen: set = set()
+        self._speech_interrupt = threading.Event()
 
     def _stage(self, message: str) -> None:
         if self.on_stage is not None:
@@ -173,6 +178,7 @@ class AndroidSpeech:
         thread = self._thread
         if thread is None:
             return
+        self._speech_interrupt.set()
         try:
             self._queue.put_nowait(_STOP)
         except queue.Full:
@@ -192,6 +198,7 @@ class AndroidSpeech:
         if self._thread is None or not self._thread.is_alive():
             self.initialize()
         if interrupt:
+            self._speech_interrupt.set()
             self._drain_queue()
         try:
             self._queue.put_nowait((text, interrupt))
@@ -225,6 +232,7 @@ class AndroidSpeech:
 
     def stop(self) -> None:
         """Para a fala atual e limpa a fila, via thread de voz."""
+        self._speech_interrupt.set()
         self._drain_queue()
         if self._thread is not None and self._thread.is_alive():
             try:
@@ -251,8 +259,24 @@ class AndroidSpeech:
             if not text:
                 self._interrupt_backend()
                 continue
+            if self.on_speaking is not None:
+                try:
+                    self.on_speaking(True)
+                except Exception:
+                    pass
             if not self._say_prism(text, interrupt):
                 self._say_fallback(text, interrupt)
+            # Prism output() e Android TTS enfileiram e retornam antes
+            # da voz terminar. Segure o ducking nessa janela estimada;
+            # anúncio interruptivo acorda sem esperar a frase toda.
+            if self.on_speaking is not None:
+                self._speech_interrupt.clear()
+                duration = max(0.25, len(text) / max(6.0, self.rate * 0.1))
+                self._speech_interrupt.wait(min(12.0, duration))
+                try:
+                    self.on_speaking(False)
+                except Exception:
+                    pass
 
     def _interrupt_backend(self) -> None:
         backend = self._backend
@@ -284,6 +308,7 @@ class AndroidSpeech:
             backend = self._create_backend()
             if backend is None:
                 return False
+        self._apply_prism_settings(backend)
         try:
             result = self._call_backend(backend, text, interrupt)
         except Exception as exc:
@@ -402,11 +427,54 @@ class AndroidSpeech:
         # fala enfileirada e o backend não é thread-safe.
         self._context = context
         self._backend = backend
+        features = getattr(backend, "features", None)
+        is_reader = getattr(features, "is_screen_reader", None)
+        is_engine = getattr(features, "is_speech_engine", None)
+        name_lower = str(getattr(backend, "name", "")).strip().lower()
+        if (is_reader is False and is_engine is False) or name_lower in (
+                "clipboard", "no speech", "no-speech", "nospeech"):
+            self._context = None
+            self._backend = None
+            self._prism_dead = True
+            self.last_error = "Prism selecionou backend sem fala"
+            self._stage_error_once("fala: Prism sem backend falante; TTS assume")
+            return None
+        if getattr(features, "is_supported_at_runtime", None) is False:
+            self._context = None
+            self._backend = None
+            self._prism_dead = True
+            self.last_error = "backend Prism indisponível em runtime"
+            self._stage_error_once("fala: backend Prism indisponível; TTS assume")
+            return None
+        self._apply_prism_settings(backend)
         name = getattr(backend, "name", "prism")
         self.backend_name = f"prism:{name}"
         log.info("fala via Prism, backend %s", name)
         self._stage(f"fala: backend Prism criado ({name})")
         return backend
+
+    def _apply_prism_settings(self, backend: Any) -> None:
+        """Aplica volume/ritmo apenas quando o backend Prism os expõe.
+
+        Leitores de tela controlam a própria voz; Prism sinaliza a falta
+        desses recursos lançando erro, que é ignorado intencionalmente.
+        """
+        features = getattr(backend, "features", None)
+        if getattr(features, "is_screen_reader", None) is True:
+            return
+        volume = getattr(self, "volume", 1.0)
+        rate = getattr(self, "rate", 180)
+        try:
+            if getattr(features, "supports_set_volume", True):
+                backend.volume = float(volume)
+        except Exception:
+            pass
+        try:
+            if getattr(features, "supports_set_rate", True):
+                # Mesmo mapeamento do desktop: 180 ppm = Prism 0.5.
+                backend.rate = max(0.0, min(1.0, float(rate) / 360.0))
+        except Exception:
+            pass
 
     def _say_fallback(self, text: str, interrupt: bool = False) -> None:
         self.spoken_fallback.append(text)

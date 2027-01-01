@@ -36,6 +36,7 @@ from eternal_android.game_audio import (  # noqa: E402
     _ENGINE_OWN_BASE,
     _ENGINE_OWN_SPAN,
     _GUIDANCE_GAIN,
+    _SPEECH_DUCK_FACTOR,
 )
 from eternal_android.race_logic import ContinuousCues  # noqa: E402
 from eternal_android.settings_android import AndroidSettings  # noqa: E402
@@ -132,6 +133,21 @@ def make_audio(settings=None):
 
 
 class VolumesAntesDepoisTest(unittest.TestCase):
+    def test_ducking_de_fala_atenua_e_restabelece_mix_por_tempo(self):
+        audio = make_audio()
+        full = audio._volume("race", 0.5)
+        audio.duck()
+        audio.update_ducking(0.06)
+        self.assertLess(audio._speech_duck_level, 1.0)
+        self.assertGreater(audio._speech_duck_level, _SPEECH_DUCK_FACTOR)
+        self.assertLess(audio._volume("race", 0.5), full)
+        audio.update_ducking(0.12)
+        self.assertEqual(audio._speech_duck_level, _SPEECH_DUCK_FACTOR)
+        audio.unduck()
+        audio.update_ducking(0.12)
+        self.assertEqual(audio._speech_duck_level, 1.0)
+        self.assertAlmostEqual(audio._volume("race", 0.5), full)
+
     def test_motor_proprio_carro_e_moto_desceram(self):
         audio = make_audio()
         # Antes: 0,35+0,55*ratio (0,90 no maximo). Agora teto 0,55.
@@ -172,11 +188,16 @@ class VolumesAntesDepoisTest(unittest.TestCase):
 
     def test_volumes_separados_respeitados(self):
         settings = AndroidSettings()
-        settings.race_volume = 0.0
+        settings.guidance_volume = 0.0
         audio = make_audio(settings)
-        # Corrida zerada pelo jogador silencia beep e motor...
+        # Orientação zerada pelo jogador silencia beeps...
         self.assertEqual(audio._volume("race", 1.0, name="curve"), 0.0)
+        # ...sem silenciar os motores, que têm seu controle próprio.
+        self.assertGreater(audio._volume("race", 0.55), 0.0)
+        settings.race_volume = 0.0
         self.assertEqual(audio._volume("race", 0.55), 0.0)
+        settings.guidance_volume = 0.5
+        self.assertGreater(audio._volume("race", 1.0, name="curve"), 0.0)
         # ...sem mexer na musica; e o teto final nunca estoura.
         self.assertGreater(audio._volume("music"), 0.0)
         settings.race_volume = 1.0

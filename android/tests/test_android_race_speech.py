@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(
     0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -174,6 +175,57 @@ def wait_for(predicate, timeout=2.0):
 
 
 class SpeechTest(unittest.TestCase):
+    def test_prism_motor_recebe_volume_e_ritmo_do_jogo(self):
+        backend = FakeBackend()
+        backend.features = SimpleNamespace(
+            is_screen_reader=False, is_speech_engine=True,
+            supports_set_volume=True, supports_set_rate=True,
+            is_supported_at_runtime=True)
+        fallback = []
+        speech = AndroidSpeech(fallback=fallback.append,
+                               prism_module=FakePrism(backend=backend))
+        speech.set_volume(0.7)
+        speech.set_rate(180)
+        speech.initialize()
+        speech.speak("anúncio")
+        self.assertTrue(wait_for(lambda: len(backend.calls) == 1))
+        self.assertAlmostEqual(backend.volume, 0.7)
+        self.assertAlmostEqual(backend.rate, 0.5)
+        speech.shutdown()
+
+    def test_prism_backend_sem_fala_cai_para_tts(self):
+        class SilentBackend(FakeBackend):
+            name = "no-speech"
+        class SilentPrism(FakePrism):
+            def Context(self):
+                outer = self
+                class Ctx:
+                    def create_best(self):
+                        outer.contexts += 1
+                        return SilentBackend()
+                return Ctx()
+        fallback = []
+        speech = AndroidSpeech(fallback=fallback.append,
+                               prism_module=SilentPrism())
+        speech.initialize()
+        speech.speak("anúncio")
+        self.assertTrue(wait_for(lambda: fallback == ["anúncio"]))
+        self.assertEqual(speech.backend_name, "tts-android")
+        speech.shutdown()
+
+    def test_speaking_callback_cobre_duracao_estimativa(self):
+        states = []
+        speech = AndroidSpeech(
+            fallback=lambda _text, **_kw: None,
+            prism_module=FakePrism(fail=True),
+            on_speaking=states.append,
+        )
+        speech.initialize()
+        speech.speak("fala curta")
+        self.assertTrue(wait_for(lambda: states == [True]))
+        self.assertTrue(wait_for(lambda: states == [True, False], timeout=2.0))
+        speech.shutdown()
+
     def test_prism_real_api_context_retained_single_thread(self):
         prism = FakePrism()
         fallback = []

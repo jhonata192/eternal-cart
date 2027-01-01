@@ -101,22 +101,22 @@ class GestureSafetyTest(unittest.TestCase):
         self.assertTrue(app.running)
         self.assertIsNone(app.renderer)
 
-    def test_prism_nao_liberado_automaticamente(self):
-        # Backend do Prism nasceria na fala do gesto: run_loop nao
-        # pode chamar enable_prism sozinho.
+    def test_prism_so_e_liberado_depois_do_menu_falado(self):
+        # A rota nativa de Prism é liberada no passo adiado, fora do
+        # primeiro gesto e depois que a abertura/menu foram enfileirados.
         stages = []
         speech = FakeSpeech()
-        def forbidden():
-            raise AssertionError("Prism liberado automaticamente")
-        speech.enable_prism = forbidden
+        calls = []
+        speech.enable_prism = lambda: calls.append("enable") or True
         app = AndroidApp(speech, GestureRecognizer(),
                          menu=FallbackMenu(), audio=PlayingAudio(),
                          on_stage=stages.append)
         batches = [[], [FakeEvent(FakePygame.QUIT)]]
         run_loop(FakePygame(batches), app, on_stage=stages.append,
                  deferred_after_seconds=(0, 0, 0, 0))
-        self.assertTrue(any("Prism nao liberado automaticamente" in s
-                            for s in stages))
+        self.assertEqual(calls, ["enable"])
+        self.assertLess(stages.index("menu principal anunciado"),
+                        stages.index("antes de liberar Prism apos menu falado"))
         self.assertTrue(any("sons de menu pre-carregados" in s
                             for s in stages))
 

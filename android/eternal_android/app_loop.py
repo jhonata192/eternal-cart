@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import math
+import queue
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -373,6 +374,7 @@ class AndroidApp:
         self._pending_music = None
         self._pending_sensor = False
         self._audio_missing_logged = False
+        self._speech_audio_state = queue.SimpleQueue()
         self._last_position_spoken = None
         self._last_position_spoken_at = -1e9
         self._sensor_ok = False
@@ -457,6 +459,26 @@ class AndroidApp:
             self._audio_missing_logged = True
             self._stage("audio indisponivel; jogo falado continua sem "
                         "musica/sons (motivo logado na abertura)")
+
+    def speech_audio_state(self, speaking: bool) -> None:
+        """Callback thread-safe da voz; pygame é tocado só pelo loop SDL."""
+        self._speech_audio_state.put(bool(speaking))
+
+    def _apply_speech_audio_state(self) -> None:
+        latest = None
+        while True:
+            try:
+                latest = self._speech_audio_state.get_nowait()
+            except queue.Empty:
+                break
+        if latest is None or self.audio is None:
+            return
+        method = getattr(self.audio, "duck" if latest else "unduck", None)
+        if callable(method):
+            try:
+                method()
+            except Exception as exc:
+                self._stage(f"ducking de fala falhou: {type(exc).__name__}")
 
     def _play(self, name: str, category: str = "fx", pan: float = 0.0,
               volume: float = 1.0) -> None:
@@ -984,6 +1006,10 @@ class AndroidApp:
                   "settings_voice_volume", description=adjust),
             _Item(f"Volume dos efeitos: {pct(s.fx_volume)}",
                   "settings_fx_volume", description=adjust),
+            _Item(f"Volume da orientação: {pct(s.guidance_volume)}",
+                  "settings_guidance_volume",
+                  description="Beep direcional, correção de curva e alertas. "
+                              + adjust),
             _Item(f"Volume da música: {pct(s.music_volume)}",
                   "settings_music_volume", description=adjust),
             _Item(f"Volume da corrida: {pct(s.race_volume)}",
@@ -1098,6 +1124,7 @@ class AndroidApp:
         volumes = {
             "settings_voice_volume": "voice_volume",
             "settings_fx_volume": "fx_volume",
+            "settings_guidance_volume": "guidance_volume",
             "settings_music_volume": "music_volume",
             "settings_race_volume": "race_volume",
         }
@@ -1658,6 +1685,14 @@ class AndroidApp:
 
     def update(self, dt: float) -> None:
         """Avança a corrida um passo; menus não precisam de update."""
+        self._apply_speech_audio_state()
+        if self.audio is not None:
+            advance_duck = getattr(self.audio, "update_ducking", None)
+            if callable(advance_duck):
+                try:
+                    advance_duck(dt)
+                except Exception as exc:
+                    self._stage(f"rampa de audio falhou: {type(exc).__name__}")
         self._elapsed += dt
         if self._pending_music is not None and not self._in_gesture:
             pending, self._pending_music = self._pending_music, None
@@ -2525,14 +2560,17 @@ def run_loop(
     def _deferred_music():
         app.start_deferred_music()
     def _deferred_prism():
-        # NAO liberar o Prism automaticamente: liberar so importa o
-        # modulo; o backend nativo nasce na fala seguinte, que e a
-        # fala do primeiro gesto (29/12: musica e fala na abertura,
-        # qualquer gesto fechava). Crash nativo nao e capturavel,
-        # entao a voz fica no TTS provado ate o Prism ser testado
-        # isolado, fora do caminho do jogador.
-        _stage(on_stage, "Prism nao liberado automaticamente; "
-                         "TTS provado continua como voz")
+        # A abertura e o menu ja foram falados pelo TTS Java. Agora
+        # carregamos a rota Prism real, fora do gesto e depois do
+        # primeiro flip; falha Python fica no fallback e é logada.
+        _stage(on_stage, "antes de liberar Prism apos menu falado")
+        try:
+            ok = bool(app.speech.enable_prism())
+        except Exception as exc:
+            ok = False
+            _stage(on_stage, f"Prism falhou: {type(exc).__name__}: {exc}")
+        _stage(on_stage, "Prism liberado; TTS Java permanece como reserva"
+               if ok else "Prism indisponivel; TTS Java permanece ativo")
     deferred_steps = [_deferred_audio, _deferred_music,
                       _deferred_graphics, _deferred_prism]
     pending = list(zip(deferred, deferred_steps,

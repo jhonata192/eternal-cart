@@ -196,7 +196,8 @@ class MenuCompletoTest(unittest.TestCase):
             self.assertEqual(app.screen, "settings")
             labels = [i.label for i in app.menu.items]
             for expected in ("Volume da fala", "Volume dos efeitos",
-                             "Volume da música", "Volume da corrida"):
+                             "Volume da orientação", "Volume da música",
+                             "Volume da corrida"):
                 self.assertTrue(any(expected in label for label in labels),
                                 labels)
             goto(app, "settings_music_volume")

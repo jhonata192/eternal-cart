@@ -1,0 +1,52 @@
+name: Android checks
+
+"on":
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SDL_VIDEODRIVER: dummy
+  SDL_AUDIODRIVER: dummy
+  PYTHONUTF8: "1"
+
+jobs:
+  android-source:
+    name: Android source, audio, gestures and packaging checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Compile Android Python modules
+        run: >-
+          python -c "import glob, py_compile; files =
+          sorted(glob.glob('android/**/*.py', recursive=True));
+          [py_compile.compile(path, doraise=True) for path in files];
+          print(len(files), 'Android modules compiled')"
+
+      - name: Prepare and verify Prism Android artifacts
+        run: |
+          python android/prepare_prism.py
+          python android/prepare_prism.py --check
+
+      - name: Check APK staging allowlist
+        run: python android/stage_app.py --check
+
+      - name: Check Android entrypoint
+        run: python android/main.py --check
+
+      - name: Run Android automated tests
+        run: python -m unittest discover -s android/tests -v

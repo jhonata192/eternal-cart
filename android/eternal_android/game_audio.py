@@ -113,7 +113,8 @@ MUSIC_FILES = {
 # multiplicada pelo volume separado que o jogador escolheu --
 # race_volume=0 continua silenciando a orientacao, e nenhum canal
 # passa de _CHANNEL_CEILING.
-_CATEGORY_CAP = {"fx": 0.8, "race": 0.85, "music": 0.55}
+_CATEGORY_CAP = {"fx": 0.8, "race": 0.85, "guidance": 0.85,
+                 "music": 0.55}
 _CHANNEL_CEILING = 0.92
 # Ganho/piso dos sinais que o jogador cego precisa ouvir acima da
 # cama. Os assets crus medem RMS -16,7 (curve) a -19,0 (error) dBFS
@@ -144,6 +145,10 @@ _ENGINE_OPPONENT_MOTO_FACTOR = 0.80
 # motor+musica por ~0,3 s (18 quadros do loop de corrida).
 _DUCK_FACTOR = 0.45
 _DUCK_FRAMES = 18
+# Ducking de fala: manter orientação e efeitos em primeiro plano sob o
+# TTS. A rampa evita degrau audível; o loop SDL chama update_ducking().
+_SPEECH_DUCK_FACTOR = 0.42
+_SPEECH_DUCK_RAMP_SECONDS = 0.12
 # Beep de curva gerado: antes seno de 90 ms com envelope linear
 # ate zero e pico 9000/32767 -- RMS ~-19 dBFS antes do canal, que
 # ainda atenuava: nascia ~-27 dBFS sob uma cama a ~-20. Agora
@@ -209,6 +214,9 @@ class GameAudio:
         self._beep_channel = None
         self._guidance_channel = None
         self._duck_frames = 0
+        self._speech_duck = False
+        self._speech_duck_level = 1.0
+        self._speech_duck_target = 1.0
         self.played: list = []  # (nome, categoria) p/ teste/diagnóstico
 
     @staticmethod
@@ -303,14 +311,42 @@ class GameAudio:
         setting = {
             "fx": getattr(self.settings, "fx_volume", 0.6),
             "race": getattr(self.settings, "race_volume", 0.6),
+            "guidance": getattr(self.settings, "guidance_volume", 1.0),
             "music": getattr(self.settings, "music_volume", 0.4),
         }.get(category, 0.6)
+        if name in _GUIDANCE_FLOOR:
+            setting = getattr(self.settings, "guidance_volume", 1.0)
+            category = "guidance"
         if name in _GUIDANCE_FLOOR:
             volume = max(float(volume), _GUIDANCE_FLOOR[name])
         level = max(0.0, min(1.0, float(setting))) * \
             _CATEGORY_CAP.get(category, 0.8) * \
             max(0.0, min(1.0, volume)) * _GUIDANCE_GAIN.get(name, 1.0)
+        level *= self._speech_duck_level
         return min(_CHANNEL_CEILING, level)
+
+    def duck(self, factor: Optional[float] = None) -> float:
+        """Reduz cama/efeitos durante fala, sem atenuar o próprio cue."""
+        target = _SPEECH_DUCK_FACTOR if factor is None else max(
+            0.0, min(1.0, float(factor)))
+        self._speech_duck = True
+        self._speech_duck_target = target
+        return target
+
+    def unduck(self) -> float:
+        self._speech_duck = False
+        self._speech_duck_target = 1.0
+        return 1.0
+
+    def update_ducking(self, dt: float) -> None:
+        """Avança rampa de ducking por tempo, independente do FPS."""
+        step = max(0.0, min(1.0, float(dt) / _SPEECH_DUCK_RAMP_SECONDS))
+        target = self._speech_duck_target
+        self._speech_duck_level += (target - self._speech_duck_level) * step
+        if abs(target - self._speech_duck_level) < 0.005:
+            self._speech_duck_level = target
+        if self.ready:
+            self.apply_volumes()
 
     def _duck_bed(self) -> None:
         """Abaixa motor+musica por ~0,3 s sob o sinal de curva."""
@@ -329,7 +365,10 @@ class GameAudio:
         if not self.ready:
             return
         try:
-            self.pygame.mixer.music.set_volume(self._volume("music"))
+            music = self._volume("music")
+            if self._duck_frames > 0:
+                music *= _DUCK_FACTOR
+            self.pygame.mixer.music.set_volume(music)
         except Exception:
             pass
         for channel, category in (
@@ -337,7 +376,8 @@ class GameAudio:
                 (self._opponent_channel, "race")):
             if channel is not None:
                 try:
-                    channel.set_volume(self._volume(category, 0.45))
+                    channel.set_volume(self._volume(category, 0.45)
+                                       * self._bed_factor())
                 except Exception:
                     pass
 

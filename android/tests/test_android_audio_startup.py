@@ -91,9 +91,11 @@ class AudioStartupTest(unittest.TestCase):
     def test_volumes_padrao_audiveis(self):
         settings = AndroidSettings().validate()
         for name in ("voice_volume", "fx_volume", "music_volume",
-                     "race_volume"):
+                     "race_volume", "guidance_volume"):
             self.assertGreater(getattr(settings, name), 0.2, name)
-            self.assertLessEqual(getattr(settings, name), 0.9, name)
+            self.assertLessEqual(getattr(settings, name),
+                                 1.0 if name == "guidance_volume" else 0.9,
+                                 name)
         # Configuracao antiga zerada continua zerada so se o
         # jogador zerou; o padrao de fabrica nunca e zero.
         old = AndroidSettings.from_dict({"music_volume": 0.0})

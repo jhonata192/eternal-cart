@@ -36,6 +36,7 @@ class AndroidSettings:
     # do Juan achou os sons muito altos; nada nasce no teto.
     voice_volume: float = 0.9
     fx_volume: float = 0.6
+    guidance_volume: float = 1.0
     music_volume: float = 0.4
     race_volume: float = 0.6
     speech_rate: int = 180
@@ -66,6 +67,7 @@ class AndroidSettings:
     def validate(self) -> "AndroidSettings":
         self.voice_volume = _clamp(self.voice_volume, 0.0, 1.0, 0.9)
         self.fx_volume = _clamp(self.fx_volume, 0.0, 1.0, 0.6)
+        self.guidance_volume = _clamp(self.guidance_volume, 0.0, 1.0, 1.0)
         self.music_volume = _clamp(self.music_volume, 0.0, 1.0, 0.4)
         self.race_volume = _clamp(self.race_volume, 0.0, 1.0, 0.6)
         self.speech_rate = int(_clamp(self.speech_rate, 80, 400, 180))
@@ -127,6 +129,7 @@ class AndroidSettings:
         return {
             "voice_volume": self.voice_volume,
             "fx_volume": self.fx_volume,
+            "guidance_volume": self.guidance_volume,
             "music_volume": self.music_volume,
             "race_volume": self.race_volume,
             "speech_rate": self.speech_rate,
@@ -189,7 +192,7 @@ class AndroidSettings:
 
     def adjust_volume(self, name: str, delta: float) -> float:
         """Ajusta um volume em passos, persiste e devolve o valor."""
-        if name not in ("voice_volume", "fx_volume", "music_volume",
+        if name not in ("voice_volume", "fx_volume", "guidance_volume", "music_volume",
                         "race_volume"):
             raise ValueError(f"volume desconhecido: {name}")
         # Passos de 10% a partir do valor atual arredondado, para o

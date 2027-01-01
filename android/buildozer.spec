@@ -26,13 +26,11 @@ version = 0.1.0
 # Versoes fixadas (correcao 8 da avaliacao da PR #2):
 # - CPython 3.14.2 e o caminho do APK; 3.15 e teste separado.
 # - pygame vem da receita local (2.6.1 + Cython>=3.1,<4).
-# - prismatoid 0.18.4: wheel Android cp314 android_26_arm64_v8a.
-#   ATENCAO (teste 29/12/2026): o p4a ja colocou a wheel x86_64 no
-#   bundle e o aparelho recusou (EM_X86_64). O empacotamento manual
-#   troca o pacote prism pela wheel arm64 e verifica ELF machine
-#   183 de todo .so; sem isso, nao afirmar fala Prism.
+# - Prism usa wheel direta cp314/android_26_arm64_v8a; uma restricao
+#   por versao simples deixou o p4a escolher x86_64 (aparelho recusou
+#   EM_X86_64). prepare_prism.py verifica SHA-256 e arquitetura.
 # - plyer 2.1.0: acelerometro (pyjnius por baixo no Android).
-requirements = python3==3.14.2,hostpython3==3.14.2,pygame,sdl2,sdl2_image,sdl2_mixer,sdl2_ttf,prismatoid==0.18.4,plyer==2.1.0,pyjnius
+requirements = python3==3.14.2,hostpython3==3.14.2,pygame,sdl2,sdl2_image,sdl2_mixer,sdl2_ttf,prismatoid @ https://files.pythonhosted.org/packages/85/3b/c1d90a604788a505a85f611b4079fb987887d7c457a676d30eed63b9477e/prismatoid-0.18.4-cp314-cp314-android_26_arm64_v8a.whl,plyer==2.1.0,pyjnius
 p4a.local_recipes = ./p4a-recipes
 p4a.bootstrap = sdl2
 # p4a fixado na release relatada funcionando com a receita local.
@@ -52,8 +50,9 @@ android.archs = arm64-v8a
 # permissao); WRITE_EXTERNAL_STORAGE so para API 26-28, caminho direto.
 android.permissions = VIBRATE,WRITE_EXTERNAL_STORAGE
 
-# SDK Android oficial do Prism (release ethindp/prism v0.18.4,
-# prism-android.zip -> release/prism-release.aar): classes Java,
+# SDK Android oficial do Prism (rode python3 prepare_prism.py antes do
+# build): release ethindp/prism v0.18.4, prism-android.zip -> AAR.
+# Classes Java,
 # libprism.so arm64-v8a e manifesto com PrismInitProvider +
 # queries TTS_SERVICE, mesclado no APK. Sem o AAR o backend
 # Android do Prism nao inicializa. O AAR tambem traz x86_64, que

@@ -180,6 +180,8 @@ def main(argv=None) -> int:
             race_controller=components["race"],
             sensor=components["sensor"],
         )
+        speech.on_speaking = app.speech_audio_state
+        speech.on_speaking = app.speech_audio_state
 
         def _start_speech() -> None:
             # Só depois da janela e do primeiro flip: nenhuma
